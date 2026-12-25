@@ -201,10 +201,7 @@ pub fn toggleOutline(v: *View) Editor.Error!void {
         v.outline_shown = false;
         return;
     }
-    v.explorer.shown = false;
-    v.scm.shown = false;
-    v.plugins_shown = false;
-    v.debug_shown = false;
+    v.hideSideViews();
     v.outline_shown = true;
     v.outline_for = null;
 }

@@ -49,7 +49,7 @@ test "panels (#266): the divider above Problems moves with the arrows: the panel
     try std.testing.expect(!std.math.isNan(h.view.dock.size));
 }
 
-test "panels (#369): Problems then Project Search share one dock: one divider, Search shown" {
+test "panels (#369, #488): Problems stays in the dock while Search shows in the side bar" {
     var h: Harness = undefined;
     try h.init("x\n");
     defer h.deinit();
@@ -63,8 +63,9 @@ test "panels (#369): Problems then Project Search share one dock: one divider, S
     try h.frame();
     var buf: [4]zui.semantics.Node = undefined;
     try std.testing.expectEqual(1, dividers(&h, &buf).len);
-    try std.testing.expect(nodeOf(&h.ui, .tab_panel, "Search") != null);
-    try std.testing.expect(!h.view.problems.open);
+    try std.testing.expect(nodeOf(&h.ui, .group, "Search") != null);
+    try std.testing.expect(nodeOf(&h.ui, .tab_panel, "Problems") != null);
+    try std.testing.expect(h.view.problems.open);
 }
 
 test "panels (#266): on a small window the text keeps a few lines, Home and End stop there" {

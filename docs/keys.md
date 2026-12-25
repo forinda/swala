@@ -32,7 +32,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F3`, `Shift+F3` | Next, previous match (`find_next`, `find_previous`) |
 | `Ctrl+Shift+L` | Select every match (`select_all_matches`) |
 | `Ctrl+Shift+P` | The command palette |
-| `Ctrl+Shift+F` | Project search |
+| `Ctrl+Shift+F` | Search in the side bar: shown, its field given the keys (`open_project_search`) |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
 | `F9` | Set or take out a breakpoint on each caret's line (`toggle_breakpoint`) |
 | `F5` | Start debugging, or continue from a pause (`continue_debugging`) |

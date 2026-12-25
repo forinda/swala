@@ -88,8 +88,9 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             f.focusAfter(click_id, ei);
             continue;
         }
-        // Escape in the side bar: back to the text, the bar kept.
-        if (e == .key and e.key.pressed and e.key.sym == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
+        // Escape in the side bar: back to the text, the bar kept (#488:
+        // Search's fields and results too).
+        if (e == .key and e.key.pressed and e.key.sym == .escape and ((v.explorer.shown and f.targets[ei] == v.explorer.list_id) or (v.project.open and v.project.holds(f.targets[ei]))) and !f.escape_taken) {
             f.escape_taken = true;
             f.focusAfter(click_id, ei);
             continue;
@@ -550,6 +551,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .open_project_search => if (v.hasProject()) {
             v.palette_open = false;
+            // In the side bar (#488): the view in its place hidden.
+            v.hideSideViews();
             try v.project.show(v.editor.gpa, v.editor);
             // What's typed after the shortcut goes to the query.
             f.focusAfter(ProjectPanel.queryId(f), ei);
@@ -655,6 +658,11 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
         v.debug_shown = false;
         if (v.explorer.shown) return;
     }
+    // Search (#488) too.
+    if (v.project.open) {
+        v.project.open = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -668,6 +676,7 @@ fn showExplorer(v: *View) Editor.Error!bool {
     v.outline_shown = false;
     v.debug_shown = false;
     v.plugins_shown = false;
+    v.project.open = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     return v.explorer.shown;
 }
@@ -700,6 +709,7 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
     v.outline_shown = false;
     v.debug_shown = false;
     v.plugins_shown = false;
+    v.project.open = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }
@@ -1056,10 +1066,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
         return;
     }
     if (!v.hasProject()) return;
-    v.explorer.shown = false;
-    v.outline_shown = false;
-    v.debug_shown = false;
-    v.plugins_shown = false;
+    v.hideSideViews();
     v.scm.shown = true;
     v.scm.stale = true;
 }
@@ -1164,6 +1171,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.outline_shown = false;
     v.debug_shown = false;
     v.plugins_shown = false;
+    v.project.open = false;
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
 }
@@ -1420,12 +1428,6 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
                     moved = true;
                 }
             },
-            .search => if (try v.project.build(f, body, v)) |c| {
-                if (try v.openMatch(c)) {
-                    f.focus(click_id);
-                    moved = true;
-                }
-            },
             .terminal => {},
         }
         if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
@@ -1507,7 +1509,6 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
         .problems => "Problems",
         .references => "References",
         .output => "Output",
-        .search => "Search",
         .debug_console => "Debug Console",
         .plugin => if (@import("dock.zig").pluginPos(v)) |i| v.plugin_panels.list[i].title else "Panel",
         .terminal => if (v.terminals.current()) |t| t: {
@@ -1525,6 +1526,11 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
+        n += 1;
+    }
+    // Search in the side bar's place (#488).
+    if (v.project.open) {
+        ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
         n += 1;
     }
     // Source Control in the side bar's place (#489).
@@ -1550,10 +1556,6 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.dock.strip_id;
         n += 1;
     }
-    if (v.project.open) {
-        ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
-        n += 1;
-    }
     if (v.plugin_panels.grid_id != .none) {
         ids[n] = v.plugin_panels.grid_id;
         n += 1;
@@ -1572,7 +1574,9 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     }
     if (n == 1) return null;
     const editor = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
-    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
+    // Any of Search's controls is its region (#488 review).
+    const from = if (v.project.open and v.project.holds(at)) @import("../project_panel.zig").ProjectPanel.queryId(f) else at;
+    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], from) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
     return ids[if (back) (here + n - 1) % n else (here + 1) % n];
 }
 

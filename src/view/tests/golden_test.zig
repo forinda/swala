@@ -82,3 +82,23 @@ test "golden (#357): a theme coloring the title bar, activity bar, side bar, pan
     try h.frame();
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/regions_dark.png");
 }
+
+test "golden (#488): Search in the side bar, its results a tree, narrow" {
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    h.ui.theme = zui.Theme.dark;
+    h.ui.follow_system = false;
+    h.view.activity_bar_shown = true;
+    try h.w.resize(640, 360, 1);
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try harness.ProjectFixture.settle(&h);
+    try h.frame();
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/search_side_dark.png");
+}

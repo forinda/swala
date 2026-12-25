@@ -109,7 +109,11 @@ in the window, with the window's size (Display) too, and a **Copy** button that 
 - **Project search:** Ctrl+Shift+F searches every file in the project that `.gitignore`, `.ignore`,
   `.git/info/exclude` and your global ignore file don't exclude (git's `core.excludesFile`, else
   `$XDG_CONFIG_HOME/git/ignore`, or `~/.config/git/ignore` without it), as you type, with the same options and a file filter. Files `.gitattributes` marks
-  `binary` or `-text` are skipped, and so are those it marks `linguist-generated` or `linguist-vendored`. Results are listed by file; Enter or a click opens one.
+  `binary` or `-text` are skipped, and so are those it marks `linguist-generated` or `linguist-vendored`. Search shows in the
+  side bar, in the explorer's place (the Search button in the activity bar, or Ctrl+Shift+F, which also gives its field the
+  keys when it's there already; Escape gives the text the keys and leaves it there; another side view takes its place and
+  its results wait for it). Results are a tree by file, each with its folder and its count of matches (Left and Right, or
+  its arrow, fold it), each match its line from a little before the match; Enter or a click opens one.
   Replace all changes every match, one undo step per file; a file changed since the search is left alone and
   counted. At most 10,000 matches are listed.
 - **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.
@@ -151,14 +155,14 @@ when long, always within the text, never over the panels below it; a server's pl
 Ctrl+C with the pointer on it copies; Ctrl+K Ctrl+I shows the same at the caret), and the problems of every open file in a panel (Ctrl+Shift+M focuses it, Ctrl+J shows or hides the bottom panel).
 
 **The bottom panel** holds Problems (its tab counting them, "Problems (3)"), References while there are some,
-Output, Search (with a folder open), Terminal, the Debug Console once a session has started and each plugin's panel:
+Output, Terminal, the Debug Console once a session has started and each plugin's panel:
 a tab each along its top, one showing at a time. The shown panel's own buttons sit at the strip's end (Output's
 channel, Copy All and Clear; the terminal's New Terminal, New Terminal with Profile… and Kill Terminal), then Maximize
 Panel Size and Hide Panel. Ctrl+J (`toggle_panel`, View › Panel) hides it and brings it back on the tab shown last, the
-terminal included; each panel's own key (Ctrl+Shift+M, Ctrl+K Ctrl+H, Ctrl+\`, Ctrl+Shift+Y, Ctrl+Shift+F) shows
+terminal included; each panel's own key (Ctrl+Shift+M, Ctrl+K Ctrl+H, Ctrl+\`, Ctrl+Shift+Y) shows
 it there. Ctrl+PageDown and Ctrl+PageUp with the panel's keys go through its tabs (over a terminal, through the
 terminals while there are two or more); F6 stops on its tabs, then its panel. On the tabs the arrows show each panel
-and keep the keys there; a click gives the panel the keys. Escape in it hides it (Search keeps its results), but over a
+and keep the keys there; a click gives the panel the keys. Escape in it hides it, but over a
 terminal, where Escape is the shell's. In a narrow window the shown panel's own buttons give way to the tabs (their
 commands stay in the palette). The folder remembers its height and the tab shown last; it opens hidden.
 

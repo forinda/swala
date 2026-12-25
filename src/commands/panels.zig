@@ -156,7 +156,7 @@ fn searchProject(v: *View, c: Call) Error!?[]const u8 {
     try p.query.appendSlice(gpa, q.string);
     p.files.clearRetainingCapacity();
     try p.files.appendSlice(gpa, files);
-    p.open = true;
+    // The side bar left as it is (#488): the person's.
     p.restart(v) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {

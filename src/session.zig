@@ -5,7 +5,8 @@
 //! in the project) as `sessions/<hash of the folder's path>.txt`, one
 //! line each: `file /abs/path` (then `backup <n> <size> <mtime> <inode>`
 //! when its unsaved text is backed up, #141, #330), `untitled <n>`,
-//! `shown <index>`, `explorer`; editor groups (#188): `group` starts
+//! `shown <index>`, `explorer`, `search` (#488: Search in the side bar;
+//! an older session's `panel search` read as it); editor groups (#188): `group` starts
 //! the next group's tabs, `shown` is within its group, `active <n>`
 //! the group with the keys. Written when
 //! it changes (`sync`, after every frame: so before Open Folder closes
@@ -57,6 +58,8 @@ pub const Session = struct {
     /// The group with the keys.
     active: u8 = 0,
     explorer: bool = false,
+    /// Search in the side bar (#488).
+    search: bool = false,
     /// The side bar's width and the dock's height (#266, #369), as
     /// fractions; null when not resized.
     sizes: [2]?f32 = @splat(null),
@@ -107,6 +110,7 @@ pub const Session = struct {
             } else if (std.mem.startsWith(u8, line, "active ")) {
                 active = std.fmt.parseInt(u8, line[7..], 10) catch 0;
             } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true //
+            else if (std.mem.eql(u8, line, "search") or std.mem.eql(u8, line, "panel search")) s.search = true //
             else if (std.mem.startsWith(u8, line, "sizes ")) s.sizes = sizesOf(line[6..]) //
             else if (std.mem.startsWith(u8, line, "panel ")) s.panel = dock.parseSaved(line[6..]);
         }
@@ -143,6 +147,7 @@ pub const Session = struct {
         if (s.shown[group]) |i| try w.print("shown {d}\n", .{i});
         if (s.active > 0) try w.print("active {d}\n", .{s.active});
         if (s.explorer) try w.writeAll("explorer\n");
+        if (s.search) try w.writeAll("search\n");
         for (s.sizes) |x| if (x != null) {
             try w.writeAll("sizes");
             // Hundredths of a percent: a drag rewrites the file only as
@@ -195,7 +200,7 @@ pub fn nameOf(buf: []u8, root: []const u8) []const u8 {
 /// their unsaved text (`hot_exit.zig`).
 pub fn current(v: *View, buf: *Session) bool {
     if (v.files == null) return false;
-    buf.* = .{ .explorer = v.explorer.shown, .groups = 0 };
+    buf.* = .{ .explorer = v.explorer.shown, .search = v.project.open, .groups = 0 };
     buf.sizes[0] = fraction(v.explorer.fraction);
     buf.sizes[1] = fraction(v.dock.size);
     // Problems, the default, not written.
@@ -329,6 +334,11 @@ pub fn restore(v: *View) !bool {
         break :r back;
     } else fs.open(t.path) catch null; // gone since: left out
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
+    // Search in the side bar (#488), its fields as they were, not focused.
+    if (s.search) {
+        v.hideSideViews();
+        v.project.open = true;
+    }
     if (s.sizes[0]) |x| v.explorer.fraction = x;
     v.dock.size = s.sizes[1] orelse std.math.nan(f32);
     if (s.panel) |p| dock.restore(v, p);
@@ -411,6 +421,14 @@ test "session (#369): the dock's tab kept by name; a plugin's by its id and inde
     try testing.expectEqual(dock.Tab.plugin, pl.tab);
     try testing.expectEqualStrings("pets", pl.plugin);
     try testing.expectEqual(1, pl.index);
+    // #488: Search moved to the side bar; an old `panel search` is it.
+    try testing.expect(Session.parse("panel search\n").search);
+    try testing.expectEqual(null, Session.parse("panel search\n").panel);
+    try testing.expect(Session.parse("search\n").search);
+    var sb: [64]u8 = undefined;
+    var sw: std.Io.Writer = .fixed(&sb);
+    try (Session{ .search = true }).write(&sw);
+    try testing.expectEqualStrings("search\n", sw.buffered());
     for ([_][]const u8{ "panel plugin ../x 1\n", "panel plugin pets 99999999999\n", "panel plugin pets\n", "panel bogus\n", "panel \n", "panel plugin\n", "panel output x\n" }) |t|
         try testing.expectEqual(null, Session.parse(t).panel);
     var buf: [256]u8 = undefined;
