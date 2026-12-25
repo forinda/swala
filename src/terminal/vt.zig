@@ -30,6 +30,14 @@ const Colors = @import("colors.zig").Colors;
 pub const max_scrollback = 10 * 1024 * 1024;
 /// Replies waiting for the pty, at most; past it they're dropped.
 pub const max_replies = 64 * 1024;
+/// At most this many matches that don't pass Match Case or Whole Word
+/// are stepped over to reach one that does (#491).
+pub const max_step = 256;
+/// The longest query find takes (#491).
+pub const max_query = 1000;
+/// The most matches checked against Match Case and Whole Word for the
+/// count; past it the count says "more".
+pub const max_checked = 10_000;
 
 const Handler = @FieldType(vt.TerminalStream, "handler");
 
@@ -47,6 +55,25 @@ pub const Screen = struct {
     /// The theme's terminal colors: defaults and the first 16 of the
     /// palette (a program may change any with OSC 4).
     colors: Colors,
+    /// Find in the terminal (#491): libghostty-vt's search, its query and
+    /// options, new output to take in, the count last worked out.
+    find: ?vt.search.Terminal = null,
+    find_query: [max_query]u8 = undefined,
+    find_len: usize = 0,
+    find_options: FindOptions = .{},
+    find_dirty: bool = false,
+    find_count: FindCount = .{},
+    /// The view's matches, worked out once a frame right after the
+    /// search took in what changed (`findUpdate`): drawing reads these
+    /// columns, never libghostty-vt's pins, which a resize, output or a
+    /// Clear may have freed since.
+    find_spans: std.ArrayList(RowSpan) = .empty,
+    /// The current match's row in the view, when it's there.
+    find_row: ?u16 = null,
+    /// Caught up last time, to recount as the search completes.
+    find_done: bool = false,
+    /// What was found changed since the count (paced): count again.
+    find_stale: bool = false,
 
     /// A screen of `rows` × `cols` (each at least 1) in `colors`.
     pub fn create(gpa: std.mem.Allocator, io: std.Io, rows: u16, cols: u16, colors: Colors) !*Screen {
@@ -66,6 +93,8 @@ pub const Screen = struct {
     /// Frees it, its scrollback and the replies not written; `s` is gone.
     pub fn destroy(s: *Screen) void {
         const gpa = s.gpa;
+        s.findClear();
+        s.find_spans.deinit(gpa);
         s.stream.deinit();
         s.term.deinit(gpa);
         s.pending.deinit(gpa);
@@ -87,6 +116,7 @@ pub const Screen = struct {
     /// Bytes from the program, in any pieces.
     pub fn feed(s: *Screen, bytes: []const u8) void {
         s.stream.nextSlice(bytes);
+        if (s.find != null) s.find_dirty = true;
     }
 
     /// What the program asked to be answered and isn't yet written to
@@ -106,6 +136,7 @@ pub const Screen = struct {
     /// of memory leaves the old size.
     pub fn resize(s: *Screen, rows: u16, cols: u16) !void {
         try s.stream.handler.resize(.{ .cols = @max(cols, 1), .rows = @max(rows, 1) });
+        s.find_dirty = true;
     }
 
     /// The theme changed: its colors from now on, the palette's first 16
@@ -227,11 +258,13 @@ pub const Screen = struct {
     /// The view moved `lines` through the scrollback (up negative).
     pub fn scroll(s: *Screen, lines: isize) void {
         s.term.scrollViewport(.{ .delta = lines });
+        s.find_dirty = true;
     }
 
     /// The view back at the bottom, where the program writes.
     pub fn scrollToBottom(s: *Screen) void {
         s.term.scrollViewport(.bottom);
+        s.find_dirty = true;
     }
 
     /// Whether the view is at the bottom (not in the scrollback).
@@ -283,6 +316,282 @@ pub const Screen = struct {
 
     pub fn clearSelection(s: *Screen) void {
         s.term.screens.active.clearSelection();
+    }
+
+    /// Select All (#487): from the scrollback's first text to the
+    /// screen's last.
+    pub fn selectAll(s: *Screen) void {
+        const scr = s.term.screens.active;
+        if (scr.selectAll()) |sel| scr.select(sel) catch {};
+    }
+
+    /// Clear (#487), as xterm.js's: the scrollback and the rows above the
+    /// cursor's go, its row at the top; nothing is sent to the program.
+    /// A full-screen program's screen isn't touched (it'd draw over rows
+    /// moved behind its back), nor the rows under a scroll region.
+    pub fn clear(s: *Screen) void {
+        if (s.altScreen()) return;
+        s.clearSelection();
+        const cur = s.term.screens.active.cursor;
+        const region = s.term.scrolling_region;
+        const whole = region.top == 0 and region.bottom + 1 == s.term.rows and region.left == 0 and region.right + 1 == s.term.cols;
+        if (cur.y > 0 and whole) {
+            s.term.scrollUp(cur.y) catch return; // out of memory: left as it is
+            s.term.setCursorPos(1, @as(usize, cur.x) + 1);
+        }
+        s.term.eraseDisplay(.scrollback, false);
+        s.find_dirty = true;
+    }
+
+    /// Find's options (#491). libghostty-vt's search is literal and
+    /// ignores ASCII case; Match Case and Whole Word are checked here on
+    /// each match it finds.
+    pub const FindOptions = struct { case: bool = false, word: bool = false };
+    /// Where row `y`'s matches are: columns `[from, to)`, the current one
+    /// apart.
+    pub const FindSpan = struct { from: u16, to: u16, current: bool };
+    const RowSpan = struct { row: u16, span: FindSpan };
+    /// How many matches, which one is current (1 the newest), and whether
+    /// more were found than were checked (`max_checked`).
+    pub const FindCount = struct { total: usize = 0, current: ?usize = null, more: bool = false };
+
+    /// Looks for `query` from now on, in the screen and the scrollback;
+    /// empty stops. Nothing is found until `findUpdate` runs.
+    pub fn findSet(s: *Screen, query: []const u8, options: FindOptions) !void {
+        if (query.len > max_query) return error.QueryTooLong;
+        s.findClear();
+        if (query.len == 0) return;
+        s.find = try .init(s.gpa, query);
+        @memcpy(s.find_query[0..query.len], query);
+        s.find_len = query.len;
+        s.find_options = options;
+        s.find_dirty = true;
+    }
+
+    /// Stops finding; nothing highlighted.
+    pub fn findClear(s: *Screen) void {
+        if (s.find) |*f| f.deinit(&s.term);
+        s.find = null;
+        s.find_count = .{};
+        s.find_spans.clearRetainingCapacity();
+        s.find_row = null;
+        s.find_done = false;
+    }
+
+    /// Takes in what changed since (output, a scroll, a resize) and
+    /// searches on, at most `budget` steps (a page of scrollback each);
+    /// true once caught up. Nothing changed and caught up: nothing done.
+    /// The count is worked out again when `recount_too` asks or the
+    /// search just caught up (`max_checked` checks at worst: the caller
+    /// paces it).
+    pub fn findUpdate(s: *Screen, budget: usize, recount_too: bool) bool {
+        const f = if (s.find) |*f| f else return true;
+        const was_done = s.find_done;
+        if (!s.find_dirty and was_done) {
+            if (recount_too and s.find_stale) s.recount();
+            return true;
+        }
+        f.feed(&s.term, s.find_dirty);
+        s.find_dirty = false;
+        var n: usize = 0;
+        while (n < budget and f.status() == .running) : (n += 1) _ = f.tick();
+        s.find_done = f.status() == .complete;
+        if (recount_too or (s.find_done and !was_done)) s.recount() else {
+            s.find_stale = true;
+        }
+        s.collectSpans();
+        return s.find_done;
+    }
+
+    pub fn findCount(s: *const Screen) FindCount {
+        return s.find_count;
+    }
+
+    /// The current match's row in the view, as of the last `findUpdate`
+    /// or `findStep`.
+    pub fn findRow(s: *const Screen) ?u16 {
+        return s.find_row;
+    }
+
+    /// The current match moved to the next older (or newer) one that
+    /// passes the options, the view scrolled to it; false when there's
+    /// none that way. Nothing passing (as last counted): no walk at all.
+    /// ponytail: one further than `max_step` matches that don't pass
+    /// isn't reached; step from nearer, or a passing index found in
+    /// libghostty-vt's results and selected there, if it bites.
+    pub fn findStep(s: *Screen, older: bool) !bool {
+        const f = if (s.find) |*f| f else return false;
+        if (s.find_count.total == 0 and !s.find_count.more) {
+            // The count may be behind new output (it's paced): counted now,
+            // at most `max_checked` checks.
+            s.recount();
+            if (s.find_count.total == 0 and !s.find_count.more) return false;
+        }
+        const to: vt.search.Screen.Select = if (older) .next else .prev;
+        // One select first: it prunes what scrolled away, so the results
+        // looked at below are live.
+        if (!try f.select(&s.term, to, .none)) return false;
+        var ss = f.activeScreenSearch() orelse return false;
+        var hl = ss.selectedMatch() orelse return false;
+        if (!s.passes(hl)) {
+            // Find how far the next passing one is, reading only, then
+            // select that many: each select reloads and prunes.
+            const len = ss.matchesLen();
+            const at = (ss.selected orelse return false).idx;
+            var k: usize = 1;
+            const found = while (k < @min(len, max_step)) : (k += 1) {
+                const i = if (older) (at + k) % len else (at + len - k % len) % len;
+                const m = ss.matchAt(i) orelse break false;
+                if (s.passes(m)) break true;
+            } else false;
+            if (!found) {
+                // The one stepped onto doesn't pass: back to where it was,
+                // so the count and highlights still name a passing one.
+                _ = try f.select(&s.term, if (older) .prev else .next, .none);
+                return false;
+            }
+            for (0..k) |_| if (!try f.select(&s.term, to, .none)) return false;
+            ss = f.activeScreenSearch() orelse return false;
+            hl = ss.selectedMatch() orelse return false;
+        }
+        const pages = &s.term.screens.active.pages;
+        // Above the view (no point) or below it (past its last row).
+        const seen = pages.pointFromPin(.viewport, hl.startPin());
+        if (seen == null or seen.?.viewport.y >= s.term.rows) s.term.screens.active.scroll(.{ .pin = hl.startPin() });
+        const at = pages.pointFromPin(.viewport, hl.startPin());
+        s.find_row = if (at) |p| @intCast(p.viewport.y) else null;
+        s.find_dirty = true;
+        s.recount();
+        return true;
+    }
+
+    /// Row `y`'s matches into `out` (as many as fit), as the last
+    /// `findUpdate` saw the view.
+    pub fn findSpansIn(s: *const Screen, y: u16, out: []FindSpan) []FindSpan {
+        var n: usize = 0;
+        for (s.find_spans.items) |r| {
+            if (n == out.len) break;
+            if (r.row != y) continue;
+            out[n] = r.span;
+            n += 1;
+        }
+        return out[0..n];
+    }
+
+    /// `find_spans` from the view's matches, just fed (their pins good).
+    fn collectSpans(s: *Screen) void {
+        s.find_spans.clearRetainingCapacity();
+        s.find_row = null;
+        const f = if (s.find) |*f| f else return;
+        const pages = &s.term.screens.active.pages;
+        const selected: ?vt.Pin = if (f.activeScreenSearch()) |ss| (if (ss.selectedMatch()) |hl| hl.startPin() else null) else null;
+        const hls = f.viewportMatches() catch return;
+        const last: isize = @as(isize, s.term.rows) - 1;
+        for (hls) |hl| {
+            const a = pages.pointFromPin(.viewport, hl.startPin());
+            const b = pages.pointFromPin(.viewport, hl.endPin());
+            if (a == null and b == null) continue; // ponytail: one longer than the view isn't drawn
+            if (!s.passes(hl)) continue;
+            const top: isize = if (a) |p| p.viewport.y else 0;
+            const bot: isize = if (b) |p| p.viewport.y else last;
+            const start = hl.startPin();
+            const current = if (selected) |p| p.node == start.node and p.x == start.x and p.y == start.y else false;
+            if (current) s.find_row = @intCast(@max(top, 0));
+            var y = @max(top, 0);
+            while (y <= @min(bot, last)) : (y += 1) {
+                const from: u16 = if (a != null and y == top) @intCast(a.?.viewport.x) else 0;
+                const to: u16 = if (b != null and y == bot) @intCast(b.?.viewport.x + 1) else s.term.cols;
+                s.find_spans.append(s.gpa, .{ .row = @intCast(y), .span = .{ .from = from, .to = to, .current = current } }) catch return;
+            }
+        }
+    }
+
+    /// The count again: matches whose pages are still there (scrollback
+    /// drops the oldest), and that pass the options.
+    fn recount(s: *Screen) void {
+        s.find_stale = false;
+        const f = if (s.find) |*f| f else return;
+        const ss = f.activeScreenSearch() orelse {
+            s.find_count = .{};
+            return;
+        };
+        const pages = &s.term.screens.active.pages;
+        var live: std.AutoHashMapUnmanaged(usize, u64) = .empty;
+        defer live.deinit(s.gpa);
+        var it = pages.pages.first;
+        while (it) |node| : (it = node.next) live.put(s.gpa, @intFromPtr(node), node.serial) catch return;
+        const sel = if (ss.selected) |m| m.idx else null;
+        const check = s.find_options.case or s.find_options.word;
+        var c: FindCount = .{};
+        var checked: usize = 0;
+        for (0..ss.matchesLen()) |i| {
+            const hl = ss.matchAt(i) orelse break;
+            const chunks = hl.chunks.slice();
+            const ok = for (chunks.items(.node), chunks.items(.serial)) |node, serial| {
+                if (serial < pages.page_serial_epoch or live.get(@intFromPtr(node)) != serial) break false;
+            } else true;
+            if (!ok) continue;
+            if (check) {
+                if (checked == max_checked) {
+                    c.more = true;
+                    break;
+                }
+                checked += 1;
+                if (!s.passes(hl)) continue;
+            }
+            c.total += 1;
+            if (sel == i) c.current = c.total;
+        }
+        s.find_count = c;
+    }
+
+    /// Whether a match libghostty-vt found passes Match Case (its text
+    /// the query's bytes) and Whole Word (no letter, digit or `_` either
+    /// side; anything past ASCII counts as a letter).
+    fn passes(s: *Screen, hl: vt.highlight.Flattened) bool {
+        const o = s.find_options;
+        if (!o.case and !o.word) return true;
+        const scr = s.term.screens.active;
+        const start = hl.startPin();
+        const end = hl.endPin();
+        if (o.case) {
+            var buf: [8 * max_query + 64]u8 = undefined;
+            var fba: std.heap.FixedBufferAllocator = .init(&buf);
+            const text = scr.selectionString(fba.allocator(), .{ .sel = .init(start, end, false), .trim = false }) catch return false;
+            if (!std.mem.eql(u8, text, s.find_query[0..s.find_len])) return false;
+        }
+        if (o.word) {
+            if (beside(start, true)) |p| {
+                const cell = p.rowAndCell().cell;
+                // A wide character's tail: the character is past ASCII.
+                if (cell.wide == .spacer_tail or wordy(cell.codepoint())) return false;
+            }
+            var right = beside(end, false);
+            if (right) |p| if (p.rowAndCell().cell.wide == .spacer_tail) {
+                right = beside(p, false);
+            };
+            if (right) |p| if (wordy(p.rowAndCell().cell.codepoint())) return false;
+        }
+        return true;
+    }
+
+    /// The cell before (or after) `p` in its line: across a row's end
+    /// only when the row wrapped there (soft-wrapped), not at a newline.
+    fn beside(p: vt.Pin, left: bool) ?vt.Pin {
+        const q = (if (left) p.leftWrap(1) else p.rightWrap(1)) orelse return null;
+        if (q.node == p.node and q.y == p.y) return q;
+        const upper = if (left) q else p;
+        return if (upper.rowAndCell().row.wrap) q else null;
+    }
+
+    fn wordy(cp: u21) bool {
+        return cp > 127 or std.ascii.isAlphanumeric(@intCast(cp)) or cp == '_';
+    }
+
+    /// A full-screen program's alternate screen is shown (mode 1049 and
+    /// its kin): the screen and its keys are the program's.
+    pub fn altScreen(s: *const Screen) bool {
+        return s.term.screens.active_key == .alternate;
     }
 
     pub fn hasSelection(s: *const Screen) bool {
@@ -693,4 +1002,252 @@ test "vt (#332 review): with no color of a program's own, the theme's are drawn 
     try testing.expectEqual(tc.background, s.drawnColors().background);
     try testing.expectEqual(tc.foreground, s.drawnColors().foreground);
     try testing.expectEqual(tc.cursor, s.drawnColors().cursor);
+}
+
+test "vt (#487 review): Clear leaves a full-screen program's alternate screen alone, and a scroll region's rows" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
+    defer s.destroy();
+    s.feed("\x1b[?1049hone\r\ntwo\r\nthree");
+    try testing.expect(s.altScreen());
+    const before = try s.plain(testing.allocator);
+    defer testing.allocator.free(before);
+    s.clear();
+    const after = try s.plain(testing.allocator);
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings(before, after);
+    // Back on the primary screen, under a scroll region: nothing moves.
+    s.feed("\x1b[?1049l\x1b[2J\x1b[Ha\r\nb\r\nc\x1b[1;2r\x1b[3;1H");
+    try testing.expect(!s.altScreen());
+    const held = try s.plain(testing.allocator);
+    defer testing.allocator.free(held);
+    s.clear();
+    const kept = try s.plain(testing.allocator);
+    defer testing.allocator.free(kept);
+    try testing.expectEqualStrings(held, kept);
+}
+
+/// Runs a find to its end, as frames would.
+fn findAll(s: *Screen) void {
+    var n: usize = 0;
+    while (!s.findUpdate(1 << 20, true)) : (n += 1) if (n > 10_000) @panic("find never ends");
+}
+
+test "vt (#491): find counts its matches on screen and in the scrollback; Match Case and Whole Word narrow them" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    s.feed("foo bar\r\nFoo\r\nfoobar\r\nnone\r\nx foo");
+    try s.findSet("foo", .{});
+    findAll(s);
+    try testing.expectEqual(4, s.findCount().total);
+    try testing.expectEqual(null, s.findCount().current);
+    try s.findSet("foo", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(3, s.findCount().total);
+    try s.findSet("foo", .{ .word = true });
+    findAll(s);
+    try testing.expectEqual(3, s.findCount().total);
+    try s.findSet("Foo", .{ .case = true, .word = true });
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().total);
+    // Empty: nothing found, nothing to draw.
+    try s.findSet("", .{});
+    try testing.expectEqual(0, s.findCount().total);
+    // Past max_query: refused.
+    const long: [max_query + 1]u8 = @splat('a');
+    try testing.expectError(error.QueryTooLong, s.findSet(&long, .{}));
+}
+
+test "vt (#491): stepping goes to older matches first, scrolls the view there, the current one apart; new output is counted" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    s.feed("hit one\r\na\r\nb\r\nc\r\nd\r\nhit two\r\ne");
+    try s.findSet("hit", .{});
+    findAll(s);
+    try testing.expectEqual(2, s.findCount().total);
+    // Older first: the newest, "hit two", on screen; then "hit one".
+    try testing.expect(try s.findStep(true));
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().current.?);
+    try testing.expect(s.atBottom());
+    var spans: [8]Screen.FindSpan = undefined;
+    const on = s.findSpansIn(1, &spans);
+    try testing.expectEqual(1, on.len);
+    try testing.expectEqual(0, on[0].from);
+    try testing.expectEqual(3, on[0].to);
+    try testing.expect(on[0].current);
+    try testing.expect(try s.findStep(true));
+    findAll(s);
+    try testing.expectEqual(2, s.findCount().current.?);
+    try testing.expect(!s.atBottom());
+    var buf: [20]Screen.Cell = undefined;
+    try testing.expectEqual('h', s.row(0, &buf)[0].cp);
+    const top = s.findSpansIn(0, &spans);
+    try testing.expectEqual(1, top.len);
+    try testing.expect(top[0].current);
+    // Newer again: "hit two".
+    try testing.expect(try s.findStep(false));
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().current.?);
+    // New output while it's open.
+    s.feed("\r\nhit three");
+    findAll(s);
+    try testing.expectEqual(3, s.findCount().total);
+    s.findClear();
+    try testing.expectEqual(0, s.findCount().total);
+    try testing.expectEqual(0, s.findSpansIn(0, &spans).len);
+}
+
+test "vt (#491): matches whose scrollback is gone aren't counted; a match across a soft wrap is one" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
+    defer s.destroy();
+    var many: std.ArrayList(u8) = .empty;
+    defer many.deinit(testing.allocator);
+    for (0..400) |i| try many.print(testing.allocator, "hit {d}\r\n", .{i});
+    s.feed(many.items);
+    s.feed("$ ");
+    try s.findSet("hit", .{});
+    findAll(s);
+    try testing.expectEqual(400, s.findCount().total);
+    s.clear();
+    findAll(s);
+    try testing.expectEqual(0, s.findCount().total);
+    // "abcdefghij" fills the row; "klm" wraps onto the next.
+    s.feed("\r\nabcdefghijklm");
+    try s.findSet("ijkl", .{ .case = true, .word = false });
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().total);
+}
+
+test "vt (#487): Select All takes the text on screen and in the scrollback; Clear keeps the cursor's line at the top, nothing above it" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
+    defer s.destroy();
+    s.feed("one\r\ntwo\r\nthree\r\nfour\r\n$ ls");
+    s.selectAll();
+    const all = (try s.selectionText(testing.allocator)).?;
+    defer testing.allocator.free(all);
+    try testing.expectEqualStrings("one\ntwo\nthree\nfour\n$ ls", all);
+    s.clear();
+    try testing.expect(!s.hasSelection());
+    const after = try s.plain(testing.allocator);
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings("$ ls", after);
+    s.scroll(-3);
+    var buf: [10]Screen.Cell = undefined;
+    try testing.expectEqual('$', s.row(0, &buf)[0].cp);
+}
+
+test "vt (#491 review): a Clear or a resize with nothing new written: the matches found again, none drawn from before" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    s.feed("foo 1\r\nfoo 2\r\nfoo 3\r\nfoo 4\r\n$ foo");
+    try s.findSet("foo", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(5, s.findCount().total);
+    s.clear();
+    findAll(s);
+    // Only the cursor's line is left, at the top.
+    try testing.expectEqual(1, s.findCount().total);
+    var spans: [8]Screen.FindSpan = undefined;
+    try testing.expectEqual(1, s.findSpansIn(0, &spans).len);
+    try testing.expectEqual(0, s.findSpansIn(1, &spans).len);
+    try s.resize(3, 10);
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().total);
+}
+
+test "vt (#491 review): Whole Word doesn't look past a line's end that isn't a wrap; no match passing ends a step at once" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 10, testColors());
+    defer s.destroy();
+    // A full line ending in a letter, then a new line starting "foo".
+    s.feed("abcdefghix\r\nfoo bar\r\nxfoo");
+    try s.findSet("foo", .{ .word = true });
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().total);
+    // Soft-wrapped: "abcdefghi" then "foo" on the next row is one word.
+    s.feed("\r\nabcdefghijfoo");
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().total);
+    // None passing: the step says so without walking on.
+    try s.findSet("FOO", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(0, s.findCount().total);
+    try testing.expect(!try s.findStep(true));
+}
+
+test "vt (#491 review): a step with nothing passing does no walk: the view stays where it is" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    for (0..200) |_| s.feed("error\r\n");
+    try s.findSet("ERROR", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(0, s.findCount().total);
+    try testing.expect(!try s.findStep(true));
+    try testing.expect(s.atBottom());
+}
+
+test "vt (#491 review): a step passes over matches that don't pass, to one that does; past max_step it stops" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    s.feed("ERROR old\r\n");
+    for (0..20) |_| s.feed("error\r\n");
+    try s.findSet("ERROR", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().total);
+    try testing.expect(try s.findStep(true));
+    try testing.expectEqual(1, s.findCount().current.?);
+    try testing.expect(!s.atBottom());
+    var buf: [20]Screen.Cell = undefined;
+    try testing.expectEqual('E', s.row(s.findRow().?, &buf)[0].cp);
+}
+
+test "vt (#507 review): a step right after new output counts it first; a scan that gives up keeps the passing match; one below the view is scrolled to" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    s.feed("error\r\n");
+    try s.findSet("ERROR", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(0, s.findCount().total);
+    // New output, the count not due yet.
+    s.feed("ERROR new\r\n");
+    _ = s.findUpdate(1 << 20, false);
+    try testing.expect(try s.findStep(true));
+    try testing.expectEqual(1, s.findCount().current.?);
+    // An older passing one past max_step non-passing ones: not reached,
+    // the newer one still current.
+    const r = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer r.destroy();
+    r.feed("ERROR old\r\n");
+    for (0..max_step + 20) |_| r.feed("error\r\n");
+    r.feed("ERROR new\r\n");
+    try r.findSet("ERROR", .{ .case = true });
+    findAll(r);
+    try testing.expectEqual(2, r.findCount().total);
+    try testing.expect(try r.findStep(true));
+    try testing.expect(!try r.findStep(true));
+    findAll(r);
+    try testing.expectEqual(1, r.findCount().current.?);
+    // Below the view: up at the oldest, then newer to the newest.
+    const q = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer q.destroy();
+    q.feed("hit old\r\n");
+    for (0..20) |_| q.feed("x\r\n");
+    q.feed("hit new\r\n");
+    try q.findSet("hit", .{});
+    findAll(q);
+    try testing.expect(try q.findStep(true));
+    try testing.expect(try q.findStep(true));
+    try testing.expect(!q.atBottom());
+    try testing.expect(try q.findStep(false));
+    try testing.expect(q.findRow().? < 3);
+}
+
+test "vt (#507 review): Clear under left and right margins leaves the rows where they are" {
+    const s = try Screen.create(testing.allocator, testing.io, 4, 20, testColors());
+    defer s.destroy();
+    // Columns 2 to 10 inside the margins: column 1 (index 1) moves with them.
+    s.feed("xa\r\nxb\r\nxc");
+    s.feed("\x1b[?69h\x1b[2;10s\x1b[3;1H"); // margins home the cursor: back down
+    s.clear();
+    var buf: [20]Screen.Cell = undefined;
+    try testing.expectEqual('a', s.row(0, &buf)[1].cp);
 }

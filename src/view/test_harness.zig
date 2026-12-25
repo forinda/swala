@@ -83,6 +83,7 @@ pub const Harness = struct {
         // The text's tests place clicks by the text alone in a small
         // window; the bars' own tests show them.
         h.view.activity_bar_shown = false;
+        h.view.scm_on_open = false;
         h.view.status_bar_shown = false;
         h.w = try .open(gpa, 300, 120, 1);
         try h.frame();
@@ -140,6 +141,13 @@ pub const Harness = struct {
     pub fn hoverNode(h: *Harness, role: zui.semantics.Role, label: []const u8) void {
         const b = nodeOf(&h.ui, role, label).?.bounds;
         h.w.inject(.{ .pointer_motion = .{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 } });
+    }
+
+    /// A right click at `p` (#487: context menus).
+    pub fn rightClick(h: *Harness, p: zui.Event.Point) void {
+        h.w.inject(.{ .pointer_motion = p });
+        h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = true, .x = p.x, .y = p.y } });
+        h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = false, .x = p.x, .y = p.y } });
     }
 
     /// A click, a second after the last one (never a double click).

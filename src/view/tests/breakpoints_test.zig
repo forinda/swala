@@ -335,3 +335,23 @@ test "breakpoints (#484 review): out of memory anywhere in a first toggle, its a
         if (!failing.has_induced_failure) break;
     }
 }
+
+test "breakpoints (#487): a right click in the gutter opens Toggle Breakpoint and Edit Breakpoint… for that line" {
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var buf: [512]u8 = undefined;
+    _ = try opened(&h, &p, "a\nb\nc\nd\n", &buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.frame();
+    const at = h.at(2, 0); // line 3
+    h.rightClick(.{ .x = 6, .y = at.y });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!nodeOf(&h.ui, .menuitem, "Edit Breakpoint…").?.state.disabled);
+    h.clickNode(.menuitem, "Toggle Breakpoint");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .button, "Breakpoint on line 3") orelse return error.TestExpectedMarker;
+}

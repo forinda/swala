@@ -76,8 +76,8 @@ test "dock (#369): Problems' tab counts the open files' problems" {
     try h.frame();
     try h.frame();
     try std.testing.expect(nodeOf(&h.ui, .tab, "Problems (2)") != null);
-    // A folder open: Search listed.
-    try std.testing.expect(nodeOf(&h.ui, .tab, "Search") != null);
+    // Search is the side bar's (#488), never a tab here.
+    try std.testing.expect(nodeOf(&h.ui, .tab, "Search") == null);
 }
 
 test "dock (#369): Ctrl+J shows Problems and gives it the keys; hides; comes back on the tab shown last" {
@@ -233,9 +233,12 @@ test "dock (#369 review): the arrows along the tabs show each panel and keep the
     try h.frame();
     try std.testing.expect(h.view.dock.tab != .problems);
     try std.testing.expect(onStrip(&h));
-    h.key(.right, .{});
+    // Back: Problems again (#488: Terminal is next now, Search gone; this
+    // harness runs no shells).
+    h.key(.left, .{});
     try h.frame();
     try h.frame();
+    try std.testing.expectEqual(.problems, h.view.dock.tab);
     try std.testing.expect(onStrip(&h));
 }
 
@@ -405,7 +408,9 @@ test "dock (#484 review): a folder's session restored with another's panel open:
     _ = try session.restore(&h.view);
     try h.frame();
     try std.testing.expect(!h.view.dock.open);
-    try std.testing.expectEqual(dock.Tab.search, h.view.dock.tab);
+    // Search moved to the side bar (#488): an old session's tab opens it there.
+    try std.testing.expectEqual(dock.Tab.problems, h.view.dock.tab);
+    try std.testing.expect(h.view.project.open);
     // No session for it: Problems, hidden.
     dock.show(&h.view, .output);
     try h.frame();

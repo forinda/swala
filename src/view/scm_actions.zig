@@ -58,6 +58,13 @@ pub fn take(v: *View, o: SourceControl.Outcome) !bool {
             if (@import("conflict_blocks.zig").of(v).len == 0) v.diff_view.open(null) else v.diff_view.shown = false;
             return moved;
         },
+        .open_text => |path| {
+            const moved = try v.openFile(path);
+            if (!moved) return false; // not opened: the view as it was
+            v.diff_view.shown = false;
+            v.focus_text_now = true; // the keys on the text (#489 review)
+            return moved;
+        },
         .branches => |at| {
             try @import("branches.zig").show(v, at);
             return false;

@@ -55,6 +55,10 @@ pub const ProblemsPanel = struct {
     /// run), set by the view each frame; its view kept at its end.
     has_console: bool = false,
     console_follow: bool = true,
+    /// Output's and the Debug Console's filters (#491), their fields in
+    /// the view's allocator (`build`'s `gpa`; freed by the view).
+    out_filter: LineFilter = .{},
+    console_filter: LineFilter = .{},
 
     pub const Tab = enum { problems, references, output, debug_console };
 
@@ -131,12 +135,12 @@ pub const ProblemsPanel = struct {
     /// Draws the list over `rect` (the dock's body, #369): `rows`, `refs`
     /// (paths shown relative to `root`) or Output's channel; the row
     /// chosen (Enter or a press), if any.
-    pub fn build(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, rows: []const Problem, refs: []const Reference, root: []const u8, out: ?*output.Output) !?Choice {
+    pub fn build(p: *ProblemsPanel, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect, rows: []const Problem, refs: []const Reference, root: []const u8, out: ?*output.Output) !?Choice {
         if (refs.len == 0 and p.tab == .references) p.tab = .problems;
         if (!p.has_console and p.tab == .debug_console) p.tab = .problems;
         if (p.tab == .references) return buildReferences(p, f, rect, refs, root);
         if (p.tab == .output) {
-            try buildOutput(p, f, rect, out);
+            try buildOutput(p, f, gpa, rect, out);
             return null;
         }
         const s = f.scale;
@@ -230,7 +234,7 @@ fn buildReferences(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect,
 /// Output (#361): the channel's text as a read-only document, kept at
 /// its end while it was there; its picker in the dock's strip
 /// (`outputActions`).
-fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out: ?*output.Output) !void {
+fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect: zui.DrawList.Rect, out: ?*output.Output) !void {
     const s = f.scale;
     const c = f.theme.colors;
     const pad = @round(8 * s);
@@ -244,10 +248,11 @@ fn buildOutput(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out
     if (p.out_channel >= names.len) p.out_channel = 0;
     const name = names[p.out_channel];
     const got = (try out.?.read(f.arena, name)) orelse return;
-    const count = lineCount(got.text);
-    const label = try std.fmt.allocPrint(f.arena, "Output: {s}, {d} {s}", .{ name, count, if (count == 1) "line" else "lines" });
+    var body = rect;
+    const shown = try p.out_filter.build(f, &body, gpa, 1, got.text);
+    const label = try std.fmt.allocPrint(f.arena, "Output: {s}, {s}", .{ name, shown.count });
     var focus = p.focus_list and p.tab == .output;
-    p.list_id = try drawLines(f, rect, got.text, label, &p.out_follow, &focus);
+    p.list_id = try drawLines(f, body, shown.text, label, &p.out_follow, &focus);
     // Only while Output is the tab: a switch away this frame keeps the
     // request for the list it goes to (#379 review).
     if (p.tab == .output) p.focus_list = focus;
@@ -432,7 +437,7 @@ test "problems: a row's file icon after its tone's, in the muted text color; the
     const rows = [_]Problem{.{ .path = "src/a.zig", .text_of = &text, .severity = .@"error", .message = "m", .source = "s", .start = 0, .end = 1 }};
     var p: ProblemsPanel = .{ .open = true };
     var f = try ui.begin(600, 200, 1);
-    _ = try p.build(&f, .{ .x = 0, .y = 0, .w = 600, .h = 200 }, &rows, &.{}, "", null);
+    _ = try p.build(&f, std.testing.allocator, .{ .x = 0, .y = 0, .w = 600, .h = 200 }, &rows, &.{}, "", null);
     try f.end();
     const row = for (f.semantics.nodes.items) |n| {
         if (n.role == .label and std.mem.startsWith(u8, n.label, "src/a.zig:1:1")) break n;
@@ -471,3 +476,154 @@ test "problems: errors, warnings and infos of every source, by place; columns in
         \\[{"path":"a.zig","line":1,"column":2,"severity":"error","message":"e","source":"agent"},{"path":"a.zig","line":2,"column":4,"severity":"warning","message":"w more","source":"lsp:zig"}]
     , try json(arena.allocator(), rows));
 }
+
+test "filterLines (#491): the lines that match, joined; their count; a bad pattern says so" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "one 1\ntwo 22\nthree\nOne 4";
+    const got = try filterLines(a, text, .{ .pattern = "one" });
+    try std.testing.expectEqualStrings("one 1\nOne 4\n", got.text);
+    try std.testing.expectEqual(2, got.shown);
+    try std.testing.expectEqual(4, got.total);
+    const re = try filterLines(a, text, .{ .pattern = "\\d+$", .regex = true });
+    try std.testing.expectEqual(3, re.shown);
+    const bad = try filterLines(a, text, .{ .pattern = "(", .regex = true });
+    try std.testing.expectEqualStrings("Invalid pattern: unclosed group", try std.fmt.allocPrint(a, "Invalid pattern: {s}", .{bad.why.?}));
+    try std.testing.expectEqualStrings(text, bad.text);
+}
+
+/// What `filterLines` keeps; `why` the pattern's fault when it's
+/// invalid (every line kept then).
+pub const Filtered = struct { text: []const u8, shown: usize, total: usize, why: ?[]const u8 = null };
+
+/// `text`'s lines matching `q` (#491).
+pub fn filterLines(arena: std.mem.Allocator, text: []const u8, q: @import("find.zig").Query) !Filtered {
+    const find = @import("find.zig");
+    const Regex = @import("regex/Regex.zig");
+    const total = lineCount(text);
+    var diag: Regex.Diagnostic = .{};
+    var re = find.compile(arena, q, &diag) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return .{ .text = text, .shown = total, .total = total, .why = if (diag.message.len > 0) diag.message else "not a pattern" },
+    };
+    defer re.deinit(arena);
+    var m = try Regex.Matcher.init(arena, &re, .{ .captures = false });
+    defer m.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    var shown: usize = 0;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 0;
+    while (it.next()) |line| : (n += 1) {
+        if (n == total) break;
+        var hay: Regex.input.Bytes = .{ .bytes = line };
+        if (try m.find(&hay, 0) == null) continue;
+        try out.appendSlice(arena, line);
+        try out.append(arena, '\n');
+        shown += 1;
+    }
+    return .{ .text = out.items, .shown = shown, .total = total };
+}
+
+/// A filter over a panel's lines (#491): Output's and the Debug
+/// Console's. Its field, Match Case and Use Regular Expression (Alt+C,
+/// Alt+R in the field, as the find bar's), and the count.
+pub const LineFilter = struct {
+    text: std.ArrayList(u8) = .empty,
+    case: bool = false,
+    regex: bool = false,
+    /// The field's id, last built: Escape there empties it first.
+    field_id: zui.Id = .none,
+    /// The last result, kept until the text, query or options change.
+    kept: std.ArrayList(u8) = .empty,
+    kept_key: u64 = 0,
+    kept_shown: usize = 0,
+    kept_why: ?[]const u8 = null,
+    /// What the count's status node says: changed with the query or
+    /// options only, so new lines don't have it said again and again.
+    said: [96]u8 = undefined,
+    said_len: usize = 0,
+    said_key: u64 = 0,
+    said_serial: u64 = 0,
+
+    pub fn deinit(lf: *LineFilter, gpa: std.mem.Allocator) void {
+        lf.text.deinit(gpa);
+        lf.kept.deinit(gpa);
+    }
+
+    /// The filter's row across the top of `rect` (`key` tells the two
+    /// apart) and the lines below it: `text` filtered, its label's tail
+    /// ("3 of 4 lines"). The row's height taken off `rect`.
+    pub fn build(lf: *LineFilter, f: *zui.Ui.Frame, rect: *zui.DrawList.Rect, gpa: std.mem.Allocator, key: u64, text: []const u8) !struct { text: []const u8, count: []const u8 } {
+        const s = f.scale;
+        const pad = @round(8 * s);
+        const ch = w.controlHeight(f);
+        const gap = @round(4 * s);
+        const row: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + gap, .w = @max(0, rect.w - 2 * pad), .h = ch };
+        const cw = @round(@min(110 * s, row.w / 6));
+        const rw = @round(@min(190 * s, row.w / 4));
+        const nw = @round(@min(220 * s, row.w / 4));
+        const fw = @max(0, row.w - cw - rw - nw - 3 * gap);
+        const KeyHook = @typeInfo(@FieldType(w.TextInputOptions, "on_key")).optional.child;
+        const Keys = struct {
+            fn onKey(ctx: *anyopaque, _: usize, k: zui.Event.Key) KeyHook.Error!void {
+                const l: *LineFilter = @ptrCast(@alignCast(ctx));
+                if (!k.pressed or !k.mods.alt or k.mods.ctrl or k.mods.shift) return;
+                switch (k.sym) {
+                    .c => l.case = !l.case,
+                    .r => l.regex = !l.regex,
+                    else => {},
+                }
+            }
+        };
+        const res = try w.textInput(f, @src(), .{ .x = row.x, .y = row.y, .w = fw, .h = ch }, gpa, &lf.text, .{ .key = key, .label = "Filter lines", .placeholder = "Filter lines", .max_len = 1000, .on_key = .{ .ctx = lf, .call = Keys.onKey } });
+        lf.field_id = res.id;
+        var x = row.x + fw + gap;
+        _ = try w.toggleButton(f, @src(), .{ .x = x, .y = row.y, .w = cw, .h = ch }, "Match Case", &lf.case, .{ .key = key });
+        x += cw + gap;
+        _ = try w.toggleButton(f, @src(), .{ .x = x, .y = row.y, .w = rw, .h = ch }, "Use Regular Expression", &lf.regex, .{ .key = key });
+        x += rw + gap;
+        rect.y += ch + 2 * gap;
+        rect.h = @max(0, rect.h - ch - 2 * gap);
+        const total = lineCount(text);
+        const lines = if (total == 1) "line" else "lines";
+        if (lf.text.items.len == 0) {
+            lf.said_len = 0;
+            lf.said_key = 0;
+            return .{ .text = text, .count = try std.fmt.allocPrint(f.arena, "{d} {s}", .{ total, lines }) };
+        }
+        // Filtered again only when the text, query or options changed.
+        var h: std.hash.Wyhash = .init(0);
+        h.update(lf.text.items);
+        h.update(&.{ @intFromBool(lf.case), @intFromBool(lf.regex) });
+        const asked = h.final();
+        h.update(text);
+        const now = h.final();
+        if (now != lf.kept_key) {
+            const got = try filterLines(f.arena, text, .{ .pattern = lf.text.items, .regex = lf.regex, .case_sensitive = lf.case });
+            lf.kept.clearRetainingCapacity();
+            if (got.why == null) try lf.kept.appendSlice(gpa, got.text);
+            lf.kept_key = now;
+            lf.kept_shown = got.shown;
+            lf.kept_why = got.why;
+        }
+        const count = if (lf.kept_why) |why| try std.fmt.allocPrint(f.arena, "Invalid pattern: {s}", .{why}) else try std.fmt.allocPrint(f.arena, "{d} of {d} {s}", .{ lf.kept_shown, total, lines });
+        if (asked != lf.said_key) {
+            lf.said_key = asked;
+            lf.said_serial +%= 1;
+            lf.said_len = @min(count.len, lf.said.len);
+            @memcpy(lf.said[0..lf.said_len], count[0..lf.said_len]);
+        }
+        const crect: zui.DrawList.Rect = .{ .x = x, .y = row.y, .w = nw, .h = ch };
+        try f.describe(.{ .id = f.id(@src(), key << 32 | (lf.said_serial & 0xffff_ffff)), .role = .status, .label = lf.said[0..lf.said_len], .bounds = crect });
+        try w.labelDraw(f, crect, count, .{ .color = if (lf.kept_why != null) f.theme.colors.invalid else f.theme.colors.text_muted });
+        return .{ .text = if (lf.kept_why != null) text else lf.kept.items, .count = count };
+    }
+
+    /// Escape in its field with text there: emptied, the Escape taken.
+    pub fn escape(lf: *LineFilter, id: zui.Id) bool {
+        if (id == .none or id != lf.field_id or lf.text.items.len == 0) return false;
+        lf.text.clearRetainingCapacity();
+        return true;
+    }
+};

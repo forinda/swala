@@ -263,8 +263,16 @@ fn headFiles(a: std.mem.Allocator, repo: *Repo) Error![]HeadFile {
 }
 
 /// A commit's tree flattened into its files, sorted by path as the index
-/// is; everything in `a`.
+/// is; everything in `a`. Within `index.Limits`' defaults: a tree naming
+/// the same subtree over and over (no cycle, only a crafted repository)
+/// can't expand without end (#504 review).
 pub fn commitFiles(a: std.mem.Allocator, repo: *Repo, commit_id: object.Oid) Error![]TreeFile {
+    return commitFilesWithin(a, repo, commit_id, .{});
+}
+
+/// `commitFiles` within `limits`: tree entries visited (folders too),
+/// depth and path bytes; past any, `TooLarge`.
+pub fn commitFilesWithin(a: std.mem.Allocator, repo: *Repo, commit_id: object.Oid, limits: index.Limits) Error![]TreeFile {
     const commit = (try repo.read(a, commit_id)) orelse return missing(commit_id);
     if (commit.kind != .commit) return error.Malformed;
     const tree_id = (try object.Commit.parse(commit.data)).tree;
@@ -275,7 +283,10 @@ pub fn commitFiles(a: std.mem.Allocator, repo: *Repo, commit_id: object.Oid) Err
     var todo: std.ArrayList(Todo) = .empty;
     var above: std.ArrayList(object.Oid) = .empty;
     try todo.append(a, .{ .prefix = "", .oid = tree_id, .depth = 0 });
+    var visited: usize = 0;
+    var path_bytes: usize = 0;
     while (todo.pop()) |t| {
+        if (t.depth > limits.max_depth) return error.TooLarge;
         above.shrinkRetainingCapacity(t.depth);
         for (above.items) |o| if (std.mem.eql(u8, &o, &t.oid)) return error.Malformed;
         try above.append(a, t.oid);
@@ -283,6 +294,9 @@ pub fn commitFiles(a: std.mem.Allocator, repo: *Repo, commit_id: object.Oid) Err
         if (tree.kind != .tree) return error.Malformed;
         var it: object.TreeIterator = .init(tree.data);
         while (try it.next()) |e| {
+            visited += 1;
+            path_bytes += t.prefix.len + @intFromBool(t.prefix.len != 0) + e.name.len;
+            if (visited > limits.max_entries or path_bytes > limits.max_path_bytes) return error.TooLarge;
             const path = if (t.prefix.len == 0) try a.dupe(u8, e.name) else try std.fmt.allocPrint(a, "{s}/{s}", .{ t.prefix, e.name });
             if (e.kind() == .tree) {
                 try todo.append(a, .{ .prefix = path, .oid = e.oid, .depth = t.depth + 1 });

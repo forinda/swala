@@ -214,3 +214,61 @@ test "output (#379 review): a grammar said once by its name, not its place in th
     try std.testing.expectEqual(1, std.mem.count(u8, got.text, "lua: /p/lua/lua.so: www"));
     try std.testing.expect(std.mem.endsWith(u8, got.text, "…\n"));
 }
+
+test "output (#491): the filter shows only the lines that match, counted; Match Case and Regex; Escape empties it first" {
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    var out: Output = .init(std.testing.allocator);
+    defer out.deinit();
+    h.view.output = &out;
+    try h.w.resize(800, 500, 1);
+    out.append("app", "GET /a 200\nGET /b 500\nPOST /c 500\nget /d 200\n");
+    try harness.runJsonForTest(&h.view, "{\"toggle_output\": {}}");
+    try h.frame();
+    h.clickNode(.text_input, "Filter lines");
+    try h.frame();
+    h.w.inject(.{ .text = .init("get") });
+    try h.frame();
+    try h.frame();
+    const doc = documentWith(&h, "Output: app, 3 of 4 lines") orelse return error.TestNoDocument;
+    try std.testing.expectEqualStrings("GET /a 200\nGET /b 500\nget /d 200\n", doc.value);
+    _ = nodeOf(&h.ui, .status, "3 of 4 lines") orelse return error.TestNoCount;
+    // Alt+C in the field, as the find bar's.
+    h.key(.c, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    _ = documentWith(&h, "Output: app, 1 of 4 lines") orelse return error.TestNoDocument;
+    // New lines change the count shown, not what's said.
+    out.append("app", "GET /e 200\n");
+    try h.frame();
+    try h.frame();
+    _ = documentWith(&h, "Output: app, 1 of 5 lines") orelse return error.TestNoDocument;
+    _ = nodeOf(&h.ui, .status, "1 of 4 lines") orelse return error.TestSaidAgain;
+    // A regex.
+    h.clickNode(.toggle_button, "Match Case");
+    h.clickNode(.toggle_button, "Use Regular Expression");
+    h.clickNode(.text_input, "Filter lines");
+    try h.frame();
+    h.key(.a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init(" 5\\d\\d$") });
+    try h.frame();
+    try h.frame();
+    const errs = documentWith(&h, "Output: app, 2 of 5 lines") orelse return error.TestNoDocument;
+    try std.testing.expectEqualStrings("GET /b 500\nPOST /c 500\n", errs.value);
+    // A pattern that isn't one: why, every line kept.
+    h.w.inject(.{ .text = .init("(") });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .status, "Invalid pattern: unclosed group") orelse return error.TestNoWhy;
+    _ = documentWith(&h, "Output: app, Invalid pattern: unclosed group") orelse return error.TestNoDocument;
+    // Escape empties it, the panel kept; again, it hides.
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    _ = documentWith(&h, "Output: app, 5 lines") orelse return error.TestNoDocument;
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(documentWith(&h, "Output: app") == null);
+}

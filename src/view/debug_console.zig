@@ -51,11 +51,12 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
     // The field along the bottom, the transcript above it.
     const field: zui.DrawList.Rect = .{ .x = rect.x + pad, .y = rect.y + rect.h - ch - pad / 2, .w = @max(0, rect.w - 2 * pad), .h = ch };
     const body: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = @max(0, field.y - rect.y - pad / 2) };
-    if (text.len == 0) try w.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch }, "The program's output and what you evaluate show here", .{ .color = c.text_muted });
-    const count = problems_panel.lineCount(text);
-    const label = try std.fmt.allocPrint(f.arena, "Debug Console, {d} {s}", .{ count, if (count == 1) "line" else "lines" });
+    var lines_rect = body;
+    const shown = try p.console_filter.build(f, &lines_rect, v.editor.gpa, 2, text);
+    const label = try std.fmt.allocPrint(f.arena, "Debug Console, {s}", .{shown.count});
+    if (text.len == 0) try w.label(f, .{ .x = rect.x + pad, .y = lines_rect.y, .w = @max(0, rect.w - 2 * pad), .h = ch }, "The program's output and what you evaluate show here", .{ .color = c.text_muted });
     var no_focus = false;
-    const doc_id = try problems_panel.drawLines(f, body, text, label, &p.console_follow, &no_focus);
+    const doc_id = try problems_panel.drawLines(f, lines_rect, shown.text, label, &p.console_follow, &no_focus);
     // The last answer heard (WCAG 4.1.3): a status node of its own per
     // evaluation, so each is said once as it comes.
     const evs = d.session.evaluations.items;

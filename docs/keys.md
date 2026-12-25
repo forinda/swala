@@ -28,11 +28,11 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+X`, `Shift+Delete` | Cut |
 | `Ctrl+V`, `Shift+Insert` | Paste |
 | `Ctrl+S` | Save (`save`) |
-| `Ctrl+F`, `Ctrl+H` | The find bar, the replace bar |
+| `Ctrl+F`, `Ctrl+H` | The find bar, the replace bar. Over the terminal, `Ctrl+F` finds in its scrollback (a full-screen program keeps it) |
 | `F3`, `Shift+F3` | Next, previous match (`find_next`, `find_previous`) |
 | `Ctrl+Shift+L` | Select every match (`select_all_matches`) |
 | `Ctrl+Shift+P` | The command palette |
-| `Ctrl+Shift+F` | Project search |
+| `Ctrl+Shift+F` | Search in the side bar: shown, its field given the keys (`open_project_search`) |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
 | `F9` | Set or take out a breakpoint on each caret's line (`toggle_breakpoint`) |
 | `F5` | Start debugging, or continue from a pause (`continue_debugging`) |
@@ -71,6 +71,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+K Ctrl+T` | Pick a color theme, each previewed as it's highlighted (`select_theme`) |
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
+| `Ctrl+K O` | In the diff view: the file's text at the selected row's line (`open_file_from_diff`) |
 | `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
 | `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
 | `Ctrl+K V` | The shown Markdown file's preview beside it, following its scroll (`markdown_preview`) |
@@ -82,6 +83,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+K Alt+A`, `Ctrl+K Shift+Alt+A` | Stage or unstage the whole file (`stage_file`, `unstage_file`) |
 | `Ctrl+Alt+Z` | The change against HEAD at the caret, or the diff view's or Review Changes' selected row, back to HEAD's lines, unsaved (`revert_change`) |
 | `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
+| `Shift+F10`, `Menu` | The context menu of the text or the terminal with the keys |
 | `Shift+Alt+F1` | Accessibility help: the keys for regions, the palette and Tab's mode (`show_accessibility_help`) |
 | `Ctrl+Equal`, `Ctrl+Minus`, `Ctrl+0` (and the keypad's `Ctrl+KpAdd`, `Ctrl+KpSubtract`, `Ctrl+Kp0`) | The text bigger, smaller, back to `font_size`: 10% steps from 50% to 300%, for this run; also Ctrl+wheel over the text (`zoom_in`, `zoom_out`, `zoom_reset`). With a terminal's keys, or Ctrl+wheel over it, the terminal's own zoom instead, the text's left as it is. A zoom other than 100% shows in the status bar ("Zoom 120%", "Terminal 110%"); pressed, it's back to 100% |
 | `Ctrl+Shift+Equal`, `Ctrl+Shift+Minus`, `Ctrl+Shift+0` | The whole window bigger, smaller, back to `window_zoom`: panels, popups and the settings window too, 10% steps from 50% to 300%, for this run (`window_zoom_in`, `window_zoom_out`, `window_zoom_reset`) |
@@ -171,7 +173,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `peek_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_line`, `pipe_selections`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `select_font`, `select_ui_font`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `peek_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_line`, `pipe_selections`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel`, `toggle_maximized_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `open_file_from_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `select_font`, `select_ui_font`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `toggle_explorer`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
 
 ```jsonc
 {

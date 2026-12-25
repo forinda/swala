@@ -101,6 +101,55 @@ test "source control: a file chosen opens; a save reads the status again" {
     try settle(&h);
 }
 
+test "source control (#489): a double click or Alt+Enter on a row opens the file without its diff" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    try h.w.resize(600, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
+    try h.frame();
+    try settle(&h);
+    // A double click: the first press opens the diff, the second the text.
+    const b = (nodeOf(&h.ui, .treeitem, "modified.txt") orelse return error.TestNoRow).bounds;
+    h.clickAt(.{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 }, 5000);
+    try h.frame();
+    h.clickAt(.{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 }, 5100);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.endsWith(u8, h.view.document.?.path, "modified.txt"));
+    try std.testing.expect(!h.view.diff_view.shown);
+    // The keys on the text (#489 review): typing lands there.
+    const before = h.view.editor.buffer.len();
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try std.testing.expectEqual(before + 1, h.view.editor.buffer.len());
+    try harness.runJsonForTest(&h.view, "{\"undo\": {}}");
+    try h.frame();
+    // Alt+Enter on the selected row: the text, no diff. A click well
+    // after shows the diff again, the keys on the list.
+    h.clickAt(.{ .x = b.x + b.w / 2, .y = b.y + b.h / 2 }, 9000);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.diff_view.shown);
+    // The keys back on the list (Shift+F6 from the diff's rows).
+    h.key(.f6, .{ .shift = true });
+    try h.frame();
+    try std.testing.expect(h.ui.input.focused == h.view.scm.list_id);
+    h.key(.enter, .{ .alt = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.diff_view.shown);
+}
+
 test "source control: with no repository it says so; the activity bar's button between Search and Problems" {
     var h: Harness = undefined;
     try h.init("x");
@@ -144,6 +193,27 @@ test "source control: the activity bar's button counts the changed files" {
     try harness.runJsonForTest(&h.view, "{\"toggle_source_control\": {}}");
     try h.frame();
     try settle(&h);
+    const scm = nodeOf(&h.ui, .toggle_button, "Source Control").?;
+    try std.testing.expectEqualStrings("12 changed", scm.description);
+}
+
+test "source control (#504): the status is read when a folder opens, Source Control never shown" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try repoFixture(&h, &tmp);
+    h.view.activity_bar_shown = true;
+    h.view.scm_on_open = true;
+    try h.w.resize(600, 400, 1);
+    try h.frame();
+    try settle(&h);
+    try std.testing.expect(!h.view.scm.shown);
     const scm = nodeOf(&h.ui, .toggle_button, "Source Control").?;
     try std.testing.expectEqualStrings("12 changed", scm.description);
 }

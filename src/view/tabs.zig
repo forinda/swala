@@ -132,6 +132,8 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         l.* = name;
         m.* = o.doc.modified();
         if (v.md_preview_shown and v.document == &o.doc) l.* = try std.fmt.allocPrint(f.arena, "Preview {s}", .{name});
+        // The diff in the text's place (#489): "a.zig (Changes)".
+        if (v.diff_view.shown and v.document == &o.doc) l.* = try std.fmt.allocPrint(f.arena, "{s} (Changes)", .{name});
     }
     // Edited, the preview's file has a tab of its own (#142).
     if (v.preview) |p| if (p.doc.modified()) {

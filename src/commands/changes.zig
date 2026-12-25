@@ -22,6 +22,15 @@ pub const commands = [_]Spec{
         .in_fields = true,
     },
     .{
+        .name = "open_file_from_diff",
+        .title = "Open File from Changes",
+        .description = "From the diff view, show the file's text at the selected row's line, the keys there; open_diff goes back.",
+        .run = simple(openFileFromDiff),
+        .keys = &.{"ctrl+k o"},
+        .in_fields = true,
+        .moves = true,
+    },
+    .{
         .name = "review_changes",
         .title = "Review Changes",
         .description = "Every changed file's changes since HEAD in one list in the text's place: Enter on a line opens its file there, revert_change reverts a change; Escape closes it.",
@@ -122,6 +131,10 @@ fn showChange(v: *View) error{}!void {
 
 fn openDiff(v: *View) error{}!void {
     input.openDiff(v);
+}
+
+fn openFileFromDiff(v: *View) error{}!void {
+    if (v.diff_view.shown and !v.diff_view.comparing) v.diff_view.open_file = true else v.say(.info, "No changes shown: open_diff shows them.", .{});
 }
 
 fn revertChange(v: *View) !void {

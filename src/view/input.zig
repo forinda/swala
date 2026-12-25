@@ -88,8 +88,9 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             f.focusAfter(click_id, ei);
             continue;
         }
-        // Escape in the side bar: back to the text, the bar kept.
-        if (e == .key and e.key.pressed and e.key.sym == .escape and v.explorer.shown and f.targets[ei] == v.explorer.list_id and !f.escape_taken) {
+        // Escape in the side bar: back to the text, the bar kept (#488:
+        // Search's fields and results too).
+        if (e == .key and e.key.pressed and e.key.sym == .escape and ((v.explorer.shown and f.targets[ei] == v.explorer.list_id) or (v.project.open and v.project.holds(f.targets[ei]))) and !f.escape_taken) {
             f.escape_taken = true;
             f.focusAfter(click_id, ei);
             continue;
@@ -117,7 +118,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             }
         }
         if (e == .pointer_button and !e.pointer_button.pressed and e.pointer_button.button == .left and v.terminals.drag != null) try v.terminals.release(f);
-        const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] == v.terminals.grid_id;
+        // Right presses go to the grid's context region (`right_id`).
+        const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and (f.targets[ei] == v.terminals.grid_id or (v.terminals.right_id != .none and f.targets[ei] == v.terminals.right_id));
         // A clipboard read answered goes to what asked, wherever the
         // focus is now: a terminal's Ctrl+Shift+V (only into that
         // terminal: one opened, closed or moved to since doesn't get
@@ -132,13 +134,21 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             .key => |k| {
                 v.trackMods(k);
                 if (!k.pressed) continue;
-                // Copy and paste aren't chords' strokes: one held before
-                // them is the shell's, first.
-                if ((k.sym == .c or k.sym == .v) and k.mods.ctrl and k.mods.shift and v.keymap.pending.len > 0) {
+                // Copy, paste and the menu's keys aren't chords' strokes:
+                // one held before them is the shell's, first.
+                const menu_key = !k.mods.ctrl and !k.mods.alt and !k.mods.super and ((k.sym == .menu and !k.mods.shift) or (k.sym == .f10 and k.mods.shift));
+                if (((k.sym == .c or k.sym == .v) and k.mods.ctrl and k.mods.shift or menu_key) and v.keymap.pending.len > 0) {
                     const held = v.keymap.pending;
                     v.keymap.reset();
                     for (held.slice()) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
                 }
+                // The terminal's menu's keys (#487), not the shell's, while
+                // the menu can open (zui's contextMenu opens it); a
+                // full-screen program's otherwise.
+                if (menu_key) if (v.terminals.current()) |t| if (!t.screen.mouseWanted() and !t.screen.altScreen()) {
+                    took = true;
+                    continue;
+                };
                 if (k.sym == .c and k.mods.ctrl and k.mods.shift) {
                     _ = try v.terminals.copy(f);
                     took = true;
@@ -156,6 +166,15 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // A chord broken by this key: its strokes the shell's,
                 // whatever the key comes to.
                 const dropped = if (v.keymap.broke) held.slice() else held.slice()[0..0];
+                // Ctrl+F (#491): find over the grid, but a full-screen
+                // program's (less, vim) on its screen.
+                if (result == .action and result.action == .open_find) if (v.terminals.current()) |t| if (!t.screen.altScreen()) {
+                    took = true;
+                    v.keymap.reset();
+                    for (dropped) |st| _ = v.terminals.key(st.key, .{ .ctrl = st.ctrl, .shift = st.shift, .alt = st.alt }, f.sources);
+                    try v.terminals.showFind(f, ei);
+                    continue;
+                };
                 switch (result) {
                     .action => |a| if (terminalPasses(a)) {
                         took = true;
@@ -230,6 +249,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 switch (pb.button) {
                     .left => if (pb.pressed) v.terminals.press(pb.x * k, pb.y * k, pb.time, pb.mods, f.system.double_click_ms orelse 400),
                     .middle => if (pb.pressed) if (try f.pastePrimary()) |text| v.terminals.paste(text),
+                    // Its menu while the program has the mouse (#487).
+                    .right => if (pb.pressed and pb.mods.shift) v.terminals.openShiftMenu(f, pb.x, pb.y),
                     else => {},
                 }
             },
@@ -296,6 +317,14 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         f.focusAfter(click_id, ei);
                         continue;
                     }
+                    // A panel's filter with text (#491): emptied first.
+                    if (v.problems.out_filter.escape(f.targets[ei]) or v.problems.console_filter.escape(f.targets[ei])) {
+                        f.escape_taken = true;
+                        continue;
+                    }
+                    // The terminal's find bar's (#491): zui closes it,
+                    // the grid given its keys back.
+                    if (v.terminals.find.revealed and v.terminals.findOwns(f, f.targets[ei])) continue;
                     // Anywhere in the bottom panel (#369) but the
                     // terminal's grid (the shell's): it hides.
                     if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen()) {
@@ -550,6 +579,8 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         },
         .open_project_search => if (v.hasProject()) {
             v.palette_open = false;
+            // In the side bar (#488): the view in its place hidden.
+            v.hideSideViews();
             try v.project.show(v.editor.gpa, v.editor);
             // What's typed after the shortcut goes to the query.
             f.focusAfter(ProjectPanel.queryId(f), ei);
@@ -655,6 +686,11 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
         v.debug_shown = false;
         if (v.explorer.shown) return;
     }
+    // Search (#488) too.
+    if (v.project.open) {
+        v.project.open = false;
+        if (v.explorer.shown) return;
+    }
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -668,6 +704,7 @@ fn showExplorer(v: *View) Editor.Error!bool {
     v.outline_shown = false;
     v.debug_shown = false;
     v.plugins_shown = false;
+    v.project.open = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     return v.explorer.shown;
 }
@@ -700,6 +737,7 @@ pub fn focusExplorer(v: *View) Editor.Error!void {
     v.outline_shown = false;
     v.debug_shown = false;
     v.plugins_shown = false;
+    v.project.open = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }
@@ -879,7 +917,7 @@ fn skipConflict(err: anyerror) !void {
 }
 
 /// The change against HEAD on the caret's line.
-fn hunkAtCaret(v: *View) ?u32 {
+pub fn hunkAtCaret(v: *View) ?u32 {
     const b = &v.editor.buffer;
     const caret = (v.editor.selectionsOf(Buffer.local) catch return null).caret(b, 0);
     const line = b.text.lineOf(caret) orelse return null;
@@ -1056,10 +1094,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
         return;
     }
     if (!v.hasProject()) return;
-    v.explorer.shown = false;
-    v.outline_shown = false;
-    v.debug_shown = false;
-    v.plugins_shown = false;
+    v.hideSideViews();
     v.scm.shown = true;
     v.scm.stale = true;
 }
@@ -1164,6 +1199,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.outline_shown = false;
     v.debug_shown = false;
     v.plugins_shown = false;
+    v.project.open = false;
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
 }
@@ -1413,15 +1449,9 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         switch (v.dock.tab) {
             .plugin => try v.plugin_panels.build(f, body, v.faces, v.textSize() * f.scale),
             .debug_console => if (v.problems.has_console) try @import("debug_console.zig").build(v, f, body),
-            .problems, .references, .output => if (try v.problems.build(f, body, rows, refs, v.project_root orelse "", v.output)) |c| {
+            .problems, .references, .output => if (try v.problems.build(f, v.editor.gpa, body, rows, refs, v.project_root orelse "", v.output)) |c| {
                 const opened = if (c.ref) |k| try @import("lsp_actions.zig").openReference(v, k) else try v.openAt(c.path, if (v.document) |d| std.mem.eql(u8, d.path, c.path) else false, c.start, c.end);
                 if (opened) {
-                    f.focus(click_id);
-                    moved = true;
-                }
-            },
-            .search => if (try v.project.build(f, body, v)) |c| {
-                if (try v.openMatch(c)) {
                     f.focus(click_id);
                     moved = true;
                 }
@@ -1430,6 +1460,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         }
         if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
         try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
+        if (v.terminals.menu_paste) {
+            v.terminals.menu_paste = false;
+            if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = if (v.terminals.current()) |t| t.number else null;
+        }
     } else {
         v.plugin_panels.grid_id = .none;
         try v.terminals.build(f, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
@@ -1507,7 +1541,6 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
         .problems => "Problems",
         .references => "References",
         .output => "Output",
-        .search => "Search",
         .debug_console => "Debug Console",
         .plugin => if (@import("dock.zig").pluginPos(v)) |i| v.plugin_panels.list[i].title else "Panel",
         .terminal => if (v.terminals.current()) |t| t: {
@@ -1521,10 +1554,20 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [9]zui.Id = undefined;
+    var ids: [11]zui.Id = undefined;
     var n: usize = 0;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
+        n += 1;
+    }
+    // Search in the side bar's place (#488).
+    if (v.project.open) {
+        ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
+        n += 1;
+    }
+    // Source Control in the side bar's place (#489).
+    if (v.scm.shown and v.scm.list_id != .none) {
+        ids[n] = v.scm.list_id;
         n += 1;
     }
     // The Run and Debug view in the side bar's place (#326 review).
@@ -1537,15 +1580,12 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.plugins_state.list_id;
         n += 1;
     }
-    ids[n] = text_id;
+    // The editor: the diff's rows while it's in the text's place (#489).
+    ids[n] = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
     n += 1;
     // The bottom panel's tabs, then its panel (#369).
     if (v.dock.open and v.dock.strip_id != .none) {
         ids[n] = v.dock.strip_id;
-        n += 1;
-    }
-    if (v.project.open) {
-        ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
         n += 1;
     }
     if (v.plugin_panels.grid_id != .none) {
@@ -1565,7 +1605,10 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         n += 1;
     }
     if (n == 1) return null;
-    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], at) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], text_id).?; // elsewhere: as from the text
+    const editor = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
+    // Any of Search's controls is its region (#488 review).
+    const from = if (v.project.open and v.project.holds(at)) @import("../project_panel.zig").ProjectPanel.queryId(f) else at;
+    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], from) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
     return ids[if (back) (here + n - 1) % n else (here + 1) % n];
 }
 

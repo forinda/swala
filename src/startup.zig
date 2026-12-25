@@ -180,6 +180,12 @@ pub const Startup = struct {
     /// The interface's fonts were made with the catalog (its system
     /// fallbacks in); else made again once it's read (#379 review).
     ui_with_catalog: bool = false,
+    /// The text's fonts were made with the catalog, its fallbacks in
+    /// (#503); else made again once it's read (`catchUpUiFonts`).
+    text_with_catalog: bool = false,
+    /// The terminal's fonts were looked up with the catalog at hand (or
+    /// none is set): no catching up when it comes.
+    term_with_catalog: bool = true,
     /// Fonts replaced while swala ran (`setFont`), kept until `deinit`.
     retired: std.ArrayList(Retired),
     /// What startup read; fonts read it again (`setFont`).
@@ -288,7 +294,13 @@ pub const Startup = struct {
         s.catalog = null;
         s.retired = .empty;
         errdefer if (s.catalog) |*c| c.deinit();
-        try s.loadFonts(ui, env.get("SWALA_FONT") orelse s.config.font);
+        // The catalog read once when any font setting names a family, so
+        // the text's fonts get the system's fallbacks too (#503).
+        const text_font = env.get("SWALA_FONT") orelse s.config.font;
+        if (!std.mem.eql(u8, env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and (d.wantsCatalog(text_font) or
+            (if (s.config.ui_font) |u| d.wantsCatalog(u) else false) or (if (s.config.terminal_font) |t| d.wantsCatalog(t) else false)))
+            s.catalog = try catalogFor(gpa, io, env);
+        try s.loadFonts(ui, text_font);
         errdefer {
             gpa.free(s.faces);
             s.loaded.deinit();
@@ -439,7 +451,9 @@ pub const Startup = struct {
         if (discover and s.catalog == null) s.catalog = try catalogFor(gpa, s.io, s.env);
         var sources: std.ArrayList(d.Source) = .empty;
         defer sources.deinit(gpa);
-        try d.resolve(gpa, if (discover) &s.catalog.? else null, setting, .bundled_mono, &sources);
+        // The system's fallbacks whenever the catalog is at hand (#503).
+        const cat: ?*const d.Catalog = if (s.catalog) |*c| c else null;
+        try textSources(gpa, cat, setting, &sources);
         var loaded = try d.load(gpa, s.io, sources.items, s.env.get("HOME"));
         errdefer loaded.deinit();
         const faces = try gpa.alloc(zui.text.Face, loaded.fonts.items.len);
@@ -447,6 +461,7 @@ pub const Startup = struct {
         for (faces, loaded.fonts.items) |*face, *font| face.* = .{ .font = font, .id = try ui.glyphs.addFont(font.*) };
         s.loaded = loaded;
         s.faces = faces;
+        s.text_with_catalog = cat != null;
     }
 
     /// The system's sans families the interface falls back on for what
@@ -487,7 +502,12 @@ pub const Startup = struct {
     /// (the font pickers, a `font` naming a family), so the system's
     /// fallbacks are in (#379 review). Kept as they are on an error.
     pub fn catchUpUiFonts(s: *Startup, ui: *zui.Ui) void {
-        if (s.ui_with_catalog or s.catalog == null) return;
+        if (s.catalog == null) return;
+        // The text's too (#503), with what it was loaded from.
+        if (!s.text_with_catalog) s.setFont(ui, s.env.get("SWALA_FONT") orelse s.config.font) catch |e| std.log.warn("text fonts: {t}; kept as they are", .{e});
+        // The terminal's own font too (#507 review).
+        if (!s.term_with_catalog) s.setTerminalFont(ui, s.config.terminal_font) catch |e| std.log.warn("terminal fonts: {t}; kept as they are", .{e});
+        if (s.ui_with_catalog) return;
         s.setUiFont(ui, s.config.ui_font) catch |e| std.log.warn("interface fonts: {t}; kept as they are", .{e});
     }
 
@@ -499,6 +519,9 @@ pub const Startup = struct {
         try s.loadUiFonts(ui, setting);
         s.retired.appendAssumeCapacity(old);
         ui.glyphs.clear();
+        // A `ui_font` naming a family read the catalog: the text's and
+        // the terminal's fonts take its fallbacks too (#507 review).
+        s.catchUpUiFonts(ui);
     }
 
     /// Another font while swala runs (config.json's `font` changed): the
@@ -522,12 +545,17 @@ pub const Startup = struct {
     /// (warned): the text's are drawn. Nothing changes on an error.
     fn loadTerminalFonts(s: *Startup, ui: *zui.Ui, setting: ?[]const u8) !void {
         const gpa = s.gpa;
+        s.term_with_catalog = true;
         const want = setting orelse return;
         const discover = !std.mem.eql(u8, s.env.get("SWALA_FONT_DISCOVERY") orelse "on", "off") and d.wantsCatalog(want);
         if (discover and s.catalog == null) s.catalog = try catalogFor(gpa, s.io, s.env);
+        // The catalog whenever it's at hand, for the system's fallbacks
+        // (a generic family or a path asks for none itself).
+        const cat: ?*const d.Catalog = if (s.catalog) |*c| c else null;
+        s.term_with_catalog = cat != null;
         var sources: std.ArrayList(d.Source) = .empty;
         defer sources.deinit(gpa);
-        if (!try terminalSources(gpa, if (discover) &s.catalog.? else null, want, &sources)) {
+        if (!try terminalSources(gpa, cat, want, &sources)) {
             std.log.warn("terminal.font: {s}: not installed; the editor's font instead", .{want});
             return;
         }
@@ -921,12 +949,55 @@ test "config.json's file_types name a plugin's language (review of #221)" {
     try testing.expectEqual(1, languages.plugins.len);
 }
 
+/// The system's families the text and the terminal fall back on for what
+/// their fonts lack (scripts, symbols, emoji), when the catalog is read
+/// (#503): monospaced ones first, so a cell keeps its width where it can.
+pub const text_fallbacks = "DejaVu Sans Mono, Noto Sans Mono, Noto Sans CJK SC, Noto Sans Arabic, Noto Sans Hebrew, Noto Sans Devanagari, Noto Sans Symbols, Noto Sans Symbols 2, DejaVu Sans, emoji";
+
+/// The text's sources into `out`: `setting`'s, the bundled mono, then
+/// `text_fallbacks` installed when `catalog` is at hand (#503).
+pub fn textSources(gpa: std.mem.Allocator, catalog: ?*const d.Catalog, setting: []const u8, out: *std.ArrayList(d.Source)) !void {
+    try d.resolve(gpa, catalog, setting, .bundled_mono, out);
+    if (catalog) |c| try d.resolve(gpa, c, text_fallbacks, .bundled_mono, out);
+}
+
+test "text fonts (#503): the setting's, the bundled mono, then the installed fallbacks in order; the terminal's too" {
+    var cat: d.Catalog = .{ .arena = .init(testing.allocator) };
+    defer cat.deinit();
+    const a = cat.arena.allocator();
+    for ([_][3][]const u8{ .{ "Nerd Mono", "nerd.ttf", "" }, .{ "Noto Sans CJK SC", "cjk.ttc", "" }, .{ "DejaVu Sans Mono", "dvm.ttf", "" }, .{ "Noto Color Emoji", "emoji.ttf", "color" } }) |e|
+        try cat.entries.append(a, .{ .family = e[0], .style = "Regular", .path = e[1], .face = 0, .fixed_pitch = true, .outlines = e[2].len == 0, .color = e[2].len > 0 });
+    var out: std.ArrayList(d.Source) = .empty;
+    defer out.deinit(testing.allocator);
+    try textSources(testing.allocator, &cat, "Nerd Mono", &out);
+    const want = [_][]const u8{ "nerd.ttf", "", "dvm.ttf", "cjk.ttc", "emoji.ttf" };
+    try testing.expectEqual(want.len, out.items.len);
+    for (want, out.items) |w, src| switch (src) {
+        .bundled_mono => try testing.expectEqualStrings("", w),
+        .file => |f| try testing.expectEqualStrings(w, f.path),
+        .bundled_sans => return error.TestUnexpectedSans,
+    };
+    // No catalog: the setting's and the mono alone.
+    out.clearRetainingCapacity();
+    try textSources(testing.allocator, null, "monospace", &out);
+    try testing.expectEqual(1, out.items.len);
+    // The terminal's: fallbacks after a family that's there; none named
+    // that's there, still nothing (the editor's drawn).
+    out.clearRetainingCapacity();
+    try testing.expect(try terminalSources(testing.allocator, &cat, "Nerd Mono", &out));
+    try testing.expectEqual(want.len, out.items.len);
+    out.clearRetainingCapacity();
+    try testing.expect(!try terminalSources(testing.allocator, &cat, "No Such Font", &out));
+}
+
 /// `setting`'s sources into `out` (the bundled mono last, for what they
 /// lack); false when it names nothing there is: no family installed, no
 /// path, no `monospace`.
 pub fn terminalSources(gpa: std.mem.Allocator, catalog: ?*const d.Catalog, setting: []const u8, out: *std.ArrayList(d.Source)) !bool {
     try d.resolve(gpa, catalog, setting, .bundled_mono, out);
-    return loadedAny(out.items.len, setting);
+    if (!loadedAny(out.items.len, setting)) return false;
+    if (catalog) |c| try d.resolve(gpa, c, text_fallbacks, .bundled_mono, out);
+    return true;
 }
 
 /// Whether `n` fonts from `setting` (the bundled mono last) hold one it

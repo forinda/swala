@@ -35,13 +35,15 @@ test "Ctrl+Shift+F searches the project; Enter opens the selected match" {
     var want: [160]u8 = undefined;
     try std.testing.expectEqualStrings(try std.fmt.bufPrint(&want, "{s}/src/b.zig", .{h.view.project.root}), p.opened.items);
     try std.testing.expectEqual(.{ 6, 9 }, h.range(0)); // "cat" in "const cat"
-    // Escape: the panel closes, the keys are the text's.
+    // Escape: the keys are the text's, Search stays in the side bar (#488).
     h.key(.f, .{ .ctrl = true, .shift = true });
     try h.frame();
     h.key(.escape, .{});
     try h.frame();
-    try std.testing.expect(!h.view.project.open);
+    try std.testing.expect(h.view.project.open);
     // Hidden, not stopped (#369): its results there when shown again.
+    try harness.runJsonForTest(&h.view, "{\"toggle_explorer\": {}}");
+    try h.frame();
     try std.testing.expect(h.view.project.search != null);
     try std.testing.expect(!h.view.project.open);
     try std.testing.expectEqualStrings("678", h.view.project.query.items); // reopened on the selected match: it's the query
@@ -58,7 +60,7 @@ test "project search: its options are toggle buttons named in words, pressed whe
     h.w.inject(.{ .text = .init("const cat") }); // in src/b.zig only
     try h.frame();
     try ProjectFixture.settle(&h);
-    _ = nodeOf(&h.ui, .tab_panel, "Search") orelse return error.TestUnnamedPanel;
+    _ = nodeOf(&h.ui, .group, "Search") orelse return error.TestUnnamedPanel;
     _ = nodeOf(&h.ui, .label, "1 match in 1 file") orelse return error.TestPlural;
     for ([_][]const u8{ "Match Case", "Match Whole Word", "Use Regular Expression" }) |name| {
         const n = nodeOf(&h.ui, .toggle_button, name) orelse return error.TestNoToggle;
@@ -88,7 +90,7 @@ test "project search: a file's row starts with its file's icon, in the muted tex
     try h.view.build(&f);
     try f.end();
     const row = for (f.semantics.nodes.items) |n| {
-        if (n.role == .label and std.mem.eql(u8, n.label, "src/b.zig  (1)")) break n;
+        if (n.role == .label and std.mem.eql(u8, n.label, "b.zig")) break n;
     } else return error.TestNoFileRow;
     // Its icon: a path in the muted text color, placed left of the
     // name in the row (an icon's grid placed by its transform).
@@ -361,4 +363,305 @@ test "Ctrl+Shift+F again: a one-line selection is the query, else the old query 
     h.key(.f, .{ .ctrl = true, .shift = true });
     try h.frame();
     try std.testing.expectEqualStrings("01", h.view.project.query.items);
+}
+
+/// The Search view's group, last frame.
+fn sideBar(h: *Harness) ?zui.semantics.Node {
+    return nodeOf(&h.ui, .group, "Search");
+}
+
+fn inside(inner: zui.DrawList.Rect, outer: zui.DrawList.Rect) bool {
+    return inner.x >= outer.x - 0.5 and inner.y >= outer.y - 0.5 and inner.x + inner.w <= outer.x + outer.w + 0.5 and inner.y + inner.h <= outer.y + outer.h + 0.5;
+}
+
+test "Search (#488): Ctrl+Shift+F shows it in the side bar, not the bottom panel; Escape gives the text the keys, Search stays" {
+    var h: Harness = undefined;
+    try h.init("0123456789");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try h.w.resize(900, 600, 1);
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    try h.frame();
+    try std.testing.expect(h.view.project.open);
+    try std.testing.expect(!h.view.dock.open);
+    try std.testing.expect(nodeOf(&h.ui, .tab, "Search") == null);
+    const side = (sideBar(&h) orelse return error.TestNoSideBar).bounds;
+    const field = (nodeOf(&h.ui, .text_input, "search the project") orelse return error.TestNoField).bounds;
+    try std.testing.expect(inside(field, side));
+    try std.testing.expect(nodeOf(&h.ui, .label, "Search") != null);
+    // Escape: the keys on the text, Search still there.
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.project.open);
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "x0123456789");
+    // Ctrl+Shift+F again: the keys back on its field, still shown.
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.project.open);
+}
+
+test "Search (#488): the other side views take its place and it theirs; its results kept across them" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try h.w.resize(900, 600, 1);
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    const Case = struct { cmd: []const u8 };
+    for ([_]Case{ .{ .cmd = "toggle_explorer" }, .{ .cmd = "toggle_source_control" }, .{ .cmd = "toggle_outline" }, .{ .cmd = "show_plugins" }, .{ .cmd = "toggle_run_and_debug" } }) |c| {
+        var buf: [64]u8 = undefined;
+        try harness.runJsonForTest(&h.view, try std.fmt.bufPrint(&buf, "{{\"{s}\": {{}}}}", .{c.cmd}));
+        try h.frame();
+        try std.testing.expect(!h.view.project.open);
+        try std.testing.expect(h.view.project.search != null); // kept
+        h.key(.f, .{ .ctrl = true, .shift = true });
+        try h.frame();
+        try std.testing.expect(h.view.project.open);
+        try std.testing.expect(!h.view.explorer.shown and !h.view.scm.shown and !h.view.outline_shown and !h.view.plugins_shown and !h.view.debug_shown);
+        try std.testing.expectEqual(2, h.view.project.results.items.len);
+    }
+}
+
+test "Search (#488): results are a tree, a file's row its name, folder and count; Left folds it" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try h.w.resize(900, 600, 1);
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    try h.frame();
+    _ = nodeOf(&h.ui, .tree, "Search results") orelse return error.TestNoTree;
+    _ = nodeOf(&h.ui, .treeitem, "b.zig, src, 1 match") orelse return error.TestNoFileRow;
+    _ = nodeOf(&h.ui, .treeitem, "a.txt, 1 match") orelse return error.TestNoRootFileRow;
+    const match = nodeOf(&h.ui, .treeitem, "1: const cat = 1;") orelse return error.TestNoMatchRow;
+    _ = match;
+    // On the file's row, Left folds its matches away.
+    const row = nodeOf(&h.ui, .treeitem, "b.zig, src, 1 match").?.bounds;
+    h.click(.{ .x = row.x + row.w / 2, .y = row.y + row.h / 2 });
+    try h.frame();
+    h.key(.left, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .treeitem, "1: const cat = 1;") == null);
+    h.key(.right, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .treeitem, "1: const cat = 1;") != null);
+}
+
+test "Search (#488): a narrow side bar keeps every control inside it; a long line's match shown with the text before it cut" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var long: [400]u8 = undefined;
+    @memset(&long, 'y');
+    @memcpy(long[300..306], "needle");
+    long[399] = '\n';
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "long.txt", .data = &long });
+    try h.w.resize(900, 600, 1);
+    h.view.explorer.fraction = 0.2;
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("needle") });
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    try h.frame();
+    const side = (sideBar(&h) orelse return error.TestNoSideBar).bounds;
+    for ([_]struct { zui.semantics.Role, []const u8 }{
+        .{ .text_input, "search the project" },
+        .{ .toggle_button, "Match Case" },
+        .{ .toggle_button, "Match Whole Word" },
+        .{ .toggle_button, "Use Regular Expression" },
+        .{ .text_input, "replace with" },
+        .{ .button, "Replace All" },
+        .{ .text_input, "files to search" },
+    }) |want| {
+        const n = nodeOf(&h.ui, want[0], want[1]) orelse return error.TestNoControl;
+        try std.testing.expect(inside(n.bounds, side));
+    }
+    var found = false;
+    for (h.ui.semantics) |n| if (n.role == .treeitem and std.mem.startsWith(u8, n.label, "1: …") and std.mem.indexOf(u8, n.label, "needle") != null) {
+        found = true;
+    };
+    try std.testing.expect(found);
+}
+
+test "Search (#488): an agent's search_project leaves the side bar as it is" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try harness.runJsonForTest(&h.view, "{\"toggle_explorer\": {}}");
+    try h.frame();
+    try harness.runJsonForTest(&h.view, "{\"search_project\": {\"query\": \"cat\"}}");
+    try ProjectFixture.settle(&h);
+    try h.frame();
+    try std.testing.expect(h.view.explorer.shown);
+    try std.testing.expect(!h.view.project.open);
+    try std.testing.expectEqual(2, h.view.project.results.items.len);
+}
+
+test "Search (#488): F6 reaches its field from the text" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try h.w.resize(900, 600, 1);
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    h.key(.f6, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.ui.input.focused == @import("../../project_panel.zig").ProjectPanel.queryId(&try h.built()));
+}
+
+test "Search (#488): a match chosen after its open file was edited lands where its text went" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/src/b.zig", .{h.view.project.root})));
+    try h.w.resize(900, 600, 1);
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("const cat") });
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    try std.testing.expectEqual(1, h.view.project.results.items.len);
+    // Edited since the search: two bytes in front of the match.
+    try h.view.editor.run(7, .{ .select = .{ .tail = 0, .head = 0 } });
+    try h.view.editor.run(7, .{ .insert = .{ .text = "//" } });
+    h.view.project.refind = false;
+    const k = for (0..10) |i| {
+        if (h.view.project.row(i)) |at| if (at.match != null) break i;
+    } else return error.TestNoMatch;
+    const c = h.view.project.choiceAt(k).?;
+    try std.testing.expect(try h.view.openMatch(c));
+    try std.testing.expectEqual(.{ 2, 11 }, h.range(0));
+}
+
+/// Results "cat" over the fixture, Search shown: a.txt (1 match), then
+/// src/b.zig (1 match).
+fn catResults(h: *Harness) !void {
+    try h.w.resize(900, 600, 1);
+    h.key(.f, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("cat") });
+    try h.frame();
+    try ProjectFixture.settle(h);
+    try h.frame();
+}
+
+test "Search (#488 review): a file folded by its arrow keeps its row selected; Down steps over its matches" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try catResults(&h);
+    const pp = &h.view.project;
+    // Rows: a.txt 0, its match 1, b.zig 2, its match 3. Select b.zig's.
+    pp.selected = 3;
+    // Fold a.txt above it by its arrow: b.zig's match is row 2 now, still
+    // selected.
+    const list = nodeOf(&h.ui, .tree, "Search results") orelse nodeOf(&h.ui, .list, "Search results") orelse return error.TestNoList;
+    const first = for (h.ui.semantics) |n| {
+        if ((n.role == .treeitem or n.role == .list_item) and std.mem.startsWith(u8, n.label, "a.txt")) break n;
+    } else return error.TestNoRow;
+    _ = list;
+    h.click(.{ .x = first.bounds.x + 8 * h.ui.scale, .y = first.bounds.y + first.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(pp.folded.count() == 1);
+    // The arrow's press selects its file's row (zui's list), which stays
+    // selected, not a row of another file.
+    try std.testing.expectEqual(0, pp.row(pp.selected).?.file);
+    try std.testing.expectEqual(null, pp.row(pp.selected).?.match);
+    // Down: b.zig, then its match; Left there, its file's row.
+    h.key(.down, .{});
+    try h.frame();
+    h.key(.down, .{});
+    try h.frame();
+    try std.testing.expectEqual(1, pp.row(pp.selected).?.file);
+    try std.testing.expectEqual(0, pp.row(pp.selected).?.match.?);
+}
+
+test "Search (#488 review): Left on a match goes to its file's row; a new search starts unfolded" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try catResults(&h);
+    const pp = &h.view.project;
+    const list = nodeOf(&h.ui, .tree, "Search results") orelse nodeOf(&h.ui, .list, "Search results") orelse return error.TestNoList;
+    h.click(.{ .x = list.bounds.x + 40, .y = list.bounds.y + 4 });
+    try h.frame();
+    // Down to b.zig's match (row 3), then Left.
+    for (0..3) |_| {
+        h.key(.down, .{});
+        try h.frame();
+    }
+    try std.testing.expect(pp.row(pp.selected).?.match != null);
+    h.key(.left, .{});
+    try h.frame();
+    try std.testing.expectEqual(null, pp.row(pp.selected).?.match);
+    // Fold it, then search again: unfolded.
+    try pp.fold(h.view.editor.gpa, 1, true);
+    pp.refind = true;
+    try h.frame();
+    try ProjectFixture.settle(&h);
+    try std.testing.expectEqual(0, pp.folded.count());
+}
+
+test "Search (#488 review): F6 from its results goes on to the editor" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try catResults(&h);
+    const list = nodeOf(&h.ui, .tree, "Search results") orelse nodeOf(&h.ui, .list, "Search results") orelse return error.TestNoList;
+    h.click(.{ .x = list.bounds.x + 40, .y = list.bounds.y + 4 });
+    try h.frame();
+    try std.testing.expect(h.view.project.holds(h.ui.input.focused));
+    h.key(.f6, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.project.holds(h.ui.input.focused));
+    try std.testing.expect(harness.docNode(&h.ui).state.focused);
 }

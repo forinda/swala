@@ -42,6 +42,7 @@ next_change
 next_tab
 open_diff
 open_file
+open_file_from_diff
 open_find
 open_folder
 open_launch_json

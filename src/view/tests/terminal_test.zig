@@ -8,6 +8,7 @@ const builtin = @import("builtin");
 const zui = @import("zui");
 const harness = @import("../test_harness.zig");
 const Harness = harness.Harness;
+const nodeOf = harness.nodeOf;
 
 fn open(h: *Harness) !void {
     try h.init("hello\n");
@@ -1179,4 +1180,311 @@ test "terminal (#484 review): a debugger's program asked for, another tab chosen
     try std.testing.expectEqual(5, ran.token);
     try std.testing.expect(ran.pid == null);
     try std.testing.expectEqual(0, h.view.terminals.list.items.len);
+}
+
+test "terminal: the pointer is a text cursor over the grid only; over the panel's divider it resizes" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.terminals.shown);
+    const div = for (h.ui.semantics) |n| {
+        if (n.role == .separator and std.mem.eql(u8, n.label, "Resize Panel")) break n;
+    } else return error.TestNoDivider;
+    h.w.inject(.{ .pointer_motion = .{ .x = div.bounds.x + div.bounds.w / 2, .y = div.bounds.y + div.bounds.h / 2 } });
+    try h.frame();
+    try std.testing.expectEqual(.ns_resize, h.w.cursor);
+    const grid = termNode(&h).?;
+    h.w.inject(.{ .pointer_motion = .{ .x = grid.bounds.x + 20, .y = grid.bounds.y + 10 } });
+    try h.frame();
+    try std.testing.expectEqual(.text, h.w.cursor);
+}
+
+test "terminal (#487): a right click opens its menu: Copy (off with nothing selected), Paste, Select All, Clear, New Terminal, Kill Terminal" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("echo got$((40+2))") });
+    h.key(.enter, .{});
+    try waitFor(&h, "got42");
+    const grid = termNode(&h).?.bounds;
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    for ([_][]const u8{ "Copy", "Paste", "Select All", "Clear", "New Terminal", "Kill Terminal" }) |name|
+        _ = nodeOf(&h.ui, .menuitem, name) orelse return error.TestNoItem;
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Copy").?.state.disabled);
+    h.clickNode(.menuitem, "Select All");
+    try h.frame();
+    try std.testing.expect(h.view.terminals.current().?.screen.hasSelection());
+    // Copy is on now; Clear empties the scrollback, the prompt kept.
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!nodeOf(&h.ui, .menuitem, "Copy").?.state.disabled);
+    h.clickNode(.menuitem, "Clear");
+    try h.frame();
+    const text = try h.view.terminals.current().?.screen.plain(std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "got42") == null);
+    // New Terminal opens a second.
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "New Terminal");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+}
+
+test "terminal (#487): Shift+F10 on the grid opens its menu, not sent to the shell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(termNode(&h).?.state.focused);
+    h.key(.f10, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Select All") orelse return error.TestNoMenu;
+}
+
+test "terminal (#487 review): a right click on the grid with the keys in the text gives the grid the keys; Escape leaves them there" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // The keys back in the text, the panel still shown.
+    h.click(h.at(0, 0));
+    try h.frame();
+    try std.testing.expect(!termNode(&h).?.state.focused);
+    const grid = termNode(&h).?.bounds;
+    h.rightClick(.{ .x = grid.x + 40, .y = grid.y + 10 });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Select All") orelse return error.TestNoMenu;
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Select All") == null);
+    try std.testing.expect(termNode(&h).?.state.focused);
+}
+
+test "terminal (#487 review): a full-screen program gets Shift+F10 and the Menu key; no menu opens" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.terminals.current().?.screen.feed("\x1b[?1049h");
+    try std.testing.expect(h.view.terminals.current().?.screen.altScreen());
+    h.key(.f10, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Select All") == null);
+}
+
+test "terminal (#491): Ctrl+F over the grid finds in the scrollback: typed, counted, Enter goes to older ones, Escape gives the shell its keys back" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("echo hit$((1+0)); echo hit$((1+1))") });
+    h.key(.enter, .{});
+    try waitFor(&h, "hit2");
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .group, "Find") orelse return error.TestNoBar;
+    try std.testing.expect(!termNode(&h).?.state.focused);
+    h.w.inject(.{ .text = .init("hit") });
+    var n: usize = 0;
+    // The command line (twice) and the two lines it printed.
+    while (h.view.terminals.current().?.screen.findCount().total < 4) : (n += 1) {
+        if (n > 200) return error.TestTimeout;
+        try h.frame();
+    }
+    try std.testing.expectEqual(null, h.view.terminals.current().?.screen.findCount().current);
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.current().?.screen.findCount().current.?);
+    _ = nodeOf(&h.ui, .status, "1 of 4") orelse return error.TestNoCount;
+    // The match the screen's caret, selected: what a screen reader reads.
+    const c = termNode(&h).?.caret orelse return error.TestNoCaret;
+    const doc = termNode(&h).?.value;
+    try std.testing.expectEqualStrings("hit", doc[@min(c.at, c.anchor)..@max(c.at, c.anchor)]);
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .group, "Find") == null);
+    try std.testing.expect(termNode(&h).?.state.focused);
+    try std.testing.expectEqual(0, h.view.terminals.current().?.screen.findCount().total);
+}
+
+test "terminal (#491): a full-screen program gets Ctrl+F; Regex says it isn't there yet" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.terminals.current().?.screen.feed("\x1b[?1049h");
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .group, "Find") == null);
+    h.view.terminals.current().?.screen.feed("\x1b[?1049l");
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.toggle_button, "Use Regular Expression");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .status, "Regex isn't available in the terminal yet") orelse return error.TestNoNote;
+}
+
+test "terminal (#491 review): find follows the terminal shown; the one left and the bar closed keep nothing found" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    h.key(.grave, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try h.frame();
+    const second = h.view.terminals.list.items[h.view.terminals.active];
+    try std.testing.expect(second.screen.find != null);
+    // The other terminal shown, the bar open: found there, not here.
+    h.view.terminals.active = if (h.view.terminals.active == 0) 1 else 0;
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(second.screen.find == null);
+    const first = h.view.terminals.current().?;
+    try std.testing.expect(first.screen.find != null);
+    h.clickNode(.text_input, "Find");
+    try h.frame();
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(first.screen.find == null);
+}
+
+test "terminal (#507 review): Shift+right click opens the menu while the program has the mouse; a plain one stays the program's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.terminals.current().?.screen.feed("\x1b[?1000h");
+    const grid = termNode(&h).?.bounds;
+    const p: zui.Event.Point = .{ .x = grid.x + 40, .y = grid.y + 10 };
+    // A plain right press is the program's (reported, held until let go).
+    try h.frame();
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = true, .x = p.x, .y = p.y } });
+    try h.frame();
+    try std.testing.expect(h.view.terminals.mouse_held != null);
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = false, .x = p.x, .y = p.y } });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Select All") == null);
+    h.w.inject(.{ .pointer_motion = p });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = true, .x = p.x, .y = p.y, .mods = .{ .shift = true } } });
+    h.w.inject(.{ .pointer_button = .{ .button = .right, .pressed = false, .x = p.x, .y = p.y, .mods = .{ .shift = true } } });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Select All") orelse return error.TestNoMenu;
+    h.clickNode(.menuitem, "Select All");
+    try h.frame();
+    try std.testing.expect(h.view.terminals.current().?.screen.hasSelection());
+}
+
+test "terminal (#507 review): a chord stroke held before the Menu key reaches the shell" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("cat -v") });
+    h.key(.enter, .{});
+    try h.frame();
+    try std.testing.io.sleep(.fromMilliseconds(100), .awake);
+    h.key(.k, .{ .ctrl = true });
+    h.key(.menu, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.keymap.pending.len);
+    h.key(.escape, .{});
+    try h.frame();
+    h.key(.enter, .{});
+    try waitFor(&h, "^K");
+}
+
+test "terminal (#507 review): the current match wrapped over two rows is the caret's selection whole" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const t = h.view.terminals.current().?;
+    var line: std.ArrayList(u8) = .empty;
+    defer line.deinit(std.testing.allocator);
+    try line.appendSlice(std.testing.allocator, "\r\n");
+    try line.appendNTimes(std.testing.allocator, '.', t.cols - 3);
+    try line.appendSlice(std.testing.allocator, "wrapme\r\n");
+    t.screen.feed(line.items);
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("wrapme") });
+    var n: usize = 0;
+    while (t.screen.findCount().total < 1) : (n += 1) {
+        if (n > 200) return error.TestTimeout;
+        try h.frame();
+    }
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    const node = termNode(&h).?;
+    const c = node.caret orelse return error.TestNoCaret;
+    const sel = node.value[@min(c.at, c.anchor)..@max(c.at, c.anchor)];
+    var joined: [32]u8 = undefined;
+    var k: usize = 0;
+    for (sel) |b| if (b != '\n' and k < joined.len) {
+        joined[k] = b;
+        k += 1;
+    };
+    try std.testing.expectEqualStrings("wrapme", joined[0..k]);
 }

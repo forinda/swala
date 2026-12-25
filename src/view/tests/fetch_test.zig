@@ -90,8 +90,8 @@ const Rig = struct {
     }
 
     fn deinit(r: *Rig) void {
+        r.p.deinit(); // before the view it stops the search of
         r.h.deinit();
-        r.p.deinit();
         r.tmp.cleanup();
     }
 

@@ -36,6 +36,12 @@
 
 const std = @import("std");
 const zui = @import("zui");
+
+fn menuSrc() std.builtin.SourceLocation {
+    return @src();
+}
+/// The terminal menu's place (#487), so a right press on it is told apart.
+const menu_src = menuSrc();
 const pty_mod = @import("../terminal/pty.zig");
 const vt = @import("../terminal/vt.zig");
 const keys = @import("../terminal/keys.zig");
@@ -169,6 +175,17 @@ pub const Terminals = struct {
     want_new: bool = false,
     /// The grid takes the keys in the next frame.
     focus_grid: bool = false,
+    /// Paste chosen from the menu (#487): the clipboard read by the view,
+    /// which waits for it (`View.terminal_paste`).
+    menu_paste: bool = false,
+    /// The menu opened by Shift+right click while the program has the
+    /// mouse (#487): where, and whether it's up.
+    shift_menu: bool = false,
+    /// While the program has the mouse, the grid's region for right
+    /// presses (zui sends them only to context regions): plain ones the
+    /// program's, Shift's the menu.
+    right_id: zui.Id = .none,
+    shift_menu_at: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 1, .h = 1 },
     /// Give the list the keys next frame (one was closed from it).
     focus_list: bool = false,
     /// The text takes the keys back in the next frame.
@@ -211,6 +228,15 @@ pub const Terminals = struct {
     said_len: usize = 0,
     said_at: i64 = std.math.minInt(i32),
     said_count: u32 = 0,
+    /// Find in the terminal (#491): zui's find bar over the grid, and the
+    /// terminal (by number) its query was last set on.
+    find: zui.widgets.Find = .{},
+    find_for: ?u32 = null,
+    /// Why the bar's query finds nothing that isn't "no matches".
+    find_problem: ?[]const u8 = null,
+    /// When the count was last worked out: at most once per
+    /// `announce_ms` while output comes, so it isn't said on every line.
+    find_counted_at: i64 = 0,
 
     /// Every terminal closed: its shell hung up, fds unwatched, screens
     /// freed.
@@ -223,6 +249,7 @@ pub const Terminals = struct {
             gpa.destroy(t);
         }
         p.list.deinit(gpa);
+        p.find.deinit(gpa);
         // Swala ending: those still running are init's to reap.
         for (p.orphans.items) |pid| _ = pty_mod.Pty.reapPid(pid);
         p.orphans.deinit(gpa);
@@ -589,6 +616,115 @@ pub const Terminals = struct {
     }
 
     /// Ctrl+Shift+C: the selection to the clipboard; false with none.
+    /// Opens find over the grid at the frame's event `k` (#491), the
+    /// query the selection when it's one line; the field takes the keys.
+    pub fn showFind(p: *Terminals, f: *zui.Ui.Frame, k: usize) !void {
+        const gpa = p.gpa orelse return;
+        try zui.widgets.findBarShow(f, findSrc(), find_options, &p.find, false, k);
+        if (p.current()) |t| if (try t.screen.selectionText(gpa)) |text| {
+            defer gpa.free(text);
+            if (text.len <= vt.max_query and std.mem.indexOfScalar(u8, text, '\n') == null) {
+                p.find.query.clearRetainingCapacity();
+                try p.find.query.appendSlice(gpa, text);
+                // The query shows it; left drawn it'd read as a match.
+                t.screen.clearSelection();
+            }
+        };
+        // The screen it was on stops; set on the shown one when built.
+        p.stopFind();
+    }
+
+    /// Whether widget `id` is part of the terminal's find bar.
+    pub fn findOwns(p: *const Terminals, f: *const zui.Ui.Frame, id: zui.Id) bool {
+        _ = p;
+        return zui.widgets.findBarOwns(f, findSrc(), find_options, id) != null;
+    }
+
+    /// The query on terminal `t`'s screen as the bar has it; regex isn't
+    /// there yet (libghostty-vt's search is literal).
+    fn setFind(p: *Terminals, t: *Term) void {
+        if (p.find_for != t.number) p.stopFind();
+        p.find_for = t.number;
+        p.find_problem = null;
+        if (p.find.regex) return t.screen.findClear();
+        t.screen.findSet(p.find.query.items, .{ .case = p.find.match_case, .word = p.find.whole_word }) catch |err| {
+            t.screen.findClear();
+            p.find_problem = if (err == error.QueryTooLong) "Query too long" else "Out of memory";
+        };
+    }
+
+    /// The terminal find was on stops finding (another shown, or the bar
+    /// closed): nothing of it left drawn.
+    fn stopFind(p: *Terminals) void {
+        const n = p.find_for orelse return;
+        for (p.list.items) |t| if (t.number == n) t.screen.findClear();
+        p.find_for = null;
+    }
+
+    /// Before the grid is drawn: the search takes in this frame's output,
+    /// resize and scroll, so what's drawn is the screen as it is; true
+    /// once caught up.
+    fn updateFind(p: *Terminals, f: *zui.Ui.Frame, t: *Term) bool {
+        if (!p.find.revealed) return true;
+        if (p.find_for != t.number) p.setFind(t);
+        const due = f.time_ms - p.find_counted_at >= announce_ms;
+        if (due) p.find_counted_at = f.time_ms;
+        const done = t.screen.findUpdate(find_budget, due);
+        if (!done) f.redrawIn(16) else if (t.screen.find_stale) {
+            // Matches changed since the count: counted at the next due time.
+            const since = f.time_ms - p.find_counted_at;
+            f.redrawIn(@intCast(@max(0, announce_ms - since)));
+        }
+        return done;
+    }
+
+    /// The bar over the grid's right part, built after the grid so it's
+    /// on top; what it's asked done on `t`'s screen (`done`: the search
+    /// caught up, `updateFind`).
+    fn buildFind(p: *Terminals, f: *zui.Ui.Frame, t: *Term, grid: zui.DrawList.Rect, done: bool) !void {
+        const gpa = p.gpa orelse return;
+        if (!p.find.revealed) {
+            p.stopFind();
+            return;
+        }
+        var opts = find_options;
+        const n = t.screen.findCount();
+        // Past `max_checked` it's "at least N", as a search under way.
+        opts.count = .{ .total = n.total, .current = if (n.current) |c| c - 1 else null, .searching = (t.screen.find != null and !done) or n.more };
+        if (p.find.regex) opts.problem = "Regex isn't available in the terminal yet" else if (p.find_problem) |why| opts.problem = why;
+        const w = @min(grid.w, @round(480 * f.scale));
+        const r = try zui.widgets.findBar(f, findSrc(), .{ .x = grid.x + grid.w - w, .y = grid.y, .w = w, .h = grid.h }, gpa, &p.find, opts);
+        var stepped = false;
+        for (r.changes) |c| switch (c) {
+            .query, .options => {
+                p.setFind(t);
+                p.find_counted_at = 0;
+            },
+            .next => stepped = try t.screen.findStep(true) or stepped,
+            .previous => stepped = try t.screen.findStep(false) or stepped,
+            .closed => p.stopFind(),
+            else => {},
+        };
+        // A match stepped to under the bar: the view moved down past it
+        // (ponytail: at the scrollback's top it can't, and stays under).
+        if (stepped) if (t.screen.findRow()) |row| {
+            const covered: isize = @intFromFloat(@ceil(r.height / p.cell.h));
+            if (row < covered) t.screen.scroll(-(covered - row));
+        };
+        if (r.changes.len > 0) f.redrawIn(0);
+    }
+
+    /// Shift+right click at (`x`, `y`) while the program has the mouse
+    /// or a full-screen program shows (#487): the menu there, the grid
+    /// given the keys (the menu hands them back when it closes).
+    pub fn openShiftMenu(p: *Terminals, f: *zui.Ui.Frame, x: f32, y: f32) void {
+        const t = p.current() orelse return;
+        if (!t.screen.mouseWanted() and !t.screen.altScreen()) return;
+        p.shift_menu = true;
+        p.shift_menu_at = .{ .x = x, .y = y, .w = 1, .h = 1 };
+        f.focus(p.grid_id);
+    }
+
     pub fn copy(p: *Terminals, f: *zui.Ui.Frame) !bool {
         const t = p.current() orelse return false;
         const text = try t.screen.selectionText(f.arena) orelse return false;
@@ -726,6 +862,43 @@ pub const Terminals = struct {
             t.screen.resize(rows, cols) catch {};
         }
         const it = try f.interact(p.grid_id, grid, .{ .click = true, .focus = true, .scroll = true });
+        // Its menu (#487): a right click, or Shift+F10 or the Menu key with
+        // the keys on the grid; while the program has the mouse or a
+        // full-screen program's screen shows, Shift+right click (as xterm
+        // keeps Shift's presses for itself).
+        const items = [_]zui.widgets.MenuItem{
+            .{ .label = "Copy", .shortcut = "Ctrl+Shift+C", .disabled = !t.screen.hasSelection() },
+            .{ .label = "Paste", .shortcut = "Ctrl+Shift+V" },
+            .{ .label = "Select All" },
+            .{ .label = "Clear" },
+            .{ .separator = true },
+            .{ .label = "New Terminal" },
+            .{ .label = "Kill Terminal" },
+        };
+        var pick: ?zui.widgets.MenuPick = null;
+        if (!t.screen.mouseWanted() and !t.screen.altScreen()) {
+            p.shift_menu = false;
+            p.right_id = .none;
+            // A right press gives the grid the keys first, so the menu
+            // hands them back here when it closes.
+            const menu_id = f.id(menu_src, 0);
+            for (f.events, 0..) |e, ei| if (ei < f.targets.len and f.targets[ei] == menu_id and e == .pointer_button and
+                e.pointer_button.button == .right and e.pointer_button.pressed) f.focus(p.grid_id);
+            pick = try zui.widgets.contextMenu(f, menu_src, grid, &items, .{ .label = "Terminal" });
+        } else {
+            p.right_id = f.id(menu_src, 1);
+            _ = try f.interact(p.right_id, grid, .{ .context = true });
+            if (p.shift_menu) pick = try zui.widgets.popupMenu(f, p.grid_id, p.shift_menu_at, &p.shift_menu, &items, .{ .label = "Terminal" });
+        }
+        if (pick) |got| switch (got.item) {
+            0 => _ = try p.copy(f),
+            1 => p.menu_paste = true,
+            2 => t.screen.selectAll(),
+            3 => t.screen.clear(),
+            5 => p.openNew(),
+            6 => p.kill_number = t.number, // as the strip's Kill, next frame
+            else => {},
+        };
         // A held press selects as the pointer moves.
         if (p.drag) |d| if (it.active) if (f.pointer) |pt| {
             const at = p.cellAt(t, pt.x, pt.y);
@@ -734,7 +907,9 @@ pub const Terminals = struct {
         // Over a link, a hand, and where it goes in a tooltip: an OSC 8
         // link's text needn't say (it can show one site and go to
         // another), so its target is shown before Ctrl+click opens it.
-        f.cursor = .text;
+        // Over the grid only (or while a drag selects): the divider above
+        // and the rest of the window keep their own.
+        if (it.hovered or it.active) f.cursor = .text;
         if (it.hovered) if (f.pointer) |pt| {
             var buf: [4096]u8 = undefined;
             const at = p.cellAt(t, pt.x, pt.y);
@@ -785,7 +960,9 @@ pub const Terminals = struct {
         p.blink_at = at;
         if (input or p.blink_from == null) p.blink_from = f.time_ms;
         const lit = !it.focused or !cur.blinking or @import("text_pane.zig").blinkOn(f, p.blink_from.?, false);
+        const find_done = p.updateFind(f, t);
         const shown = try draw(f, t, grid, p.cell.w, p.cell.h, m.ascent, faces, size, it.focused, lit, p.grid_id);
+        try p.buildFind(f, t, grid, find_done);
         // New output, politely (#95): the last lines, at most once per
         // `announce_ms`, each time a status node of its own.
         if (t.heard) {
@@ -803,6 +980,14 @@ pub const Terminals = struct {
 
 /// The last `announce_lines` lines with text up to row `upto` of `text`
 /// (a line per row), joined by spaces into `out`, cut on a character.
+fn findSrc() std.builtin.SourceLocation {
+    return @src();
+}
+/// The terminal's find bar: no replace row.
+const find_options: zui.widgets.FindBarOptions = .{ .replace = false };
+/// libghostty-vt's search steps a frame (a page of scrollback each).
+const find_budget = 64;
+
 fn lastLines(text: []const u8, upto: usize, out: []u8) []const u8 {
     var lines: [announce_lines][]const u8 = undefined;
     var n: usize = 0;
@@ -852,6 +1037,15 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
     // The cursor as the node's caret (#95), when it's on the screen shown.
     const caret_shown = t.screen.atBottom() and cur.row < t.rows;
     var caret: usize = 0;
+    // The current match as the node's caret, a selection (#491 review).
+    var found: ?[2]usize = null;
+    var found_from: ?usize = null;
+    const min: f32 = if (f.theme.level == .aaa) 7 else 4.5;
+    // Matches mixed from the terminal's own background, so its colors,
+    // raised against that, are raised again only over the fill.
+    const match_fill = colors.background.mix(f.theme.colors.accent, 0.3);
+    const current_fill = colors.background.mix(f.theme.colors.accent, 0.5);
+    var under: [1000]?zui.Color = undefined;
     for (0..t.rows) |ri| {
         const row = t.screen.row(@intCast(ri), &cells);
         const y = rect.y + @as(f32, @floatFromInt(ri)) * lh;
@@ -869,6 +1063,27 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
             const to: f32 = @floatFromInt(@min(sel[1], t.cols));
             if (to > from) try f.draw(.{ .rect = .{ .bounds = .{ .x = rect.x + from * cw, .y = y, .w = (to - from) * cw, .h = lh }, .color = colors.selection } });
         }
+        // Find's matches (#491): fills under the text, the current one
+        // stronger and outlined in the cursor's color (not by color
+        // alone); the text over them raised to read.
+        var spans: [64]vt.Screen.FindSpan = undefined;
+        @memset(under[0..row.len], null);
+        var cur_span: ?vt.Screen.FindSpan = null;
+        for (t.screen.findSpansIn(@intCast(ri), &spans)) |sp| {
+            const to_col = @min(sp.to, row.len);
+            if (to_col <= sp.from) continue;
+            const fill = if (sp.current) current_fill else match_fill;
+            @memset(under[sp.from..to_col], fill);
+            const from: f32 = @floatFromInt(sp.from);
+            const to: f32 = @floatFromInt(to_col);
+            const b: zui.DrawList.Rect = .{ .x = rect.x + from * cw, .y = y, .w = (to - from) * cw, .h = lh };
+            try f.draw(.{ .rect = .{ .bounds = b, .color = fill } });
+            if (sp.current) {
+                cur_span = sp;
+                const th = @round(2 * f.scale);
+                for ([_]zui.DrawList.Rect{ .{ .x = b.x, .y = b.y, .w = b.w, .h = th }, .{ .x = b.x, .y = b.y + b.h - th, .w = b.w, .h = th }, .{ .x = b.x, .y = b.y, .w = th, .h = b.h }, .{ .x = b.x + b.w - th, .y = b.y, .w = th, .h = b.h } }) |e| try f.draw(.{ .rect = .{ .bounds = e, .color = colors.cursor } });
+            }
+        }
         // Text: runs of one color and style, each cell at its column.
         // Bold and italic are synthetic, the editor's face drawn heavier
         // or slanted (zui's `FontStyle`).
@@ -881,7 +1096,7 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
             const faint = row[col].faint;
             const start = col;
             run.clearRetainingCapacity();
-            while (col < row.len and std.meta.eql(row[col].fg, fg) and row[col].bold == style.bold and row[col].italic == style.italic and row[col].faint == faint and (col == start or !row[col].wide)) : (col += 1) {
+            while (col < row.len and std.meta.eql(row[col].fg, fg) and row[col].bold == style.bold and row[col].italic == style.italic and row[col].faint == faint and std.meta.eql(under[col], under[start]) and (col == start or !row[col].wide)) : (col += 1) {
                 const cell = row[col];
                 if (cell.tail) continue;
                 try appendCp(f.arena, &run, if (cell.cp == 0) ' ' else cell.cp);
@@ -894,7 +1109,8 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
                 }
             }
             if (std.mem.trim(u8, run.items, " ").len == 0) continue;
-            const color = if (faint) fg.mix(colors.background, 0.4) else fg;
+            const plain = if (faint) fg.mix(colors.background, 0.4) else fg;
+            const color = if (under[start]) |fill| @import("../theme.zig").raised(plain, fill, min) else plain;
             const from = f.list.commands.items.len;
             _ = try zui.text.draw(&f.list, f.arena, faces, run.items, rect.x + @as(f32, @floatFromInt(start)) * cw, y + ascent, size, color);
             if (@as(u2, @bitCast(style)) != 0) for (f.list.commands.items[from..]) |*cmd| if (cmd.* == .glyph) {
@@ -913,10 +1129,19 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
         const line_start = text.items.len;
         for (row, 0..) |cell, ci| if (!cell.tail) {
             if (caret_shown and ri == cur.row and ci == cur.col) caret = text.items.len;
+            // A match wrapped over rows: from its first row's start to its
+            // last row's end.
+            if (cur_span) |sp| {
+                if (ci == sp.from and found_from == null) found_from = text.items.len;
+                if (ci == sp.to and found_from != null) found = .{ found_from.?, text.items.len };
+            }
             try appendCp(f.arena, &text, if (cell.cp == 0) ' ' else cell.cp);
             for (cell.more) |cp| try appendCp(f.arena, &text, cp);
         };
         if (caret_shown and ri == cur.row and cur.col >= row.len) caret = text.items.len;
+        if (cur_span) |sp| if (found_from != null and sp.to >= row.len) {
+            found = .{ found_from.?, text.items.len };
+        };
         while (text.items.len > line_start and text.items[text.items.len - 1] == ' ') text.items.len -= 1;
         // A caret past the line's end (blanks trimmed) is at its end.
         if (caret_shown and ri == cur.row) caret = @min(caret, text.items.len);
@@ -943,7 +1168,7 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
     var nb: [64]u8 = undefined;
     var lb: [80]u8 = undefined;
     const label = std.fmt.bufPrint(&lb, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
-    try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true, .caret = if (caret_shown) zui.semantics.Caret.of(caret, caret, text.items.len) else null });
+    try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true, .caret = if (found) |sel| zui.semantics.Caret.of(@min(sel[0], text.items.len), @min(sel[1], text.items.len), text.items.len) else if (caret_shown) zui.semantics.Caret.of(caret, caret, text.items.len) else null });
     return .{ .text = text.items, .cursor_row = if (caret_shown) cur.row else t.rows };
 }
 

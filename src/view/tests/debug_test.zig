@@ -66,8 +66,8 @@ const Rig = struct {
         debugging.deinit(&r.h.view);
         r.fake.deinit();
         r.arena.deinit();
+        r.p.deinit(); // before the view it stops the search of
         r.h.deinit();
-        r.p.deinit();
     }
 
     fn run(r: *Rig, author: Buffer.Author, name: []const u8, args: []const u8) !?[]const u8 {
@@ -528,6 +528,23 @@ test "debugging (#327): the Debug Console: Ctrl+Shift+Y opens it with the field'
     try std.testing.expect(std.mem.indexOf(u8, doc.value, "> x + 1\n2\n") != null);
     // Heard: the answer as a status.
     try std.testing.expect(says(&r, .status, "x + 1: 2") != null);
+    // The filter (#491): only the lines that match; Escape empties it.
+    r.h.clickNode(.text_input, "Filter lines");
+    try r.h.frame();
+    r.h.w.inject(.{ .text = .init("x +") });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expectEqualStrings("> x + 1\n", says(&r, .document, "Debug Console, 1 of").?.value);
+    r.h.key(.escape, .{});
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.problems.open);
+    try std.testing.expect(says(&r, .document, "Debug Console, 1 of") == null);
+    // Its left end: the paused notice's card sits over the right.
+    const eb = says(&r, .text_input, "Debug console expression").?.bounds;
+    r.h.click(.{ .x = eb.x + 20, .y = eb.y + eb.h / 2 });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .text_input, "Debug console expression").?.state.focused);
     // History.
     r.h.w.inject(.{ .text = .init("y") });
     r.h.key(.enter, .{});

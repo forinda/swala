@@ -68,10 +68,7 @@ pub fn toggle(v: *View) void {
 
 /// The view shown (the other side bar views hidden).
 pub fn show(v: *View) void {
-    v.explorer.shown = false;
-    v.scm.shown = false;
-    v.outline_shown = false;
-    v.plugins_shown = false;
+    v.hideSideViews();
     v.debug_shown = true;
 }
 

@@ -139,6 +139,11 @@ pub const View = struct {
     explorer: Explorer = .{},
     /// The Source Control view (#168), in the explorer's place.
     scm: @import("scm_panel.zig").SourceControl = .{},
+    /// The repository's status read as soon as a folder opens (#504),
+    /// Source Control shown or not. The test harness turns it off: its
+    /// fixtures sit inside swala's own checkout, whose status would come
+    /// in at any frame; tests of Source Control turn it back on.
+    scm_on_open: bool = true,
     /// Source Control's Roll back, asked (#420).
     scm_ask: ?@import("view/scm_actions.zig").Ask = null,
     /// The branch picker (#421).
@@ -354,6 +359,9 @@ pub const View = struct {
     /// page that held it (Review Changes) closed from outside a frame,
     /// by `swala --remote`'s `open`.
     focus_text: bool = false,
+    /// The keys to the text next frame whatever holds them (#489 review:
+    /// a file opened from a side bar list).
+    focus_text_now: bool = false,
     /// Runs notebook cells (#321): a kernel's client; none, running
     /// says so (`view/notebook_view.zig`).
     notebook_runner: ?@import("view/notebook_view.zig").Runner = null,
@@ -967,6 +975,16 @@ pub const View = struct {
         v.syncPreview();
     }
 
+    /// The shown file's text in its place: not its Markdown preview, a
+    /// notebook as its JSON (Open File from the diff view, #489).
+    pub fn showAsText(v: *View) void {
+        v.md_preview_of = 0;
+        v.md_preview_shown = false;
+        if (tabs.shownIndex(v)) |i| if (v.tabs.items[i].notebook) |p| {
+            p.as_text = true;
+        };
+    }
+
     /// The file shown, as `md_preview_of` names it: its serial among the
     /// files open, or, with no `files` (one document), any key but 0.
     pub fn previewKey(v: *const View) u64 {
@@ -1025,11 +1043,18 @@ pub const View = struct {
             v.plugins_shown = false;
             return;
         }
+        v.hideSideViews();
+        v.plugins_shown = true;
+    }
+
+    /// Every view of the side bar hidden (#488): one shows at a time.
+    pub fn hideSideViews(v: *View) void {
         v.explorer.shown = false;
         v.scm.shown = false;
         v.outline_shown = false;
         v.debug_shown = false;
-        v.plugins_shown = true;
+        v.plugins_shown = false;
+        v.project.open = false;
     }
 
     /// Plugin `id`'s details in the tab, shown; `pin` keeps the tab,
@@ -1419,6 +1444,8 @@ pub const View = struct {
         v.contrast_cache.deinit(v.editor.gpa);
         v.keymap.deinit();
         v.find_bar.deinit(v.editor.gpa);
+        v.problems.out_filter.deinit(v.editor.gpa);
+        v.problems.console_filter.deinit(v.editor.gpa);
         v.palette_query.deinit(v.editor.gpa);
         v.rename_text.deinit(v.editor.gpa);
         v.theme_pick.deinit();
@@ -1523,14 +1550,14 @@ pub const View = struct {
         main.x += bar_w;
         main.w -= bar_w;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown) {
+        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.project.open) {
             // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else "Explorer" });
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else "Explorer" });
             side = parts[0];
             main = parts[1];
         }
         const tabs_h = tabs.height(v, f);
-        const area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
+        var area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
         defer v.frames_built +|= 1;
         // Not in the first frame: screen readers hear what changes after
         // it (zui's AT-SPI bridge sends no events for the first).
@@ -1543,6 +1570,20 @@ pub const View = struct {
         notice_h += try @import("view/suggest_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         notice_h += try @import("view/download_bar.zig").build(v, f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = @max(0, area.h - notice_h) });
         var moved = try v.takeEvents(f, click_id);
+        // A side view shown by a key this frame (#488: Ctrl+Shift+F, then
+        // typing in the same frame): its part of the window now, as the
+        // split will give it next frame, so what's typed lands in it.
+        if (side == null and (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.project.open)) {
+            const share = if (std.math.isNan(v.explorer.fraction)) 0.22 else v.explorer.fraction;
+            const w_side = @max(0, @min(main.w - 200 * f.scale, @max(120 * f.scale, @round(main.w * share))));
+            side = .{ .x = main.x, .y = main.y, .w = w_side, .h = main.h };
+            main.x += w_side;
+            main.w -= w_side;
+            area = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
+            f.redrawIn(0);
+        }
+        // Set again if this frame builds the diff's rows (F6, #489 review).
+        v.diff_view.listed = false;
         if (try v.buildChrome(f, menu_rect, area, notice_h, click_id)) moved = true;
         // The explorer under the folder's name: what's open (#164).
         if (side) |sr| {
@@ -1555,9 +1596,9 @@ pub const View = struct {
             // below may draw none.
             if (v.regions.get(.side_bar).background) |bg| try f.draw(.{ .rect = .{ .bounds = sr, .color = bg } });
             try f.draw(.{ .rect = .{ .bounds = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            const heading = if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else std.fs.path.basename(v.project.root);
+            const heading = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else std.fs.path.basename(v.project.root);
             // The explorer's tools at the header's end (#355).
-            const tools = v.explorer.shown and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown;
+            const tools = v.explorer.shown and !v.project.open and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown;
             const tools_w = if (tools) try explorerTools(v, f, .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }) else 0;
             if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
@@ -1592,7 +1633,23 @@ pub const View = struct {
         var side_scope: @import("region.zig").Scope = undefined;
         side_scope.begin(f, v.regions.get(.side_bar));
         errdefer side_scope.end(f);
-        if (v.plugins_shown) {
+        // Git's status read whichever side view shows (#504): the
+        // activity bar's count and the branch from the folder's opening.
+        if (v.project.background) |bg| if (v.hasProject() and (v.scm_on_open or v.scm.shown)) v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
+        // An agent's search runs with Search hidden (#488): its results
+        // taken in all the same.
+        if (!v.project.open) try v.project.poll(v.editor.gpa);
+        if (v.project.open) {
+            // Search (#488).
+            if (side) |r| {
+                try f.beginNode(.{ .role = .group, .label = "Search", .bounds = r });
+                defer f.endNode();
+                if (try v.project.build(f, r, v)) |c| if (try v.openMatch(c)) {
+                    f.focus(groups.idOf(v, v.group));
+                    moved = true;
+                };
+            }
+        } else if (v.plugins_shown) {
             // The app draws it there, after the view (main.zig).
             v.plugins_area = side;
         } else if (v.debug_shown) {
@@ -1604,7 +1661,6 @@ pub const View = struct {
                 moved = true;
             };
         } else if (v.scm.shown) {
-            if (v.project.background) |bg| v.scm.poll(v.editor.gpa, bg.io, v.project.root, bg.wake);
             v.scm.fetching = v.fetcher.busy();
             v.scm.doing = v.fetcher.doing();
             v.scm.verb = v.fetcher.verb();
@@ -1698,12 +1754,18 @@ pub const View = struct {
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
-                const at = v.lines.start(line);
+                const at = v.lines.start(@min(line, v.lines.count() -| 1));
                 try v.run(.{ .select = .{ .tail = at, .head = at } });
+                v.reveal_editor = v.editor; // in view (#489)
                 f.focus(here_id);
                 f.redrawIn(0);
             } else if (!v.diff_view.shown) f.focus(here_id);
         } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
+        if (v.focus_text_now) {
+            v.focus_text_now = false;
+            v.focus_text = false;
+            f.focus(here_id);
+        }
         if (v.focus_text) {
             v.focus_text = false;
             // Unless something took the keys since: none built this
@@ -1831,7 +1893,22 @@ pub const View = struct {
             (if (@import("project_panel.zig").relative(root, doc.path)) |rel| std.mem.eql(u8, rel, c.path) else false)
         else
             false;
-        return v.openAt(path, here, c.start, c.end);
+        if (!here and !try v.openFile(path)) return false;
+        // Found in an open file's text (#488): through its edits since.
+        // ponytail: a file found on disk is taken at the offsets found,
+        // and so is one closed and opened again since (another opening);
+        // a search again fixes them.
+        var start = c.start;
+        var end = c.end;
+        if (c.version == .buffer and c.serial == v.openingSerial()) {
+            const b = &v.editor.buffer;
+            if (c.version.buffer <= b.log.items.len) {
+                start = b.follow(start, .right, c.version.buffer);
+                end = @max(start, b.follow(end, .left, c.version.buffer));
+            }
+        }
+        try v.runLocal(.{ .select = .{ .tail = start, .head = end } });
+        return true;
     }
 
     /// Selects `start`..`end` in the file at `path`: the one shown
@@ -1931,6 +2008,7 @@ test {
     _ = @import("view/tests/text_test.zig");
     _ = @import("view/tests/plugin_panel_test.zig");
     _ = @import("view/tests/terminal_test.zig");
+    _ = @import("view/tests/context_menu_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");
     _ = @import("view/status_bar.zig");
