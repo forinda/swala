@@ -594,11 +594,19 @@ pub const State = struct {
                 if (try ws.toggle(f, @src(), .{ .x = sw_x, .y = y, .w = sw_w, .h = bh }, use, &on, .{ .disabled = locked })) {
                     // One off by default is turned on by plugins.enabled
                     // (#513), and out of disabled, which wins.
-                    if (p.off_by_default) {
-                        var wrote = s.writeIds(ctx, "enabled", try sw.idsWith(a, c.plugins_on, p.id, on));
-                        if (wrote and on and config.Config.contains(c.plugins_off, p.id))
-                            wrote = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.plugins_off, p.id, false));
-                        out.wrote = wrote or out.wrote;
+                    // A list at config.json's limit takes no more: what
+                    // reads it would refuse it whole (#522 review).
+                    const list = if (p.off_by_default) c.plugins_on else c.plugins_off;
+                    const adding = if (p.off_by_default) on else !on;
+                    if (adding and list.len >= config.max_args and !config.Config.contains(list, p.id)) {
+                        s.failed = std.fmt.bufPrint(&s.failed_buf, "plugins.{s} holds {d} plugins already, its most: take one out first.", .{ if (p.off_by_default) "enabled" else "disabled", config.max_args }) catch "That list is full: take a plugin out first.";
+                    } else if (p.off_by_default) {
+                        const first = s.writeIds(ctx, "enabled", try sw.idsWith(a, c.plugins_on, p.id, on));
+                        // Out of disabled too; a failure there stays said,
+                        // and what was written is still reloaded.
+                        if (first and on and config.Config.contains(c.plugins_off, p.id))
+                            _ = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.plugins_off, p.id, false));
+                        out.wrote = first or out.wrote;
                     } else out.wrote = s.writeIds(ctx, "disabled", try sw.idsWith(a, c.plugins_off, p.id, !on)) or out.wrote;
                 }
             } else if (offered) |e| {
@@ -783,6 +791,11 @@ fn contributionsOf(f: *zui.Ui.Frame, p: *const plugin.Plugin, x: f32, y_in: f32,
         for (p.linters, 0..) |ln, i| _ = try g.actionRow(@src(), ln.name, .{ .key = i, .subtitle = try std.mem.join(a, " ", ln.command), .value = try std.mem.join(a, ", ", ln.languages), .activatable = false });
         y += try g.end() + gap;
     }
+    if (p.composers.len > 0) {
+        var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "Composers", "", .{});
+        for (p.composers, 0..) |cm, i| _ = try g.actionRow(@src(), if (cm.title.len > 0) cm.title else cm.name, .{ .key = i, .subtitle = try std.mem.join(a, " ", cm.command), .value = if (cm.default) "Default" else "", .activatable = false });
+        y += try g.end() + gap;
+    }
     if (p.file_types.len > 0) {
         var g = try ws.beginPreferencesGroup(f, @src(), .{ .x = x, .y = y, .w = width, .h = 0 }, "File types", "", .{});
         for (p.file_types, 0..) |ft, i| _ = try g.actionRow(@src(), ft.pattern, .{ .key = i, .value = ft.language, .activatable = false });
@@ -835,8 +848,9 @@ const test_index =
 
 const test_settings = [_]plugin.Setting{.{ .key = "pets.kind", .default = .{ .string = "cat" }, .choices = &.{ "cat", "dog" }, .titles = &.{ "Cat", "Dog" } }};
 const test_formatters = [_]plugin.Formatter{.{ .name = "petfmt", .languages = &.{"pet"}, .command = &.{ "petfmt", "-" } }};
+const test_composers = [_]plugin.Composer{.{ .name = "petbot", .title = "Pet Bot", .command = &.{"petbot-acp"} }};
 const test_installed = [_]plugin.Plugin{
-    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada", .authors = &.{"Ada Lovelace"}, .description = "A pet in a panel.", .tags = &.{"fun"}, .formatters = &test_formatters, .settings = .{ .title = "Pet panel", .properties = &test_settings } },
+    .{ .id = "pets", .name = "Pets", .version = "1.0.0", .path = "/u/pets", .source = .user, .publisher = "Ada", .authors = &.{"Ada Lovelace"}, .description = "A pet in a panel.", .tags = &.{"fun"}, .formatters = &test_formatters, .composers = &test_composers, .settings = .{ .title = "Pet panel", .properties = &test_settings } },
     .{ .id = "rust", .name = "Rust", .version = "1.0.0", .path = "/s/rust", .source = .distribution, .description = "Rust support.", .file_types = &.{.{ .pattern = ".rs", .language = "rust" }} },
 };
 const test_vivid: plugin.Plugin = .{ .id = "vivid", .name = "Vivid", .version = "1.0.0", .path = "/u/vivid", .source = .user, .description = "Icons and a theme.", .icon_sets = &.{.{ .name = "vivid", .title = "Vivid", .set = "/u/vivid/icons.json", .files = .{} }}, .themes = &.{.{ .name = "night", .title = "Night", .light = "l.json", .dark = "d.json" }} };
@@ -1174,6 +1188,7 @@ test "the details tab (#348): the manifest; Use, Update asked first from another
     try testing.expect(h.node(.label, "fun") != null); // its tag
     // General: what it adds; its settings in their own tab.
     try testing.expect(h.node(.group, "Formatters") != null);
+    try testing.expect(h.node(.group, "Composers") != null); // #522 review
     try testing.expect(h.node(.group, "Settings") == null);
     try h.click(.tab, "Settings");
     try testing.expect(h.node(.group, "Pet panel") != null);
@@ -1323,4 +1338,29 @@ fn itemOf(ctx: Context, id: []const u8) ?Item {
     for (ctx.page.installed) |*p| if (std.mem.eql(u8, p.id, id)) return .{ .installed = p };
     if (ctx.page.index) |ix| if (plugin_index.find(ix, id)) |e| return .{ .offered = e };
     return null;
+}
+
+test "the Use switch (#522 review): plugins.enabled full (64): turning another on is refused in words, nothing written" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+    h.installed[0].off_by_default = true;
+    var list: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer list.deinit();
+    try list.writer.writeAll("{ \"plugins\": { \"enabled\": [");
+    for (0..config.max_args) |i| try list.writer.print("{s}\"p{d}\"", .{ if (i > 0) "," else "", i });
+    try list.writer.writeAll("] } }");
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "user/config.json", .data = list.written() });
+    const fresh = try h.load();
+    h.config.deinit();
+    h.config = fresh;
+    try testing.expectEqual(config.max_args, h.config.enabled_ids.len);
+    h.details = "pets";
+    try h.frame();
+    try h.click(.@"switch", "Use Pets");
+    try testing.expect(!h.out.wrote);
+    try testing.expect(h.state.failed.len > 0);
+    const after = try h.tmp.dir.readFileAlloc(testing.io, "user/config.json", testing.allocator, .limited(1 << 20));
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings(list.written(), after);
 }

@@ -402,6 +402,9 @@ pub const Config = struct {
     /// writes into the user's config starts from these.
     plugins_off: []const []const u8 = &.{},
     plugins_on: []const []const u8 = &.{},
+    /// The zig plugin is off (disabled, or off by default and not
+    /// enabled): the built-in zls, its stand-in, off too.
+    zig_off: bool = false,
     /// The enabled plugins' composers (#513), the default first, then by
     /// plugin id.
     composers: []const ComposerOf = &.{},
@@ -1049,10 +1052,14 @@ pub const Config = struct {
                 }
             }
             const read = l.dir.readFileAlloc(io, file_name, gpa, .limited(max_size));
-            if (!plugins_done and l.kind == .user) {
+            // The lists plugins are applied with: the user's, else the
+            // machine's, taken at the user's layer or, with none, before
+            // the first folder layer: never a folder's.
+            if (!plugins_done and (l.kind == .user or l.kind == .project)) {
                 plugins_done = true;
-                const own_off = if (read) |t| try idsIn(&c, gpa, t, "disabled") else |_| null;
-                const own_on = if (read) |t| try idsIn(&c, gpa, t, "enabled") else |_| null;
+                const mine = l.kind == .user;
+                const own_off = if (!mine) null else if (read) |t| try idsIn(&c, gpa, t, "disabled") else |_| null;
+                const own_on = if (!mine) null else if (read) |t| try idsIn(&c, gpa, t, "enabled") else |_| null;
                 c.plugins_off = own_off orelse c.disabled;
                 c.plugins_on = own_on orelse c.enabled_ids;
                 if (plugins) |set| try c.applyPlugins(gpa, set, c.plugins_off, c.plugins_on);
@@ -1232,6 +1239,7 @@ pub const Config = struct {
         var owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         var type_owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         for (set.plugins) |*p| {
+            if (std.mem.eql(u8, p.id, "zig")) c.zig_off = off(p, disabled, enabled_ids);
             if (off(p, disabled, enabled_ids)) continue;
             for (p.composers) |*one| {
                 const at = if (one.default) defaults: {
@@ -2052,7 +2060,29 @@ test "plugins.enabled (#513): a folder's own lists, trusted or not, don't turn a
         try testing.expectEqual(0, c.plugins_on.len);
         try testing.expectEqual(0, c.plugins_off.len);
         if (!trusted) try testing.expectEqualStrings("plugins", c.gated[0]);
+        // No user layer at all (its folder couldn't be made): the folder's
+        // lists still don't count (#522 review).
+        var bare = try Config.loadWith(testing.allocator, testing.io, &.{.{ .dir = p, .path = "p", .kind = .project, .trusted = trusted }}, &set);
+        defer bare.deinit();
+        try testing.expect(bare.pluginOff(&set.plugins[1]));
+        try testing.expect(!bare.pluginOff(&set.plugins[0]));
+        try testing.expectEqual(0, bare.plugins_on.len);
     }
+}
+
+test "plugins.enabled (#522 review): a zig plugin off by default and not enabled marks the built-in zls off; enabled, not" {
+    var set = try testManifests(&.{
+        .{ "zig", "{ \"schema\": 1, \"id\": \"zig\", \"name\": \"Zig\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"off_by_default\": true }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var off_ = try loadTest(&tmp, "{}", "{}", &set);
+    defer off_.deinit();
+    try testing.expect(off_.zig_off);
+    var on = try loadTest(&tmp, "{}", "{ \"plugins\": { \"enabled\": [\"zig\"] } }", &set);
+    defer on.deinit();
+    try testing.expect(!on.zig_off);
 }
 
 test "plugins.suggest turns suggestions off; on by default (#217)" {

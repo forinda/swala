@@ -35,7 +35,8 @@ opens the tab again. Ctrl+W, or the tab's ×, closes the tab.
 A folder can carry settings of its own in `.swala/config.json`, read over yours while it's open (a row from it
 says "Set by this folder"). Those that run programs, `language_servers`, `plugins`, `env`, `terminal.profiles`, `terminal.default_profile` and plugins' own settings
 (dotted keys like `python.pythonPath`, which a server may run), are that folder's code
-running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does. Until then a
+running on your machine: they apply only once you trust the folder, as VS Code's workspace trust does
+(`plugins.enabled` and `plugins.disabled` never come from a folder, trusted or not: which plugins run is yours to say). Until then a
 bar names them and offers Trust Folder; closing it leaves them off, and the bar asks again the next time the folder
 opens. Trusted folders are kept in `~/.local/state/swala/trusted.txt` (`$XDG_STATE_HOME/swala`), one per line, and
 a folder trusted trusts those inside it. The `trust_folder` and `restrict_folder` commands (the palette) change it.
@@ -157,7 +158,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
 | `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`). A plugin's add-on servers (Emmet's) run beside the one set here ([Plugins](plugins.md)) |
-| `plugins` | `{ "disabled": [], "enabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `enabled`: plugins that are off by default turned on (Claude's composer); `disabled` wins; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](plugins.md)) |
+| `plugins` | `{ "disabled": [], "enabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `enabled`: plugins that are off by default turned on (Claude's composer); `disabled` wins; both lists are read from your settings, else the machine's, never a folder's; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](plugins.md)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
 `font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.

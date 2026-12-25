@@ -2147,7 +2147,7 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     // The zig plugin turned off: its zls too, this being its stand-in.
-    if (Config.contains(config.disabled, "zig")) return null;
+    if (Config.contains(config.disabled, "zig") or config.zig_off) return null;
     const l = o.language orelse return null;
     if (!std.mem.eql(u8, l.names[0], "zig")) return null;
     return .{ .language = "zig", .command = zls, .builtin = true };
@@ -2472,6 +2472,17 @@ test "config (#298 review): the zig plugin disabled turns the built-in zls off t
     _ = try o.open("a.zig", "x");
     try o.frame(0);
     try testing.expectEqual(1, o.f.launches);
+}
+
+test "config (#522 review): the zig plugin off by default and not enabled turns the built-in zls off too" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    r.config.zig_off = true; // what `applyPlugins` sets for such a zig plugin
+    _ = try r.open("a.zig", "x");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
 }
 
 test "config: a server for other files by file_types, \"zig\": null turns zls off, a missing binary is a death" {
