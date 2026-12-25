@@ -48,6 +48,8 @@ const Rect = zui.DrawList.Rect;
 pub const announce_ms = 2000;
 /// A diff's lines shown, at most, each side.
 pub const max_diff_lines = 40;
+/// The agent's file reads and writes answered a frame, at most.
+pub const max_file_asks = 8;
 /// Writes remembered for Review and Undo, at most (the oldest go).
 pub const max_writes = 64;
 /// A write's texts kept for Review, at most, each side: past it Review
@@ -323,11 +325,16 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         v.say(.warning, "{s} was stopped: its folder is closed or no longer trusted", .{s.title.items});
     }
     try s.poll(f.time_ms, f.arena);
-    while (s.takeFileAsk()) |taken| {
-        var ask = taken;
+    // Each answered from its own arena, freed once answered: one file's
+    // text held at a time; at most `max_file_asks` a frame, the rest
+    // next frame.
+    var asked: usize = 0;
+    while (asked < max_file_asks) : (asked += 1) {
+        var ask = s.takeFileAsk() orelse break;
         defer ask.deinit();
-        try answerFile(v, c, &ask, f.arena);
+        try answerFile(v, c, &ask, ask.arena.allocator());
     }
+    if (s.file_asks.items.len > 0) f.redrawIn(0);
     if (s.client.err >= 0) s.client.readErrors();
     if (s.client.errors.items.len > 0) {
         if (v.output) |o| if (chosen(v, c)) |b| o.append(try channel(f.arena, b), s.client.errors.items);

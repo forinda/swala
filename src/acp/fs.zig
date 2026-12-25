@@ -34,6 +34,7 @@ const Files = @import("../files.zig").Files;
 const Document = @import("../Document.zig");
 const Buffer = @import("../Buffer.zig");
 const diff = @import("../git/diff.zig");
+const checkout = @import("../git/checkout.zig");
 
 /// The most a read gives back, in bytes: past it, ask for fewer lines.
 pub const max_read = 16 << 20;
@@ -129,9 +130,44 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
     const rel = inside(root, real) orelse
         return .{ .refused = try std.fmt.allocPrint(arena, "{s} is outside the folder {s} (links followed): swala reads and writes only inside it", .{ path, root }) };
     var parts = std.mem.splitScalar(u8, rel, '/');
-    while (parts.next()) |p| if (std.mem.eql(u8, p, ".git") or std.mem.eql(u8, p, ".swala"))
-        return .{ .refused = try std.fmt.allocPrint(arena, "{s} is inside a {s} folder: swala doesn't let agents read or write there", .{ path, p }) };
+    while (parts.next()) |p| if (guarded(p)) |name|
+        return .{ .refused = try std.fmt.allocPrint(arena, "{s} is inside a {s} folder: swala doesn't let agents read or write there", .{ path, name }) };
     return .{ .ok = .{ .real = real, .exists = exists } };
+}
+
+/// `.git` or `.swala` when `part` names one on some file system: any
+/// case, an NTFS short name (`git~1`, `swala~1`) or stream, trailing dots
+/// and spaces, HFS+'s ignored code points (git's `is_ntfs_dotgit` and
+/// `is_hfs_dotgit`, for both names).
+fn guarded(part: []const u8) ?[]const u8 {
+    if (checkout.ntfsDotGit(part) or checkout.hfsDotGit(part)) return ".git";
+    // `.swala` the same ways: the ignorable code points out, then a
+    // stream, trailing dots and spaces cut.
+    var buf: [16]u8 = undefined;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < part.len) {
+        if (part.len - i >= 3) {
+            const a = part[i];
+            const b = part[i + 1];
+            const c = part[i + 2];
+            if ((a == 0xE2 and b == 0x80 and ((c >= 0x8C and c <= 0x8F) or (c >= 0xAA and c <= 0xAE))) or
+                (a == 0xE2 and b == 0x81 and c >= 0xAA and c <= 0xAF) or
+                (a == 0xEF and b == 0xBB and c == 0xBF))
+            {
+                i += 3;
+                continue;
+            }
+        }
+        if (part[i] == ':') break;
+        if (n == buf.len) return null;
+        buf[n] = part[i];
+        n += 1;
+        i += 1;
+    }
+    const name = std.mem.trimEnd(u8, buf[0..n], ". ");
+    if (std.ascii.eqlIgnoreCase(name, ".swala") or std.ascii.eqlIgnoreCase(name, "swala~1")) return ".swala";
+    return null;
 }
 
 /// `path` relative to `root` when inside it.
@@ -595,6 +631,15 @@ test "acp fs (#515): every path refused in words: relative, outside, through a l
     }
     try testing.expectEqualStrings("secret", try outside.dir.readFileAlloc(testing.io, "o.txt", a, .unlimited));
     try testing.expect(std.mem.indexOf(u8, (try r.writeOf("t.txt", "a\x00b")).refused, "NUL") != null);
+    // Other spellings of the two folders (a case-folding file system,
+    // NTFS short names, HFS+'s ignored code points): refused, a new
+    // file's name too.
+    for ([_][]const u8{ ".GIT/x", "git~1/x", ".g\u{200c}it/x", ".git./x", ".Swala/x", "swala~1/x", ".swala /x", ".git:stream", ".sw\u{feff}ala/x" }) |name| {
+        try r.tmp.dir.createDirPath(testing.io, std.fs.path.dirname(name) orelse ".");
+        const got = try r.writeOf(name, "x");
+        try testing.expect(got == .refused);
+        try testing.expect(std.mem.indexOf(u8, got.refused, "folder") != null);
+    }
     try testing.expect(r.files.list.items.len == 0);
 }
 
