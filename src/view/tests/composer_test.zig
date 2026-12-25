@@ -855,6 +855,36 @@ test "composer (#518): `/` as the first word lists the agent's commands; Tab ins
     try testing.expect(cm.pick.open);
 }
 
+test "composer (zui 0.14): a mention typed mid-message at the caret, inserted there; a picked mention a chip one Backspace removes whole" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.p.tmp.dir.createDirPath(testing.io, "src");
+    try r.p.tmp.dir.writeFile(testing.io, .{ .sub_path = "src/lib.zig", .data = "pub fn f() void {}\n" });
+    try r.opened();
+    const cm = r.h.view.composer.?;
+    r.h.w.inject(.{ .text = .init("see  please") });
+    try r.frames(2);
+    // The caret back between the two spaces.
+    for (0..7) |_| r.h.key(.left, .{});
+    try r.frames(1);
+    r.h.w.inject(.{ .text = .init("@src/li") });
+    try r.frames(2);
+    try testing.expect(cm.pick.open);
+    try testing.expect(r.node(.list_item, "@src/lib.zig") != null);
+    r.h.key(.enter, .{});
+    try r.frames(2);
+    try testing.expectEqualStrings("see @src/lib.zig please", cm.input.items);
+    try testing.expect(!cm.pick.open);
+    // The caret after the mention's space: a chip, gone with one Backspace.
+    r.h.key(.backspace, .{});
+    try r.frames(1);
+    r.h.key(.backspace, .{});
+    try r.frames(2);
+    try testing.expectEqualStrings("see please", cm.input.items);
+}
+
 test "composer (#518 review): @selection and @problems only from files inside the folder, not in .git: an outside file's text never sent" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;

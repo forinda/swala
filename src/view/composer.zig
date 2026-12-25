@@ -48,22 +48,33 @@ const keymap = @import("../keymap.zig");
 const log = std.log.scoped(.acp);
 
 const Rect = zui.DrawList.Rect;
+// ponytail: zui 0.14 doesn't export text_area's Atomic by name; taken
+// from the option's type until it does.
+const Atomic = std.meta.Child(@FieldType(w.TextAreaOptions, "atomic"));
 
-/// The list `@` or `/` opens at the end of the box (#518).
-// ponytail: it follows the text's end, not the caret (zui's textArea
-// doesn't say where its caret is, forinda/z-ui#998): a mention typed mid-message isn't
-// offered; the caret's byte from zui's Result would lift that.
+/// The list `@` or `/` opens at the box's caret (#518), and the
+/// mentions it inserted, drawn as chips the caret steps over.
 pub const Pick = struct {
     open: bool = false,
     selected: usize = 0,
     query_hash: u64 = 0,
-    /// The box's length when Escape closed it: closed until it changes.
-    hushed: ?usize = null,
+    /// The box's length and caret when Escape closed it: closed until
+    /// either changes.
+    hushed: ?[2]usize = null,
     /// Set by the keys, done once the list is ranked this frame.
     move: i32 = 0,
     accept: bool = false,
-    /// Put the box's caret at its end next frame (after an insert).
-    to_end: bool = false,
+    /// The box's main caret, as its last frame left it.
+    caret: usize = 0,
+    /// Put the box's caret there next frame (after an insert).
+    place: ?usize = null,
+    /// The tokens inserted (`@src/a.zig`, `/review`), owned, at most
+    /// `max_chips`: found again in the text as it changes (`chips`).
+    picked: std.ArrayList([]u8) = .empty,
+    /// Where `picked` are in the text, given to the box as atomic
+    /// ranges; worked out again when `stale`.
+    chips: std.ArrayList(Atomic) = .empty,
+    stale: bool = false,
     /// The folder's files, walked when `@` first opens the list (`root`
     /// its hash), dropped when it closes.
     files: ?std.heap.ArenaAllocator = null,
@@ -77,18 +88,50 @@ pub const max_pick = 50;
 pub const max_embed = 1 << 20;
 /// Embedded text in one message, at most; past it links.
 pub const max_embed_total = 8 << 20;
+/// Mentions kept as chips, at most.
+pub const max_chips = 64;
+/// Past this the box's text isn't searched for chips (every change).
+pub const max_chip_text = 64 << 10;
 /// What `@` offers before the files.
 const special = [_][]const u8{ "selection", "problems" };
 
-/// The word being typed at the box's end, when it asks for the list:
-/// `@…` anywhere, `/…` as the message's first word.
-pub fn triggerOf(text: []const u8) ?struct { start: usize, slash: bool, query: []const u8 } {
-    const from = if (std.mem.lastIndexOfAny(u8, text, " \t\r\n")) |i| i + 1 else 0;
-    const word = text[from..];
-    if (word.len == 0 or word.len > 256) return null;
-    if (word[0] == '@') return .{ .start = from, .slash = false, .query = word[1..] };
-    if (word[0] == '/' and from == 0) return .{ .start = from, .slash = true, .query = word[1..] };
+/// The word being typed up to `caret`, when it asks for the list: `@…`
+/// anywhere, `/…` as the message's first word. `end` is where the word
+/// ends past the caret, what a choice replaces.
+pub fn triggerOf(text: []const u8, caret: usize) ?struct { start: usize, end: usize, slash: bool, query: []const u8 } {
+    const at = @min(caret, text.len);
+    const ws = " \t\r\n";
+    const from = if (std.mem.lastIndexOfAny(u8, text[0..at], ws)) |i| i + 1 else 0;
+    const end = if (std.mem.indexOfAnyPos(u8, text, at, ws)) |i| i else text.len;
+    const word = text[from..at];
+    if (word.len == 0 or end - from > 256) return null;
+    if (word[0] == '@') return .{ .start = from, .end = end, .slash = false, .query = word[1..] };
+    if (word[0] == '/' and from == 0) return .{ .start = from, .end = end, .slash = true, .query = word[1..] };
     return null;
+}
+
+/// Where the picked tokens stand in `text`, each starting a word (what
+/// follows may touch it: a Backspace took its space), as the box's
+/// atomic chips; none past `max_chip_text`.
+fn findChips(p: *Pick, gpa: std.mem.Allocator, text: []const u8) !void {
+    p.chips.clearRetainingCapacity();
+    p.stale = false;
+    if (text.len > max_chip_text) return;
+    const ws = " \t\r\n";
+    for (p.picked.items) |tok| {
+        var i: usize = 0;
+        while (std.mem.indexOfPos(u8, text, i, tok)) |k| : (i = k + 1) {
+            const e = k + tok.len;
+            if (k > 0 and std.mem.indexOfScalar(u8, ws, text[k - 1]) == null) continue;
+            try p.chips.append(gpa, .{ .start = k, .end = e, .chip = true });
+        }
+    }
+}
+
+fn forgetChips(p: *Pick, gpa: std.mem.Allocator) void {
+    for (p.picked.items) |t| gpa.free(t);
+    p.picked.clearRetainingCapacity();
+    p.chips.clearRetainingCapacity();
 }
 
 /// The list's names for `slash` (the agent's commands) or `@` (the
@@ -118,9 +161,9 @@ fn pickPopup(v: *View, f: *zui.Ui.Frame, cm: *Composer, anchor: Rect) !void {
         p.move = 0;
         p.accept = false;
     }
-    const t = triggerOf(cm.input.items) orelse return closePick(p);
+    const t = triggerOf(cm.input.items, p.caret) orelse return closePick(p);
     if (p.hushed) |n| {
-        if (n == cm.input.items.len) return closePick(p);
+        if (n[0] == cm.input.items.len and n[1] == p.caret) return closePick(p);
         p.hushed = null;
     }
     const names = try pickNames(v, cm, f.arena, t.slash);
@@ -139,7 +182,7 @@ fn pickPopup(v: *View, f: *zui.Ui.Frame, cm: *Composer, anchor: Rect) !void {
     p.query_hash = hash;
     const ni: i32 = @intCast(n);
     p.selected = @intCast(@mod(@as(i32, @intCast(@min(p.selected, n - 1))) + p.move, ni));
-    if (p.accept) return insertPick(v, cm, t.start, t.slash, names[ranked[p.selected]]);
+    if (p.accept) return insertPick(v, cm, t.start, t.end, t.slash, names[ranked[p.selected]]);
     p.open = true;
     const sc = f.scale;
     const c = f.theme.colors;
@@ -164,7 +207,7 @@ fn pickPopup(v: *View, f: *zui.Ui.Frame, cm: *Composer, anchor: Rect) !void {
     const res = try l.end();
     p.selected = sel;
     try pop.end();
-    if (res.pressed) |k| if (k < n) try insertPick(v, cm, t.start, t.slash, names[ranked[k]]);
+    if (res.pressed) |k| if (k < n) try insertPick(v, cm, t.start, t.end, t.slash, names[ranked[k]]);
 }
 
 fn closePick(p: *Pick) void {
@@ -174,15 +217,25 @@ fn closePick(p: *Pick) void {
     p.list = &.{};
 }
 
-/// The word at `start` replaced by the chosen name and a space.
-fn insertPick(v: *View, cm: *Composer, at: usize, slash: bool, name: []const u8) !void {
+/// The word `at..end` replaced by the chosen name, and a space unless
+/// one follows; the caret after it. The name kept as a chip.
+fn insertPick(v: *View, cm: *Composer, at: usize, end: usize, slash: bool, name: []const u8) !void {
     const gpa = v.editor.gpa;
-    cm.input.shrinkRetainingCapacity(at);
-    try cm.input.append(gpa, if (slash) '/' else '@');
-    try cm.input.appendSlice(gpa, name);
-    try cm.input.append(gpa, ' ');
+    const tok = try std.fmt.allocPrint(gpa, "{c}{s}", .{ @as(u8, if (slash) '/' else '@'), name });
+    var owned = true;
+    defer if (owned) gpa.free(tok);
+    const spaced = end < cm.input.items.len and std.mem.indexOfScalar(u8, " \t\r\n", cm.input.items[end]) != null;
+    try cm.input.replaceRange(gpa, at, end - at, tok);
+    if (!spaced) try cm.input.insert(gpa, at + tok.len, ' ');
+    var known = false;
+    for (cm.pick.picked.items) |x| known = known or std.mem.eql(u8, x, tok);
+    if (!known and cm.pick.picked.items.len < max_chips) {
+        try cm.pick.picked.append(gpa, tok);
+        owned = false;
+    }
+    cm.pick.stale = true;
     if (cm.history) |*h| h.clear();
-    cm.pick.to_end = true;
+    cm.pick.place = at + tok.len + 1;
     // Tab (or a click on a row) may have moved the focus: back to the box.
     cm.focus_input = true;
     closePick(&cm.pick);
@@ -366,6 +419,9 @@ pub const Composer = struct {
 
     fn deinit(c: *Composer, gpa: std.mem.Allocator) void {
         if (c.pick.files) |*a| a.deinit();
+        forgetChips(&c.pick, gpa);
+        c.pick.picked.deinit(gpa);
+        c.pick.chips.deinit(gpa);
         c.session.deinit();
         c.input.deinit(gpa);
         if (c.history) |*h| h.deinit();
@@ -552,6 +608,7 @@ pub fn send(v: *View, arena: std.mem.Allocator, text: ?[]const u8) error{OutOfMe
     if (text == null) {
         c.input.clearRetainingCapacity();
         if (c.history) |*h| h.clear();
+        forgetChips(&c.pick, v.editor.gpa);
     }
     c.at_end = true;
     return null;
@@ -1394,7 +1451,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
             },
             .escape => {
                 take(f, ei);
-                cm.pick.hushed = cm.input.items.len;
+                cm.pick.hushed = .{ cm.input.items.len, cm.pick.caret };
                 closePick(&cm.pick);
                 continue;
             },
@@ -1410,16 +1467,20 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     }
     if (cm.history == null) cm.history = .init(v.editor.gpa);
     const label = try std.fmt.allocPrint(f.arena, "Message {s}", .{title});
+    if (cm.pick.stale) try findChips(&cm.pick, v.editor.gpa, cm.input.items);
     const box = try w.textArea(f, @src(), .{ .x = rect.x + pad, .y = bottom, .w = rect.w - 2 * pad, .h = box_h }, v.editor.gpa, &cm.input, .{
         .label = label,
         .placeholder = try std.fmt.allocPrint(f.arena, "{s} (Enter to send, Shift+Enter for a new line)", .{label}),
         .max_len = Session.max_prompt,
         .history = &cm.history.?,
-        .select = if (cm.pick.to_end) .{ .anchor = cm.input.items.len, .caret = cm.input.items.len } else null,
+        .select = if (cm.pick.place) |at| .{ .anchor = at, .caret = at } else null,
+        .atomic = cm.pick.chips.items,
         .disabled = s.state == .idle and !trusted(v),
     });
     cm.input_id = box.id;
-    cm.pick.to_end = false;
+    cm.pick.place = null;
+    cm.pick.caret = box.caret;
+    if (box.changed) cm.pick.stale = true;
     if (s.state == .ready or s.state == .prompting) {
         const at: Rect = if (f.text_area) |ta| .{ .x = ta.x, .y = ta.y, .w = ta.w, .h = ta.h } else .{ .x = rect.x + pad, .y = bottom, .w = 1, .h = box_h };
         try pickPopup(v, f, cm, at);
