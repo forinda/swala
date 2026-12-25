@@ -1297,3 +1297,100 @@ test "terminal (#487 review): a full-screen program gets Shift+F10 and the Menu 
     try h.frame();
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Select All") == null);
 }
+
+test "terminal (#491): Ctrl+F over the grid finds in the scrollback: typed, counted, Enter goes to older ones, Escape gives the shell its keys back" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    h.w.inject(.{ .text = .init("echo hit$((1+0)); echo hit$((1+1))") });
+    h.key(.enter, .{});
+    try waitFor(&h, "hit2");
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .group, "Find") orelse return error.TestNoBar;
+    try std.testing.expect(!termNode(&h).?.state.focused);
+    h.w.inject(.{ .text = .init("hit") });
+    var n: usize = 0;
+    // The command line (twice) and the two lines it printed.
+    while (h.view.terminals.current().?.screen.findCount().total < 4) : (n += 1) {
+        if (n > 200) return error.TestTimeout;
+        try h.frame();
+    }
+    try std.testing.expectEqual(null, h.view.terminals.current().?.screen.findCount().current);
+    h.key(.enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.current().?.screen.findCount().current.?);
+    _ = nodeOf(&h.ui, .status, "1 of 4") orelse return error.TestNoCount;
+    // The match the screen's caret, selected: what a screen reader reads.
+    const c = termNode(&h).?.caret orelse return error.TestNoCaret;
+    const doc = termNode(&h).?.value;
+    try std.testing.expectEqualStrings("hit", doc[@min(c.at, c.anchor)..@max(c.at, c.anchor)]);
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .group, "Find") == null);
+    try std.testing.expect(termNode(&h).?.state.focused);
+    try std.testing.expectEqual(0, h.view.terminals.current().?.screen.findCount().total);
+}
+
+test "terminal (#491): a full-screen program gets Ctrl+F; Regex says it isn't there yet" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.view.terminals.current().?.screen.feed("\x1b[?1049h");
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .group, "Find") == null);
+    h.view.terminals.current().?.screen.feed("\x1b[?1049l");
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.clickNode(.toggle_button, "Use Regular Expression");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .status, "Regex isn't available in the terminal yet") orelse return error.TestNoNote;
+}
+
+test "terminal (#491 review): find follows the terminal shown; the one left and the bar closed keep nothing found" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    h.key(.grave, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+    h.key(.f, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try h.frame();
+    const second = h.view.terminals.list.items[h.view.terminals.active];
+    try std.testing.expect(second.screen.find != null);
+    // The other terminal shown, the bar open: found there, not here.
+    h.view.terminals.active = if (h.view.terminals.active == 0) 1 else 0;
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(second.screen.find == null);
+    const first = h.view.terminals.current().?;
+    try std.testing.expect(first.screen.find != null);
+    h.clickNode(.text_input, "Find");
+    try h.frame();
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(first.screen.find == null);
+}
