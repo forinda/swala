@@ -98,7 +98,7 @@ test "golden (#488): Search in the side bar, its results a tree, narrow" {
     h.w.inject(.{ .text = .init("cat") });
     try h.frame();
     try harness.ProjectFixture.settle(&h);
-    try h.frame();
-    try h.frame();
+    // Drawn done, or the golden is a race (Windows' CI).
+    try std.testing.expect(h.view.project.progress.done);
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/search_side_dark.png");
 }

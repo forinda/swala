@@ -347,15 +347,26 @@ pub const ProjectFixture = struct {
         return p.tmp.dir.readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(1 << 20));
     }
 
-    /// Frames until the search is done.
+    /// Frames until the search is done and stays done a frame on: a
+    /// frame first (typing can land in the field a frame late), then
+    /// while a search runs or a query waits for one to start. Windows'
+    /// CI once drew a search still running after the old settle.
     pub fn settle(h: *Harness) !void {
         var n: usize = 0;
-        while (h.view.project.search != null and !h.view.project.progress.done) : (n += 1) {
+        var still: usize = 0;
+        while (still < 2) : (n += 1) {
             if (n > 2000) return error.TestTimeout;
-            try std.testing.io.sleep(.fromMilliseconds(1), .awake);
             try h.frame();
+            if (busy(&h.view.project)) {
+                still = 0;
+                try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+            } else still += 1;
         }
-        try h.frame();
+    }
+
+    fn busy(p: *const @import("../project_panel.zig").ProjectPanel) bool {
+        if (p.search != null) return !p.progress.done;
+        return p.query.items.len > 0 and !p.invalid and p.note.len == 0 and p.background != null;
     }
 };
 
