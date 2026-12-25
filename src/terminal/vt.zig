@@ -30,6 +30,9 @@ const Colors = @import("colors.zig").Colors;
 pub const max_scrollback = 10 * 1024 * 1024;
 /// Replies waiting for the pty, at most; past it they're dropped.
 pub const max_replies = 64 * 1024;
+/// At most this many matches that don't pass Match Case or Whole Word
+/// are stepped over to reach one that does (#491).
+pub const max_step = 256;
 /// The longest query find takes (#491).
 pub const max_query = 1000;
 /// The most matches checked against Match Case and Whole Word for the
@@ -408,19 +411,38 @@ pub const Screen = struct {
 
     /// The current match moved to the next older (or newer) one that
     /// passes the options, the view scrolled to it; false when there's
-    /// none that way (each match tried once at most).
+    /// none that way. Nothing passing (as last counted): no walk at all.
+    /// ponytail: one further than `max_step` matches that don't pass
+    /// isn't reached; step from nearer, or a passing index found in
+    /// libghostty-vt's results and selected there, if it bites.
     pub fn findStep(s: *Screen, older: bool) !bool {
         const f = if (s.find) |*f| f else return false;
-        var tries: usize = 0;
-        const hl = while (true) {
-            if (!try f.select(&s.term, if (older) .next else .prev, .if_needed)) return false;
-            const ss = f.activeScreenSearch() orelse return false;
-            const hl = ss.selectedMatch() orelse return false;
-            if (s.passes(hl)) break hl;
-            tries += 1;
-            if (tries > ss.matchesLen()) return false;
-        };
-        const at = s.term.screens.active.pages.pointFromPin(.viewport, hl.startPin());
+        if (s.find_count.total == 0 and !s.find_count.more) return false;
+        const to: vt.search.Screen.Select = if (older) .next else .prev;
+        // One select first: it prunes what scrolled away, so the results
+        // looked at below are live.
+        if (!try f.select(&s.term, to, .none)) return false;
+        var ss = f.activeScreenSearch() orelse return false;
+        var hl = ss.selectedMatch() orelse return false;
+        if (!s.passes(hl)) {
+            // Find how far the next passing one is, reading only, then
+            // select that many: each select reloads and prunes.
+            const len = ss.matchesLen();
+            const at = (ss.selected orelse return false).idx;
+            var k: usize = 1;
+            const found = while (k < @min(len, max_step)) : (k += 1) {
+                const i = if (older) (at + k) % len else (at + len - k % len) % len;
+                const m = ss.matchAt(i) orelse break false;
+                if (s.passes(m)) break true;
+            } else false;
+            if (!found) return false;
+            for (0..k) |_| if (!try f.select(&s.term, to, .none)) return false;
+            ss = f.activeScreenSearch() orelse return false;
+            hl = ss.selectedMatch() orelse return false;
+        }
+        const pages = &s.term.screens.active.pages;
+        if (pages.pointFromPin(.viewport, hl.startPin()) == null) s.term.screens.active.scroll(.{ .pin = hl.startPin() });
+        const at = pages.pointFromPin(.viewport, hl.startPin());
         s.find_row = if (at) |p| @intCast(p.viewport.y) else null;
         s.find_dirty = true;
         s.recount();
@@ -1133,4 +1155,30 @@ test "vt (#491 review): Whole Word doesn't look past a line's end that isn't a w
     findAll(s);
     try testing.expectEqual(0, s.findCount().total);
     try testing.expect(!try s.findStep(true));
+}
+
+test "vt (#491 review): a step with nothing passing does no walk: the view stays where it is" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    for (0..200) |_| s.feed("error\r\n");
+    try s.findSet("ERROR", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(0, s.findCount().total);
+    try testing.expect(!try s.findStep(true));
+    try testing.expect(s.atBottom());
+}
+
+test "vt (#491 review): a step passes over matches that don't pass, to one that does; past max_step it stops" {
+    const s = try Screen.create(testing.allocator, testing.io, 3, 20, testColors());
+    defer s.destroy();
+    s.feed("ERROR old\r\n");
+    for (0..20) |_| s.feed("error\r\n");
+    try s.findSet("ERROR", .{ .case = true });
+    findAll(s);
+    try testing.expectEqual(1, s.findCount().total);
+    try testing.expect(try s.findStep(true));
+    try testing.expectEqual(1, s.findCount().current.?);
+    try testing.expect(!s.atBottom());
+    var buf: [20]Screen.Cell = undefined;
+    try testing.expectEqual('E', s.row(s.findRow().?, &buf)[0].cp);
 }
