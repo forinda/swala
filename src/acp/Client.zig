@@ -590,6 +590,10 @@ fn queue(c: *Client, body: []const u8) error{OutOfMemory}!void {
         c.out.shrinkRetainingCapacity(left);
         c.written = 0;
     }
+    // One message past the limit goes, written as the agent takes it; more
+    // behind what's past it is an agent not keeping up, however it trickles.
+    if (c.out.items.len > c.out_limit)
+        return c.finishFmt("the agent stopped reading ({d} bytes waiting)", .{c.out.items.len});
     try c.out.ensureUnusedCapacity(c.gpa, body.len + 1);
     c.out.appendSliceAssumeCapacity(body);
     c.out.appendAssumeCapacity('\n');
@@ -1196,6 +1200,24 @@ test "acp (#512): a large message to an agent that reads isn't the agent not rea
         }
         try testing.expectEqual(.ready, r.c.state);
         _ = try r.one("session/prompt");
+    }
+    // An agent taking a little at a time while more is queued behind what's
+    // past the limit: not reading, though each write moves.
+    {
+        var r: Rig = undefined;
+        r.init();
+        defer r.deinit();
+        try r.ready();
+        r.c.out_limit = 1 << 10;
+        const big = try r.a().alloc(u8, 256 << 10);
+        @memset(big, 'x');
+        const Block = struct { type: []const u8, text: []const u8 };
+        _ = try r.c.prompt("s1", [_]Block{.{ .type = "text", .text = big }});
+        var some: [16 << 10]u8 = undefined;
+        _ = linux.read(r.f.in, &some, some.len);
+        _ = r.c.prompt("s1", [_]Block{.{ .type = "text", .text = "more" }}) catch {};
+        try testing.expectEqual(.dead, r.c.state);
+        try testing.expect(std.mem.startsWith(u8, r.c.why(), "the agent stopped reading"));
     }
     // The agent gone before the request is written: refused, and the end told once.
     {
