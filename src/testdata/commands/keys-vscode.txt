@@ -8,6 +8,7 @@ Ctrl+3	focus_group_3
 Ctrl+4	focus_group_4
 Ctrl+A	{"select_all":{}}
 Ctrl+Alt+A	stage_change
+Ctrl+Alt+B	toggle_secondary_side_bar
 Ctrl+Alt+C	copy_path
 Ctrl+Alt+Down	{"add_cursor":{"up":false}}
 Ctrl+Alt+I	toggle_composer
@@ -242,6 +243,7 @@ shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J
 shortcut toggle_pin_tab	Ctrl+K Shift+Enter
 shortcut toggle_run_and_debug	Ctrl+Shift+D
+shortcut toggle_secondary_side_bar	Ctrl+Alt+B
 shortcut toggle_source_control	Ctrl+Shift+G
 shortcut toggle_tab_moves_focus	Ctrl+M
 shortcut toggle_terminal	Ctrl+Grave

@@ -68,6 +68,9 @@ pub const Session = struct {
     sizes: [2]?f32 = @splat(null),
     /// The dock's tab shown last (#369); it starts hidden.
     panel: ?dock.Saved = null,
+    /// The secondary side bar (#496): null hidden; open, its width as a
+    /// fraction, or null when not resized.
+    secondary: ??f32 = null,
     /// The panel's width on the left or right (#495), as a fraction;
     /// null when not resized.
     panel_width: ?f32 = null,
@@ -121,6 +124,7 @@ pub const Session = struct {
             } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true //
             else if (std.mem.eql(u8, line, "search") or std.mem.eql(u8, line, "panel search")) s.search = true //
             else if (std.mem.startsWith(u8, line, "sizes ")) s.sizes = sizesOf(line[6..]) //
+            else if (std.mem.startsWith(u8, line, "secondary ")) s.secondary = fraction(std.fmt.parseFloat(f32, line[10..]) catch 0) //
             else if (std.mem.startsWith(u8, line, "panel_width ")) s.panel_width = fraction(std.fmt.parseFloat(f32, line[12..]) catch 0) //
             else if (std.mem.startsWith(u8, line, "panel ")) s.panel = dock.parseSaved(line[6..]);
         }
@@ -171,6 +175,7 @@ pub const Session = struct {
             break;
         };
         if (s.panel) |p| try dock.writeSaved(p, w);
+        if (s.secondary) |x| if (x) |v| try w.print("secondary {d}\n", .{@round(v * 1e4) / 1e4}) else try w.writeAll("secondary -\n");
         if (s.panel_width) |x| try w.print("panel_width {d}\n", .{@round(x * 1e4) / 1e4});
     }
 };
@@ -219,6 +224,7 @@ pub fn current(v: *View, buf: *Session) bool {
     buf.panel_width = fraction(v.dock.width);
     // Problems, the default, not written.
     buf.panel = if (v.dock.tab == .problems) null else v.dock.saved(v);
+    if (v.secondary.shown) buf.secondary = fraction(v.secondary.width);
     for (0..@import("view/groups.zig").count(v)) |k| {
         const active = k == v.group;
         const saved = if (active) null else v.groups.items[k].saved;
@@ -306,13 +312,21 @@ pub fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !v
     try file.replace(io);
 }
 
+/// What a folder's session sets, as it is with none (#496 review: a
+/// folder without one doesn't take the last folder's).
+pub fn reset(v: *View) void {
+    dock.reset(v);
+    v.secondary.shown = false;
+    v.secondary.width = std.math.nan(f32);
+}
+
 /// Opens the project's session: its files in tabs (those gone left
 /// out), the one shown, the explorer. True when a file opened.
 pub fn restore(v: *View) !bool {
     const store = v.recent_store orelse return false;
     const fs = v.files orelse return false;
     if (v.project.root.len == 0) return false;
-    dock.reset(v);
+    reset(v);
     try @import("view/breakpoints.zig").load(v);
     try @import("view/run_debug.zig").loadWatches(v);
     var name_buf: [64]u8 = undefined;
@@ -361,6 +375,8 @@ pub fn restore(v: *View) !bool {
     v.dock.size = s.sizes[1] orelse std.math.nan(f32);
     v.dock.width = s.panel_width orelse std.math.nan(f32);
     if (s.panel) |p| dock.restore(v, p);
+    v.secondary.shown = s.secondary != null;
+    if (s.secondary) |x| v.secondary.width = x orelse std.math.nan(f32);
     // Each group's tabs; one whose files are all gone isn't made.
     var made: usize = 0;
     var active: ?usize = null;
@@ -407,6 +423,22 @@ test "session: written and read back; unknown lines, relative paths and a shown 
     try s.write(&w);
     try testing.expectEqualStrings("file /a/x.zig\nfile /a/y.zig\nshown 1\nexplorer\n", w.buffered());
     try testing.expectEqual(null, Session.parse("file /a\nshown 3\n").shown[0]);
+}
+
+test "session (#496): the secondary side bar open, with its width or none; a width not a fraction kept open, unset; absent: hidden" {
+    const s = Session.parse("file /a/x.zig\nsecondary 0.2\n");
+    try testing.expectEqual(@as(?f32, 0.2), s.secondary.?);
+    var out: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    try s.write(&w);
+    try testing.expectEqualStrings("file /a/x.zig\nsecondary 0.2\n", w.buffered());
+    try testing.expectEqual(@as(?f32, null), Session.parse("secondary -\n").secondary.?);
+    try testing.expectEqual(@as(?f32, null), Session.parse("secondary 3\n").secondary.?);
+    try testing.expectEqual(@as(??f32, null), Session.parse("file /a/x.zig\n").secondary);
+    var o2: [64]u8 = undefined;
+    var w2: std.Io.Writer = .fixed(&o2);
+    try Session.parse("secondary -\n").write(&w2);
+    try testing.expectEqualStrings("secondary -\n", w2.buffered());
 }
 
 test "session (#495): the side panel's width kept on a line of its own; none, or not a fraction, unset; sizes stays two words" {

@@ -166,6 +166,15 @@ pub const commands = [_]Spec{
         .keys = &.{"ctrl+b"},
     },
     .{
+        .name = "toggle_secondary_side_bar",
+        .title = "Toggle Secondary Side Bar",
+        .description = "Show or hide the secondary side bar, right of the editor; hidden, the text gets the keys. Its width and whether it shows are kept with the folder.",
+        .run = simple(View.toggleSecondarySideBar),
+        .in_fields = true,
+        .over_terminal = true,
+        .keys = &.{"ctrl+alt+b"},
+    },
+    .{
         .name = "focus_explorer",
         .title = "Focus Explorer",
         .description = "Show the explorer and give it the keys.",

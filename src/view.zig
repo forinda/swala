@@ -245,6 +245,17 @@ pub const View = struct {
     plugins_reload: bool = false,
     /// A divider's thickness this frame.
     bottom_line: f32 = 1,
+    /// The secondary side bar (#496), right of the editor.
+    secondary: struct {
+        shown: bool = false,
+        /// Its width, a fraction of the room beside the side bar; NaN
+        /// until resized.
+        width: f32 = std.math.nan(f32),
+        /// Its Close button (its F6 stop), `.none` hidden.
+        close_id: zui.Id = .none,
+        /// The keys were on its Close last frame.
+        held: bool = false,
+    } = .{},
     /// `move_panel` moved it (#495): the app writes `panel.position`.
     panel_moved: bool = false,
     /// Where `recent` is kept (swala's state folder); none in tests
@@ -1228,6 +1239,14 @@ pub const View = struct {
         if (panes[1].size != size) v.dock.size = panes[1].size;
     }
 
+    /// `toggle_secondary_side_bar` (#496): shown or hidden; hidden while
+    /// it had the keys, the text gets them.
+    pub fn toggleSecondarySideBar(v: *View) Editor.Error!void {
+        v.secondary.shown = !v.secondary.shown;
+        // The keys back on the text only when they were in it.
+        if (!v.secondary.shown and v.secondary.held) v.group_focus = true;
+    }
+
     /// The panel on the left or right of `main` (#495), its whole height:
     /// zui's `splitN` along the row, the text keeping `min_text`, the panel
     /// at least `min_side` wide; resized, its fraction in `dock.width`.
@@ -1650,6 +1669,16 @@ pub const View = struct {
         const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
         main.x += bar_w;
         main.w -= bar_w;
+        // The secondary side bar right of the editor (#496), a fraction of
+        // the window less the activity bar: the side bar doesn't move it.
+        var second: ?zui.DrawList.Rect = null;
+        if (v.secondary.shown) {
+            var keep: f32 = if (std.math.isNan(v.secondary.width)) 0.78 else 1 - v.secondary.width;
+            const parts = try zui.widgets.split(f, @src(), main, .row, &keep, .{ .min_a = 200, .min_b = 160, .label = "Resize Secondary Side Bar" });
+            if (!std.math.isNan(v.secondary.width) or @abs(keep - 0.78) > 1e-4) v.secondary.width = 1 - keep;
+            main = parts[0];
+            second = parts[1];
+        } else v.secondary.close_id = .none;
         var side: ?zui.DrawList.Rect = null;
         if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open) {
             // One side bar: its width the explorer's, whichever shows.
@@ -1706,6 +1735,7 @@ pub const View = struct {
             if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
+        if (second) |sr| try buildSecondary(v, f, sr);
         // The window's focus back: the repository and the files may have
         // changed.
         if (f.focused and !v.was_focused) {
@@ -2167,6 +2197,7 @@ test {
     _ = @import("view/tests/plugins_test.zig");
     _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/dock_test.zig");
+    _ = @import("view/tests/secondary_side_bar_test.zig");
     _ = @import("view/tests/panel_position_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
@@ -2378,6 +2409,37 @@ test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
     try h.frame();
     try std.testing.expect(!h.view.welcome);
     try @import("view/test_harness.zig").expectContents(&h, "cat");
+}
+
+/// The secondary side bar in `sr` (#496): a region under its colors (the
+/// side bar's unless a theme sets its own), a header with Close, and,
+/// until views can move there, what it's for.
+fn buildSecondary(v: *View, f: *zui.Ui.Frame, sr: zui.DrawList.Rect) !void {
+    const region = @import("region.zig");
+    const colors = region.secondaryOf(v.regions);
+    var scope: region.Scope = undefined;
+    scope.begin(f, colors);
+    defer scope.end(f);
+    try f.draw(.{ .rect = .{ .bounds = sr, .color = colors.background orelse f.theme.colors.surface } });
+    try f.beginNode(.{ .role = .region, .label = "Secondary Side Bar", .bounds = sr });
+    defer f.endNode();
+    const head = @min(sr.h, zui.widgets.controlHeight(f));
+    const inset = 12 * f.scale;
+    const close: zui.DrawList.Rect = .{ .x = sr.x + sr.w - head, .y = sr.y, .w = head, .h = head };
+    const close_src = @src();
+    v.secondary.close_id = if (sr.w >= head) f.id(close_src, 0) else .none;
+    v.secondary.held = if (f.input) |in| in.focused == v.secondary.close_id and v.secondary.close_id != .none else false;
+    // Escape on it: the keys back on the text, the bar left open.
+    if (v.secondary.held) for (f.events) |e| if (e == .key and e.key.pressed and e.key.sym == .escape and !f.escape_taken) {
+        f.escape_taken = true;
+        v.group_focus = true;
+    };
+    // No name of its own beside the region's (read once); Close only
+    // where it fits.
+    if (sr.w >= head) if (try zui.widgets.iconButton(f, close_src, close, zui.icons.lucide.x, "Close Secondary Side Bar", .{ .variant = .flat })) try v.toggleSecondarySideBar();
+    // ponytail: empty until side views can move here (the next story).
+    const body: zui.DrawList.Rect = .{ .x = sr.x + inset, .y = sr.y + head + inset, .w = @max(0, sr.w - 2 * inset), .h = @max(0, sr.h - head - 2 * inset) };
+    if (body.w > 0 and body.h > 0) try zui.widgets.label(f, body, "A place for side views beside the editor. Moving views here comes in a later version; close it with Ctrl+Alt+B.", .{ .color = f.theme.colors.text_muted, .wrap = true });
 }
 
 /// The explorer header's buttons (#355), right to left from `head`'s

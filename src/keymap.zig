@@ -606,6 +606,8 @@ pub const Keymap = struct {
                 .{ "f7", .step_into },                                         .{ "shift+f8", .step_out },
                 .{ "ctrl+f2", .stop_debugging },                               .{ "ctrl+f5", .restart_debugging },
                 .{ "alt+5", .toggle_run_and_debug },
+                // Go to Implementation there (#496): not the secondary side bar.
+                                          .{ "ctrl+alt+b", null },
             },
             // Sublime Text's Linux keymap.
             .sublime => &.{
