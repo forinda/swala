@@ -346,6 +346,10 @@ pub const Write = struct {
 
 /// A composer: its session and what the view keeps.
 pub const Composer = struct {
+    /// The message box, and the frame it was laid out in: a drop's
+    /// mentions land there (#542).
+    box_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    box_serial: u64 = 0,
     session: Session,
     /// Which of `Config.composers` runs (or will).
     backend: usize = 0,
@@ -1478,7 +1482,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     if (cm.history == null) cm.history = .init(v.editor.gpa);
     const label = try std.fmt.allocPrint(f.arena, "Message {s}", .{title});
     if (cm.pick.stale) try findChips(&cm.pick, v.editor.gpa, cm.input.items);
-    const box = try w.textArea(f, @src(), .{ .x = rect.x + pad, .y = bottom, .w = rect.w - 2 * pad, .h = box_h }, v.editor.gpa, &cm.input, .{
+    cm.box_rect = .{ .x = rect.x + pad, .y = bottom, .w = rect.w - 2 * pad, .h = box_h };
+    cm.box_serial = f.serial;
+    const box = try w.textArea(f, @src(), cm.box_rect, v.editor.gpa, &cm.input, .{
         .label = label,
         .placeholder = try std.fmt.allocPrint(f.arena, "{s} (Enter to send, Shift+Enter for a new line)", .{label}),
         .max_len = Session.max_prompt,

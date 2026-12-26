@@ -248,6 +248,9 @@ pub const Terminals = struct {
     list_id: zui.Id = .none,
     grid_id: zui.Id = .none,
     grid_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    /// The frame `grid_rect` was laid out in: a drop takes it only then
+    /// (#542).
+    grid_serial: u64 = 0,
     cell: struct { w: f32, h: f32 } = .{ .w = 8, .h = 16 },
     /// The last press on the grid, for double and triple clicks.
     last_press: ?struct { time: u32, at: vt.Screen.At, count: u8 } = null,
@@ -1002,6 +1005,7 @@ pub const Terminals = struct {
         if (list_w > 0) try p.buildList(f, .{ .x = rect.x + rect.w - list_w, .y = rect.y, .w = list_w, .h = rect.h });
         p.grid_id = f.id(@src(), 0);
         p.grid_rect = grid;
+        p.grid_serial = f.serial;
         const t = p.current() orelse {
             p.grid_id = .none;
             if (p.failed) |why| _ = try zui.text.draw(&f.list, f.arena, faces, why, grid.x, grid.y + m.ascent, size, c.text_muted);
