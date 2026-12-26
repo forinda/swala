@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "swala theme",
+  "description": "A swala theme file (docs/themes.md).",
+  "allowComments": true,
+  "allowTrailingCommas": true,
+  "type": "object",
+  "properties": {
+    "inherits": { "description": "A theme whose colors it starts from.", "type": "string" },
+    "variant": { "description": "Light or dark, for a theme in one file.", "enum": ["light", "dark"] },
+    "high_contrast": { "description": "A high contrast theme: drawn as it is, not raised.", "type": "boolean" },
+    "palette": { "description": "Named colors the rest can use.", "type": "object", "additionalProperties": { "type": "string" } },
+    "ui": { "description": "The interface's colors.", "type": "object" },
+    "syntax": { "description": "Colors and styles by capture name (keyword, string, comment.line…).", "type": "object" },
+    "terminal": { "description": "The terminal's 16 colors, foreground, background, cursor, selection.", "type": "object" }
+  }
+}

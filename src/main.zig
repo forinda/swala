@@ -504,6 +504,19 @@ pub fn main(init: std.process.Init) !u8 {
     if (plugin.userRoot(&runtimes_buf, s.places)) |plugins_dir| if (std.fs.path.dirname(plugins_dir)) |data| {
         servers.runtimes = std.fmt.bufPrint(runtimes_buf[plugins_dir.len..], "{s}/runtimes", .{data}) catch null;
     };
+    // #505: schemas fetched from the web kept in the cache folder; a
+    // `file:` schema read in the plugins' folders too.
+    var schema_cache_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (startup.cacheDir(&schema_cache_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |c|
+        servers.schema_cache = std.fmt.bufPrint(schema_cache_buf[c.len..], "{s}/schemas", .{c}) catch null;
+    var share_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer share_arena.deinit();
+    {
+        const rs = try plugin.roots(share_arena.allocator(), s.places);
+        const paths = try share_arena.allocator().alloc([]const u8, rs.len);
+        for (rs, paths) |r, *o| o.* = r.path;
+        servers.schema_share = paths;
+    }
     defer servers.deinit();
     const probe: ?*env_probe.Probe = if (env_probe.wanted(io, env)) env_probe.Probe.start(gpa, io, env.get("SHELL").?, env.get("HOME") orelse "/", env, env_probe.timeout_ms, nowMs(io), .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
@@ -954,6 +967,7 @@ const App = struct {
             }
         }
         app.project.trusted = if (now) |r| v.trusts(r) else false;
+        if (app.servers) |sv| sv.trusted = app.project.trusted; // #505: remote schemas
         if (app.spawner) |sp| sp.root = app.project.root;
         // The folder's own environment (#150): read when trusted, gone
         // when not.
@@ -2954,6 +2968,8 @@ test {
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
+    _ = @import("lsp/schemas.zig");
+    _ = @import("schemas.zig");
     _ = @import("lsp/minisign.zig");
     _ = @import("lsp/catalog.zig");
     _ = @import("lsp/runtime.zig");

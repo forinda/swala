@@ -161,6 +161,10 @@ pub const Heard = union(enum) {
     formatted: struct { id: u64, edits: ?[]const TextEdit = null, refused: ?[]const u8 = null },
     /// `$/progress` (work done progress): a server's long task.
     progress: Progress,
+    /// A schema's content asked for (#505, `vscode/content`, only from a
+    /// `schemas` server): answer with `answerContent` or `refuseContent`
+    /// and its `id` (copy it: it's in the poll's arena).
+    content: struct { id: std.json.Value, uri: []const u8 },
 };
 
 /// A `textDocument/documentSymbol` or `workspace/symbol` reply: the
@@ -411,6 +415,10 @@ errors: std.ArrayList(u8) = .empty,
 /// The settings it's given (#268), answering `workspace/configuration`;
 /// owned.
 configuration: ?std.json.Parsed(std.json.Value) = null,
+/// A server taking swala's JSON schemas (#505, `plugin.Server.json_schemas`):
+/// its settings pushed once ready (VS Code's JSON server reads them only
+/// from didChangeConfiguration), `vscode/content` heard as `content`.
+schemas: bool = false,
 
 pub fn init(gpa: std.mem.Allocator) Client {
     return .{ .gpa = gpa };
@@ -825,6 +833,30 @@ pub fn executeCommand(c: *Client, command: std.json.Value) error{OutOfMemory}!?u
     return c.taken(id);
 }
 
+/// A schema URI's longest, in bytes (#505).
+pub const max_uri = 4096;
+
+/// Answers a `content` request (#505) with the schema's text.
+pub fn answerContent(c: *Client, id: std.json.Value, text: []const u8) error{OutOfMemory}!void {
+    try c.reply(id, text);
+}
+
+/// Refuses a `content` request (#505), saying why: the server shows it
+/// at the file's `$schema`.
+pub fn refuseContent(c: *Client, id: std.json.Value, why: []const u8) error{OutOfMemory}!void {
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(c.gpa);
+    // -32803: LSP's RequestFailed.
+    try c.encode(&body, .{ .jsonrpc = "2.0", .id = id, .@"error" = .{ .code = -32803, .message = why } });
+    try c.queue(body.items);
+}
+
+/// Tells the server a schema's content changed (#505, `json/schemaContent`):
+/// it asks again.
+pub fn schemaChanged(c: *Client, uri: []const u8) error{OutOfMemory}!void {
+    try c.notify("json/schemaContent", &[_][]const u8{uri});
+}
+
 /// Answers the server's `workspace/applyEdit` `id`: whether it was
 /// applied, and why not.
 pub fn answerApplyEdit(c: *Client, id: std.json.Value, applied: bool, reason: ?[]const u8) error{OutOfMemory}!void {
@@ -983,6 +1015,18 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             if (i != .integer and i != .string) return;
             const edit = get(get(msg, "params") orelse .null, "edit") orelse .null;
             return out.append(arena, .{ .apply_edit = .{ .id = i, .edit = try workspaceEditOf(arena, edit) } });
+        } else if (c.schemas and std.mem.eql(u8, m.string, "vscode/content")) {
+            if (i != .integer and i != .string) return;
+            // One string, by position (`["uri"]`) or alone.
+            const p = get(msg, "params") orelse .null;
+            const u = if (p == .array and p.array.items.len == 1) p.array.items[0] else p;
+            if (u != .string or u.string.len == 0 or u.string.len > max_uri or !printable(u.string)) {
+                var bad: std.ArrayList(u8) = .empty;
+                defer bad.deinit(c.gpa);
+                try c.encode(&bad, .{ .jsonrpc = "2.0", .id = i, .@"error" = .{ .code = -32602, .message = "not a schema's URI" } });
+                return c.queue(bad.items);
+            }
+            return out.append(arena, .{ .content = .{ .id = i, .uri = u.string } });
         } else return c.answer(m.string, i, get(msg, "params"));
         return c.notified(arena, m.string, get(msg, "params"), out);
     }
@@ -1033,6 +1077,7 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
                 c.server_info_len = lineOf(w.buffered());
             };
             try c.notify("initialized", struct {}{});
+            if (c.schemas) if (c.configuration) |p| try c.notify("workspace/didChangeConfiguration", .{ .settings = p.value });
             c.state = .ready;
             try out.append(arena, .ready);
         },
@@ -1182,6 +1227,12 @@ pub fn serverInfo(c: *const Client) []const u8 {
 
 /// How much of `text` is whole UTF-8 characters before any control
 /// character.
+/// Printable ASCII only (#505: a URI, which escapes the rest).
+fn printable(text: []const u8) bool {
+    for (text) |b| if (b < 0x21 or b > 0x7e) return false;
+    return true;
+}
+
 fn lineOf(text: []const u8) usize {
     var i: usize = 0;
     while (i < text.len) {
@@ -2208,6 +2259,67 @@ test "plugin settings (#268): configuration answered per section from them; a ch
     const told = try r.f.received();
     try testing.expectEqualStrings("workspace/didChangeConfiguration", told[0].object.get("method").?.string);
     try testing.expectEqualStrings("off", told[0].object.get("params").?.object.get("settings").?.object.get("python").?.object.get("analysis").?.object.get("typeCheckingMode").?.string);
+}
+
+test "JSON schemas (#505): settings pushed once ready; vscode/content heard (a string or [string]), answered or refused by its id; json/schemaContent" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    r.c.schemas = true;
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"json\":{\"validate\":{\"enable\":true}}}", .{});
+    defer parsed.deinit();
+    try r.c.configure(parsed.value);
+    try r.ready(incremental);
+    // The JSON server reads its settings only from didChangeConfiguration.
+    const first = try r.f.received();
+    const pushed = try r.f.named(first, "workspace/didChangeConfiguration");
+    try testing.expectEqual(1, pushed.len);
+    try testing.expect(pushed[0].object.get("params").?.object.get("settings").?.object.get("json") != null);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"vscode/content\",\"params\":[\"https://example.com/s.json\"]}}", .{});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":\"six\",\"method\":\"vscode/content\",\"params\":\"swala://schemas/config.json\"}}", .{});
+    try testing.expectEqual(2, r.heard.items.len);
+    const one = r.heard.items[0].content;
+    try testing.expectEqualStrings("https://example.com/s.json", one.uri);
+    try testing.expectEqualStrings("swala://schemas/config.json", r.heard.items[1].content.uri);
+    // Not a string, too long, a control character: -32602, nothing heard.
+    var long: [max_uri + 1]u8 = undefined;
+    @memset(&long, 'a');
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"vscode/content\",\"params\":[3]}}", .{});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"vscode/content\",\"params\":[\"{s}\"]}}", .{&long});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"vscode/content\",\"params\":[\"a\\nb\"]}}", .{});
+    try testing.expectEqual(2, r.heard.items.len);
+    try r.c.answerContent(one.id, "{\"type\":\"object\"}");
+    try r.c.refuseContent(r.heard.items[1].content.id, "Remote schemas are fetched only in a trusted folder");
+    try r.c.schemaChanged("https://example.com/s.json");
+    try r.pump();
+    const msgs = try r.f.received();
+    try testing.expectEqual(6, msgs.len);
+    for (msgs[0..3], [_]i64{ 7, 8, 9 }) |m, id| {
+        try testing.expectEqual(id, m.object.get("id").?.integer);
+        try testing.expectEqual(-32602, m.object.get("error").?.object.get("code").?.integer);
+    }
+    try testing.expectEqual(5, msgs[3].object.get("id").?.integer);
+    try testing.expectEqualStrings("{\"type\":\"object\"}", msgs[3].object.get("result").?.string);
+    try testing.expectEqualStrings("six", msgs[4].object.get("id").?.string);
+    try testing.expectEqualStrings("Remote schemas are fetched only in a trusted folder", msgs[4].object.get("error").?.object.get("message").?.string);
+    try testing.expectEqualStrings("json/schemaContent", msgs[5].object.get("method").?.string);
+    try testing.expectEqualStrings("https://example.com/s.json", msgs[5].object.get("params").?.array.items[0].string);
+}
+
+test "JSON schemas (#505): a server not taking swala's schemas gets -32601 for vscode/content and no settings pushed" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, "{\"a\":1}", .{});
+    defer parsed.deinit();
+    try r.c.configure(parsed.value);
+    try r.ready(incremental);
+    try testing.expectEqual(0, (try r.f.named(try r.f.received(), "workspace/didChangeConfiguration")).len);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"vscode/content\",\"params\":[\"https://example.com/s.json\"]}}", .{});
+    try testing.expectEqual(0, r.heard.items.len);
+    try testing.expectEqual(-32601, (try r.f.received())[0].object.get("error").?.object.get("code").?.integer);
 }
 
 test "a body that isn't JSON-RPC closes the server" {

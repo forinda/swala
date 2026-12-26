@@ -495,7 +495,7 @@ fn sendsCredentials(https: bool, loopback: bool, through_proxy: bool) bool {
 /// (http or https), or a path from the origin.
 // ponytail: a relative path without `/` (rare from git servers) is
 // refused; std.Uri.resolve would take it.
-fn resolveLocation(gpa: std.mem.Allocator, from: []const u8, loc: []const u8) error{ OutOfMemory, Malformed }![]u8 {
+pub fn resolveLocation(gpa: std.mem.Allocator, from: []const u8, loc: []const u8) error{ OutOfMemory, Malformed }![]u8 {
     for (loc) |c| if (c <= ' ' or c == 0x7f) return error.Malformed;
     if (std.ascii.startsWithIgnoreCase(loc, "https://") or std.ascii.startsWithIgnoreCase(loc, "http://")) return gpa.dupe(u8, loc);
     if (loc.len == 0 or loc[0] != '/' or (loc.len > 1 and loc[1] == '/')) return error.Malformed;
@@ -505,7 +505,7 @@ fn resolveLocation(gpa: std.mem.Allocator, from: []const u8, loc: []const u8) er
 }
 
 /// A redirect stays a web URL, and never goes from https down to http.
-fn redirectAllowed(from_https: bool, to: []const u8) bool {
+pub fn redirectAllowed(from_https: bool, to: []const u8) bool {
     if (std.ascii.startsWithIgnoreCase(to, "https://")) return true;
     return !from_https and std.ascii.startsWithIgnoreCase(to, "http://");
 }

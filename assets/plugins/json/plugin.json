@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "json",
+  "name": "JSON",
+  "version": "1.0.0",
+  "description": "JSON and JSONC through VS Code's JSON language server: checked against their $schema and json.schemas, completion and hover from it, formatting; swala's own files' schemas built in.",
+  "publisher": "swala",
+  "authors": ["The swala authors"],
+  "tags": ["json", "jsonc", "schema", "language-server"],
+  "license": "MIT",
+  "swala": ">=0.9.0",
+  "contributes": {
+    "settings": {
+      "title": "JSON",
+      "properties": {
+        "json.schemas": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {},
+          "description": "Schemas for files without a $schema: a file glob to a schema's URL (https:, http:, or a file: in the folder). Remote ones are fetched in trusted folders only."
+        }
+      }
+    },
+    "language_servers": [
+      { "name": "vscode-json-language-server", "language": "json", "file_types": [".json"],
+        "command": ["vscode-json-language-server", "--stdio"], "json_schemas": true,
+        "settings": { "provideFormatter": true },
+        "install_hint": "Node.js is needed: install it, then npm install -g vscode-langservers-extracted" },
+      { "name": "vscode-json-language-server-jsonc", "language": "jsonc", "file_types": [".jsonc"],
+        "command": ["vscode-json-language-server", "--stdio"], "json_schemas": true,
+        "settings": { "provideFormatter": true },
+        "install_hint": "Node.js is needed: install it, then npm install -g vscode-langservers-extracted" }
+    ]
+  }
+}
