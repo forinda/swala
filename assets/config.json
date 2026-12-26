@@ -95,6 +95,9 @@
   // Fetch every remote of a trusted folder's Git repository every 3 minutes
   // (the `fetch` command does it once).
   "git.autofetch": false,
+  // Explorer rows colored and lettered by their Git status (M, A, U, D, C),
+  // folders holding changes colored too.
+  "explorer.git_status": true,
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } };
   // "format_on_save": true formats a file before it is saved.

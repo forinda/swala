@@ -124,6 +124,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "inlay_hints": true,                 // language servers' type and parameter hints
   "diff.layout": "unified",            // the diff view's: unified, split or guided (its switch writes it)
   "git.autofetch": false,              // true: fetch every remote every 3 minutes while a trusted repository folder is open
+  "explorer.git_status": true,         // explorer rows colored and lettered by their Git status, folders holding changes colored
   "languages": { "markdown": { "tab_width": 2 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id

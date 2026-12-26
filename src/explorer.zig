@@ -227,7 +227,14 @@ pub const Explorer = struct {
     /// for the preview tab (#142).
     pub const Pick = struct { path: []const u8, pin: bool };
 
-    pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect_in: zui.DrawList.Rect, io: ?std.Io, root: []const u8) !?Pick {
+    /// Rows' git marks (#519): Source Control's status, by path from the
+    /// folder open, and the colors its letters are drawn in.
+    pub const Git = struct {
+        marks: *const std.StringHashMapUnmanaged(u8),
+        colors: @import("diff_colors.zig").Colors,
+    };
+
+    pub fn build(e: *Explorer, f: *zui.Ui.Frame, gpa: std.mem.Allocator, rect_in: zui.DrawList.Rect, io: ?std.Io, root: []const u8, git: ?Git) !?Pick {
         try f.draw(.{ .rect = .{ .bounds = rect_in, .color = f.theme.colors.surface } });
         var rect = rect_in;
         var made: ?Pick = null;
@@ -272,7 +279,21 @@ pub const Explorer = struct {
                 try zui.widgets.icon(f, .{ .x = x, .y = content.y + @round((content.h - size) / 2), .w = size, .h = size }, icons.fileAt(n.name, n.path, n.folder, n.open), .{ .color = color });
                 x += size + pad;
             }
-            try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, content.x + content.w - x), .h = content.h }, name, .{});
+            // Its git status (#519): the name in the letter's color, a
+            // file's letter at the row's end, said in its description.
+            const scm = @import("scm_panel.zig");
+            const mark: ?u8 = if (git) |g| g.marks.get(n.path) else null;
+            const color: ?zui.Color = if (mark) |m| scm.letterColor(f.theme, git.?.colors, m) else null;
+            var end = content.x + content.w;
+            if (mark) |m| {
+                f.semantics.nodes.items[row.node].description = if (!n.folder) scm.codeWord(m) else if (m == 'C') "Contains conflicts" else "Contains changes";
+                const letter_w = @round(18 * f.scale);
+                if (!n.folder and end - x > 2 * letter_w) {
+                    end -= letter_w;
+                    try zui.widgets.label(f, .{ .x = end, .y = content.y, .w = letter_w, .h = content.h }, (&m)[0..1], .{ .color = color, .@"align" = .center });
+                }
+            }
+            try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, end - x), .h = content.h }, name, .{ .color = color });
         }
         const r = try l.end();
         // A double click below the rows: New File at the root (#355).
