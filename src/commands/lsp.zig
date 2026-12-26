@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Language servers (#482's area): definitions, hover, references, rename, actions, symbols, formatting.
+//! Language servers (#482's area): definitions, hover, references, rename, actions, symbols, formatting, the TypeScript version.
 
 const std = @import("std");
 const spec = @import("spec.zig");
@@ -109,6 +109,15 @@ pub const commands = [_]Spec{
         .run = formatSelection,
         .edits_text = true,
         .keys = &.{"ctrl+k ctrl+f"},
+    },
+    .{
+        .name = "select_typescript_version",
+        .title = "TypeScript: Select TypeScript Version…",
+        .description = "List the TypeScript versions this folder can use in the palette: swala's, the project's (node_modules/typescript) and TypeScript 7, the one in force marked; one chosen is written to the folder's .swala/config.json (a trusted folder's only) and its language servers start again with it. The status bar's TypeScript version opens it too.",
+        .run = simple(@import("../view/ts_version.zig").request),
+        .who = .person,
+        .in_fields = true,
+        .opens_palette = true,
     },
 };
 

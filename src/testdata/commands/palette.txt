@@ -128,6 +128,7 @@ select_all_matches	Select All Matches
 select_font	Preferences: Editor Font
 select_matches	Select Matches
 select_theme	Preferences: Color Theme
+select_typescript_version	TypeScript: Select TypeScript Version…
 select_ui_font	Preferences: Interface Font
 show_about	About swala
 show_accessibility_help	Show Accessibility Help

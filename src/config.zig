@@ -932,16 +932,20 @@ pub const Config = struct {
         return out.items;
     }
 
-    /// `merge` by language, a server set with only a `binary` laid over
-    /// the one below it (#151); one naming no program left out (but
-    /// Zig's: the built-in zls).
+    /// `merge` by language, a server set with only a `binary` (#151)
+    /// or `settings` (#537) laid over the one below it (settings merged
+    /// key by key, the layer's winning); one naming no program left out
+    /// (but Zig's: the built-in zls).
     fn mergeServers(a: std.mem.Allocator, below: []const LanguageServer, over: []const LanguageServer, file: []const u8) error{OutOfMemory}![]const LanguageServer {
         const laid = try a.dupe(LanguageServer, over);
-        for (laid) |*o| if (o.command == null and o.pick == null) if (o.binary) |b| for (below) |old| {
+        for (laid) |*o| if (o.command == null and o.pick == null and (o.binary != null or o.settings != null)) for (below) |old| {
             if (!std.mem.eql(u8, old.language, o.language)) continue;
             if (old.command != null or old.pick != null or old.binary != null) {
+                const b = o.binary;
+                const v = o.settings;
                 o.* = old;
-                o.binary = b;
+                if (b) |x| o.binary = x;
+                if (v) |x| o.settings = try mergeJson(a, old.settings, x);
             }
             break;
         };
@@ -952,9 +956,26 @@ pub const Config = struct {
                 log.warn("{s}: language_servers.{s}.binary: no path, and no server set below to run; left out", .{ file, ls.language });
                 continue;
             };
+            if (ls.command == null and ls.pick == null and ls.binary == null and ls.settings != null) {
+                log.warn("{s}: language_servers.{s}.settings: no server set below to give them; left out", .{ file, ls.language });
+                continue;
+            }
             out.appendAssumeCapacity(ls);
         }
         return out.items;
+    }
+
+    /// `over` laid on `base`: objects merged key by key, `over` winning;
+    /// anything else `over`. Each within `max_settings_depth`, so is this.
+    fn mergeJson(a: std.mem.Allocator, base: ?std.json.Value, over: std.json.Value) error{OutOfMemory}!std.json.Value {
+        const b = base orelse return over;
+        if (b != .object or over != .object) return over;
+        var out: std.json.ObjectMap = .empty;
+        var it = b.object.iterator();
+        while (it.next()) |e| try out.put(a, e.key_ptr.*, e.value_ptr.*);
+        var oit = over.object.iterator();
+        while (oit.next()) |e| try out.put(a, e.key_ptr.*, try mergeJson(a, b.object.get(e.key_ptr.*), e.value_ptr.*));
+        return .{ .object = out };
     }
 
     fn parseBinary(a: std.mem.Allocator, v: std.json.Value, file: []const u8, name: []const u8, from: layersMod.Kind) error{ OutOfMemory, Bad }!Binary {
@@ -1061,7 +1082,7 @@ pub const Config = struct {
                 } else log.warn("{s}: language_servers.{s}.{s}: not a setting; left out", .{ file, name, k });
             }
             const cmd = ls.command orelse &.{};
-            if (bad or (cmd.len == 0 or cmd[0].len == 0) and ls.binary == null) {
+            if (bad or (cmd.len == 0 or cmd[0].len == 0) and ls.binary == null and ls.settings == null) {
                 if (!bad) log.warn("{s}: language_servers.{s}: no command; left out", .{ file, name });
                 continue;
             }
@@ -1361,7 +1382,12 @@ pub const Config = struct {
                 continue;
             };
             if (c.findServer(pick)) |found| {
-                out.appendAssumeCapacity(fromPlugin(found[0], found[1], ls.language));
+                var picked = fromPlugin(found[0], found[1], ls.language);
+                // A layer's settings or binary laid over the pick (#537
+                // review): kept, onto the server it names.
+                if (ls.settings) |v| picked.settings = try mergeJson(a, picked.settings, v);
+                if (ls.binary) |b| picked.binary = b;
+                out.appendAssumeCapacity(picked);
                 continue;
             }
             log.warn("language_servers.{s}: \"{s}\": no such plugin server (or more than one by that name); the one below kept", .{ ls.language, pick });
@@ -2253,6 +2279,34 @@ test "a full name picks a plugin's server" {
     try testing.expectEqualStrings("a", serverFor(&bad, "rust").?.command.?[0]);
 }
 
+test "a pick with settings laid over it (#537 review): the picked server gets them, merged onto its own" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{
+        .{ "a-rust", "{ \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"a\"] } ] }" },
+        .{ "b-rust", "{ \"language_servers\": [ { \"name\": \"ra2\", \"language\": \"rust\", \"command\": [\"b\"], \"settings\": { \"y\": 2 } } ] }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The user's pick, the folder's settings over it.
+    try tmp.dir.createDirPath(testing.io, "u");
+    try tmp.dir.createDirPath(testing.io, "p");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "u/config.json", .data = "{ \"language_servers\": { \"rust\": \"b-rust:ra2\" } }" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p/config.json", .data = "{ \"language_servers\": { \"rust\": { \"settings\": { \"z\": 3 } } } }" });
+    var u = try tmp.dir.openDir(testing.io, "u", .{});
+    defer u.close(testing.io);
+    var pd = try tmp.dir.openDir(testing.io, "p", .{});
+    defer pd.close(testing.io);
+    var c = try Config.loadWith(testing.allocator, testing.io, &.{ .{ .dir = u, .path = "u", .kind = .user }, .{ .dir = pd, .path = "p", .kind = .project } }, &set);
+    defer c.deinit();
+    const s = serverFor(&c, "rust").?;
+    try testing.expectEqualStrings("b", s.command.?[0]);
+    try testing.expectEqual(2, s.settings.?.object.get("y").?.integer);
+    try testing.expectEqual(3, s.settings.?.object.get("z").?.integer);
+}
+
 test "a pick naming no server keeps what it replaced: a server turned off stays off" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -2411,6 +2465,39 @@ test "binary: a server's program, arguments and variables; a layer's binary alon
         try testing.expect(!std.mem.eql(u8, ls.language, "bad"));
         if (std.mem.eql(u8, ls.language, "zig")) try testing.expectEqualStrings("ZLS", ls.binary.?.env[0].name);
     }
+}
+
+test "language_servers (#537): a layer's settings alone laid over the server below it, merged key by key; nothing below, left out; an untrusted folder's gated" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "typescript": { "command": ["tls"], "file_types": [".ts"], "settings": { "tsserver": { "fallbackPath": "/a" }, "keep": 1 } } } }
+    , "user");
+    defer c.deinit();
+    c.kind = .project;
+    try c.apply(testing.allocator,
+        \\{ "language_servers": { "typescript": { "settings": { "tsserver": { "path": "/b" } } }, "go": { "settings": { "x": 1 } } } }
+    , "project");
+    try testing.expectEqual(1, c.language_servers.len);
+    const ts = c.language_servers[0];
+    try testing.expectEqualStrings("tls", ts.command.?[0]);
+    try testing.expectEqualStrings(".ts", ts.file_types[0]);
+    const tsserver = ts.settings.?.object.get("tsserver").?.object;
+    try testing.expectEqualStrings("/a", tsserver.get("fallbackPath").?.string);
+    try testing.expectEqualStrings("/b", tsserver.get("path").?.string);
+    try testing.expectEqual(1, ts.settings.?.object.get("keep").?.integer);
+    // An untrusted folder's: left out whole.
+    var u = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "typescript": { "command": ["tls"], "settings": { "tsserver": { "fallbackPath": "/a" } } } } }
+    , "user");
+    defer u.deinit();
+    u.kind = .project;
+    u.trusted = false;
+    try u.apply(testing.allocator,
+        \\{ "language_servers": { "typescript": { "settings": { "tsserver": { "path": "/b" } } } } }
+    , "project");
+    try testing.expectEqual(null, u.language_servers[0].settings.?.object.get("tsserver").?.object.get("path"));
 }
 
 test "font_size (#88): logical pixels from 6 to 72, whole or not; others left out" {

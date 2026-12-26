@@ -108,7 +108,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     // The language server's button on the right is placed first, so what
     // goes left of it is kept clear of it.
     const server: ?@import("../lsp/Servers.zig").Shown = if (v.pageShown()) null else if (v.servers) |sv| if (v.document) |d| try sv.shownFor(f.arena, d) else null else null;
-    const server_w: f32 = if (server) |sh| @ceil(zui.text.width(f.faces, sh.name, size)) + 2 * pad else 0;
+    const server_w: f32 = if (server) |sh| @ceil(zui.text.width(f.faces, sh.name, size)) + 2 * pad + (if (sh.ts) |t| @ceil(zui.text.width(f.faces, t, size)) + 3 * pad else 0) else 0;
     const right_edge = rect.x + rect.w - pad - server_w - 2 * pad;
     // A fetch or push under way (#451): what the server says; pressed,
     // cancelled. Too narrow for its words: an icon button saying them.
@@ -153,6 +153,21 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
         })) v.say(.info, "{s}", .{sh.details});
         f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = sh.details;
         x -= 2 * pad;
+        // #537: the TypeScript it runs, "TS 5.9.3"; pressed, the versions.
+        // Only where it fits right of the left side's buttons (the
+        // command stays in the palette); read in words, not "T S".
+        if (sh.ts) |t| if (x - (@ceil(zui.text.width(f.faces, t, size)) + pad) >= left) {
+            const tw = @ceil(zui.text.width(f.faces, t, size)) + 2 * pad;
+            x -= tw - pad;
+            if (try zui.widgets.button(f, @src(), .{ .x = x, .y = rect.y + 2 * s, .w = tw, .h = rect.h - 4 * s }, t, .{
+                .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
+            })) chosen = .select_typescript_version;
+            const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
+            node.label = try std.fmt.allocPrint(f.arena, "TypeScript {s}", .{t[3..]});
+            const source = if (std.mem.indexOf(u8, sh.ts_details, ": ")) |i| sh.ts_details[i + 2 ..] else sh.ts_details;
+            node.description = try std.fmt.allocPrint(f.arena, "{s}. Press to choose the folder's TypeScript version", .{source});
+            x -= 2 * pad;
+        };
     }
     // A language server's long task (#262, `$/progress`): "zls: Indexing
     // 40%", muted, left of its button.

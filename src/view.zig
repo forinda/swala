@@ -80,7 +80,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe, launch };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -163,6 +163,11 @@ pub const View = struct {
     sequencing: @import("view/sequencing.zig").State = .{},
     /// The worktrees' palette, one chosen, the status bar's (#444).
     worktrees: @import("view/worktrees.zig").State = .{},
+    /// The TypeScript versions' palette (#537).
+    ts_version: @import("view/ts_version.zig").State = .{},
+    /// A setting written from the view (#537): the app reads the
+    /// settings again after the frame, as the settings window's writes.
+    settings_wrote: bool = false,
     scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
@@ -1486,6 +1491,7 @@ pub const View = struct {
         v.committing.deinit(v.editor.gpa);
         v.sequencing.deinit();
         v.worktrees.deinit(v.editor.gpa);
+        v.ts_version.deinit(v.editor.gpa);
         v.scm.deinit();
         v.file_menu.deinit(v.editor.gpa);
         v.drop.deinit(v.editor.gpa);
@@ -2124,6 +2130,8 @@ test {
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
     _ = @import("view/tests/explorer_menu_test.zig");
+    _ = @import("view/ts_version.zig");
+    _ = @import("view/tests/ts_version_test.zig");
     _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
 }

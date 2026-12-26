@@ -39,7 +39,7 @@ const Io = std.Io;
 /// file there isn't a JSON object: nothing is written; `error.NoHome`
 /// without a user folder (no `$HOME` nor `$XDG_CONFIG_HOME`).
 pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key: []const u8, value: ?[]const u8) !void {
-    return writeIn(gpa, io, user_path, null, key, value);
+    return writeIn(gpa, io, user_path, null, &.{.{ .key = key, .value = value }});
 }
 
 /// Sets `key` (null: takes it out) in the folder's own settings,
@@ -48,7 +48,24 @@ pub fn writeSetting(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, key:
 /// untrusted tree's link could point at your own settings.
 pub fn writeFolderSetting(gpa: std.mem.Allocator, io: Io, root: []const u8, key: []const u8, value: ?[]const u8) !void {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    return writeIn(gpa, io, try folderDir(&buf, io, root), null, key, value);
+    return writeIn(gpa, io, try folderDir(&buf, io, root), null, &.{.{ .key = key, .value = value }});
+}
+
+/// `writeFolderSetting` of `outer.key` (#537: `language_servers`'
+/// entries): set to `value`, or taken out (null), the rest of `outer`
+/// kept.
+pub fn writeFolderSettingIn(gpa: std.mem.Allocator, io: Io, root: []const u8, outer: []const u8, key: []const u8, value: ?[]const u8) !void {
+    return writeFolderSettingsIn(gpa, io, root, outer, &.{.{ .key = key, .value = value }});
+}
+
+/// One key's new value (JSON text), or null to take it out.
+pub const Edit = struct { key: []const u8, value: ?[]const u8 };
+
+/// `writeFolderSettingIn` of several keys of `outer` in one write: all
+/// or none of them.
+pub fn writeFolderSettingsIn(gpa: std.mem.Allocator, io: Io, root: []const u8, outer: []const u8, edits: []const Edit) !void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    return writeIn(gpa, io, try folderDir(&buf, io, root), outer, edits);
 }
 
 /// The folder the shown tab writes (#345): yours, or the folder's
@@ -97,11 +114,11 @@ fn intOf(n: f64) i64 {
     return @intFromFloat(r);
 }
 
-/// `writeSetting`, of `outer.key` when `outer` is given (its value null
-/// then never): the edit made on the same read of the file it replaces.
+/// `writeSetting`, of `outer.key` when `outer` is given (null: taken out
+/// of `outer`): the edit made on the same read of the file it replaces.
 // ponytail: an edit saved by another program between that read and the
 // rename is lost; a compare-and-retry on the file's mtime if that bites.
-fn writeIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: ?[]const u8, key: []const u8, value: ?[]const u8) !void {
+fn writeIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: ?[]const u8, edits: []const Edit) !void {
     const path = user_path orelse return error.NoHome;
     var dir = try Io.Dir.cwd().createDirPathOpen(io, path, .{});
     defer dir.close(io);
@@ -120,12 +137,19 @@ fn writeIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: ?[]con
             error.SyntaxError => return error.Broken,
         };
         if (root != .object) return error.Broken;
-    } else if (value == null) return;
-    const new = (if (outer) |o| setIn(gpa, old, o, key, value.?) else if (value) |v| jsonc.setKey(gpa, old, key, v) else jsonc.removeKey(gpa, old, key)) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.SyntaxError => return error.Broken,
-    };
+    } else if (for (edits) |e| {
+        if (e.value != null) break false;
+    } else true) return;
+    var new = try gpa.dupe(u8, old);
     defer gpa.free(new);
+    for (edits) |e| {
+        const next = (if (outer) |o| setIn(gpa, new, o, e.key, e.value) else if (e.value) |v| jsonc.setKey(gpa, new, e.key, v) else jsonc.removeKey(gpa, new, e.key)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.SyntaxError => return error.Broken,
+        };
+        gpa.free(new);
+        new = next;
+    }
     var file = try dir.createFileAtomic(io, config.file_name, .{ .replace = true });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, new);
@@ -137,14 +161,16 @@ fn writeIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: ?[]con
 /// Plugins page's `plugins.disabled`), the rest of `outer` and of the
 /// file kept as they are; `outer` made an object when it isn't one.
 pub fn writeSettingIn(gpa: std.mem.Allocator, io: Io, user_path: ?[]const u8, outer: []const u8, key: []const u8, value: []const u8) !void {
-    return writeIn(gpa, io, user_path, outer, key, value);
+    return writeIn(gpa, io, user_path, outer, &.{.{ .key = key, .value = value }});
 }
 
 /// `text` with `outer.key` set to `value`.
-fn setIn(gpa: std.mem.Allocator, text: []const u8, outer: []const u8, key: []const u8, value: []const u8) ![]u8 {
+fn setIn(gpa: std.mem.Allocator, text: []const u8, outer: []const u8, key: []const u8, value: ?[]const u8) ![]u8 {
     const span = try jsonc.valueSpan(gpa, text, outer);
     const inner = if (span) |sp| (if (text[sp[0]] == '{') text[sp[0]..sp[1]] else "") else "";
-    const new_inner = try jsonc.setKey(gpa, inner, key, value);
+    // Nothing to take out: the file as it is.
+    if (value == null and inner.len == 0) return gpa.dupe(u8, text);
+    const new_inner = try if (value) |v| jsonc.setKey(gpa, inner, key, v) else jsonc.removeKey(gpa, inner, key);
     defer gpa.free(new_inner);
     return jsonc.setKey(gpa, text, outer, std.mem.trimEnd(u8, new_inner, "\n"));
 }
@@ -1892,6 +1918,42 @@ test "folder settings (#345): written into .swala/config.json, made when missing
     const kept = try tmp.dir.readFileAlloc(io, "secret.json", testing.allocator, .limited(64));
     defer testing.allocator.free(kept);
     try testing.expectEqualStrings("{ \"token\": \"s3cret\" }", kept);
+}
+
+test "folder settings (#537): one key inside an object set and taken out, its neighbours and comments kept; a .swala that's a link refused" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "project/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "project/.swala/config.json", .data = "{\n  // mine\n  \"language_servers\": { \"rust\": null }\n}\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try std.fmt.bufPrint(&buf, "{s}/project", .{root_buf[0..try tmp.dir.realPath(io, &root_buf)]});
+    try writeFolderSettingIn(testing.allocator, io, root, "language_servers", "typescript", "\"typescript:tsgo\"");
+    {
+        const t = try tmp.dir.readFileAlloc(io, "project/.swala/config.json", testing.allocator, .limited(1 << 20));
+        defer testing.allocator.free(t);
+        try testing.expect(std.mem.indexOf(u8, t, "// mine") != null);
+        try testing.expect(std.mem.indexOf(u8, t, "\"rust\": null") != null);
+        try testing.expect(std.mem.indexOf(u8, t, "\"typescript\": \"typescript:tsgo\"") != null);
+    }
+    try writeFolderSettingIn(testing.allocator, io, root, "language_servers", "typescript", null);
+    {
+        const t = try tmp.dir.readFileAlloc(io, "project/.swala/config.json", testing.allocator, .limited(1 << 20));
+        defer testing.allocator.free(t);
+        try testing.expect(std.mem.indexOf(u8, t, "typescript") == null);
+        try testing.expect(std.mem.indexOf(u8, t, "\"rust\": null") != null);
+    }
+    // Nothing there to take out: nothing made.
+    try tmp.dir.createDirPath(io, "empty");
+    const empty = try std.fmt.bufPrint(&buf, "{s}/empty", .{root_buf[0..try tmp.dir.realPath(io, &root_buf)]});
+    try writeFolderSettingIn(testing.allocator, io, empty, "language_servers", "typescript", null);
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "empty/.swala/config.json", .{}));
+    try tmp.dir.createDirPath(io, "other/elsewhere");
+    try tmp.dir.createDirPath(io, "other/linked");
+    try tmp.dir.symLink(io, "../elsewhere", "other/linked/.swala", .{ .is_directory = true });
+    const linked = try std.fmt.bufPrint(&buf, "{s}/other/linked", .{root_buf[0..try tmp.dir.realPath(io, &root_buf)]});
+    try testing.expectError(error.Link, writeFolderSettingIn(testing.allocator, io, linked, "language_servers", "typescript", "1"));
 }
 
 test "folder settings (#345): no tabs without a folder; User and Folder with one, the panel named for the tab" {

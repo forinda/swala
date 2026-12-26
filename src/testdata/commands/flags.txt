@@ -129,6 +129,7 @@ review_changes	fields=true terminal=false edits=false
 save	fields=true terminal=false edits=false
 select_font	fields=true terminal=false edits=false
 select_theme	fields=true terminal=true edits=false
+select_typescript_version	fields=true terminal=false edits=false
 select_ui_font	fields=true terminal=false edits=false
 show_about	fields=true terminal=false edits=false
 show_accessibility_help	fields=true terminal=false edits=false

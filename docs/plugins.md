@@ -270,7 +270,12 @@ swala comes with four plugins, installed with it in `share/swala/plugins/`:
 
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
   `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`, else TypeScript 5.9.3 downloaded
-  with it.
+  with it. It also brings TypeScript 7's own language server (`tsc --lsp`, its servers named `typescript-7`,
+  `typescript-7-tsx`, `typescript-7-js` and `typescript-7-jsx`): picked per language
+  (`"typescript": "typescript:typescript-7"`), or through TypeScript: Select TypeScript Version…, it runs TypeScript
+  7.1.2's native `tsc`, downloaded on Linux (x86_64 and aarch64) and needing no Node.js; elsewhere a `tsc7` on `PATH`
+  or the server's `binary.path`. The status bar shows the TypeScript in use ("TS 5.9.3"), its description where it
+  comes from (the project's, swala's, the settings'); pressed, the versions.
 - **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS, Less, SVG and XML.
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
   download the ZLS build that matches your Zig from zigtools, checked by its signature, into

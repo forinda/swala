@@ -1292,6 +1292,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("worktrees.zig").buildPalette(v, f);
             return false;
         },
+        .typescript => {
+            try @import("ts_version.zig").buildPalette(v, f);
+            return false;
+        },
         .launch => {
             try @import("debugging.zig").buildPalette(v, f);
             return false;

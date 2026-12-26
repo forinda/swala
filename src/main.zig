@@ -1297,6 +1297,12 @@ const App = struct {
         try app.takeThemePick();
         try app.takeFontPick();
         try app.takeUse();
+        // The view wrote settings (#537: a TypeScript version): read again,
+        // the servers started anew where they changed.
+        if (app.view.settings_wrote) {
+            app.view.settings_wrote = false;
+            try app.reload();
+        }
         // A plugin installed from the suggestion bar: used at once (#100).
         if (app.view.suggestion.changed) {
             app.view.suggestion.changed = false;
@@ -2487,8 +2493,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // toggle_maximized_panel (#369: the panel's last tab may be the
     // terminal); the composer's new session, send, answer, mode (#514), undo of
     // its write (#515), reopening a session (#517); a terminal in a
-    // folder, cut, copy, paste, rename and delete of files (#531).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6, gated);
+    // folder, cut, copy, paste, rename and delete of files (#531); the
+    // TypeScript version, which picks a program (#537).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
