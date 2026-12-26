@@ -388,7 +388,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     continue;
                 }
                 // Vim's keys before the keymap's (#144).
-                if (k.pressed and v.options.vim_mode and !v.pageShown()) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
+                if (k.pressed and v.options.vim_mode and !textHidden(v)) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
                     const effect = try v.vim.feed(v.editor, Buffer.local, in);
                     if (effect != .pass) {
                         took = true;
@@ -1137,7 +1137,7 @@ pub fn hasProject(v: *View) bool {
 /// No text shows to act on (a page, the empty group, a binary file's
 /// page): editing commands do nothing, from keys, menus or the palette.
 pub fn textHidden(v: *const View) bool {
-    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v);
+    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v) or @import("image_view.zig").shown(v);
 }
 
 pub fn editsText(a: keymap.Action) bool {

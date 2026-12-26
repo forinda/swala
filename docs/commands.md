@@ -54,6 +54,8 @@ with its description and a JSON Schema of its arguments.
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
 | `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
 | `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
+| `image_toggle_text` | The SVG image shown as its text (its source, colored), or as its picture again; other images have no text. In the palette as "Image: Open as Text" while an SVG shows; the image's Open as Text button |
+| `image_info` | The image shown, as JSON: its format, width and height, bytes, zoom, whether it's fitted or still decoding, and why it can't be shown; for agents, not in the palette |
 | `notebook_toggle_json` | The shown notebook (`.ipynb`) as its cells, or as its JSON text; in the palette as "Notebook: Show as JSON or Cells" |
 | `notebook_cells` | The shown notebook's cells as JSON: `kind`, `id`, `source`, `execution_count`, `run`, `outputs` (`kind`, stream `name`, `text`, `image` type), and `selected` and `editing` |
 | `notebook_select_cell`, `notebook_next_cell`, `notebook_previous_cell` | Select cell `index` (from 0), the next, the previous |
