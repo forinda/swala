@@ -16,7 +16,7 @@ pub const commands = [_]Spec{
     .{
         .name = "quick_open",
         .title = "Go to File",
-        .description = "Open the palette of the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab.",
+        .description = "Open the palette on the project's files (ignore rules apply), matched as typed: the one chosen opens in a tab. A prefix typed first switches its list: > commands, : a line, @ the file's symbols, # the workspace's, ? the prefixes.",
         .run = simple(View.quickOpen),
         .in_fields = true,
         .over_terminal = true,
@@ -27,7 +27,7 @@ pub const commands = [_]Spec{
     .{
         .name = "go_to_line",
         .title = "Go to Line…",
-        .description = "Open the palette on a field for a line number, and a column after a colon (12:5); Enter moves the caret there.",
+        .description = "Open the palette with : typed, for a line number and a column after a colon (:12:5): the line shown as you type, Enter moves the caret there.",
         .run = simple(View.goToLine),
         .in_fields = true,
         .opens_palette = true,

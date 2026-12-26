@@ -107,20 +107,12 @@ fn caretOf(v: *View) Editor.Error!usize {
 
 /// `go_to_symbol` (Ctrl+Shift+O): the document's symbols in the palette.
 pub fn goToSymbol(v: *View) Editor.Error!void {
-    const sv = v.servers orelse return v.say(.info, "No language server is set for this file.", .{});
-    const doc = v.document orelse return v.say(.info, "No language server is running for this file.", .{});
-    if (!try sv.askSymbols(doc, false, "")) return v.sayServers(sv);
     v.openPalette(.symbols) catch return error.OutOfMemory;
 }
 
 /// `go_to_workspace_symbol` (Ctrl+T): the workspace's symbols in the
 /// palette, the server asked as you type.
 pub fn goToWorkspaceSymbol(v: *View) Editor.Error!void {
-    const sv = v.servers orelse return v.say(.info, "No language server is set for this file.", .{});
-    const doc = v.document orelse return v.say(.info, "No language server is running for this file.", .{});
-    const caps = sv.capsOf(doc) orelse return v.say(.info, "This file's language server is starting; try again in a moment.", .{});
-    if (!caps.workspace_symbol) return v.say(.info, "This file's language server doesn't search the workspace's symbols.", .{});
-    v.ws_query_hash = null;
     v.openPalette(.workspace_symbols) catch return error.OutOfMemory;
 }
 
@@ -154,29 +146,49 @@ pub fn kindWord(k: u8) []const u8 {
 /// `.workspace_symbols`); a symbol chosen is shown, its name selected.
 pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
     const workspace = v.palette_mode == .workspace_symbols;
-    const sv = v.servers orelse {
-        v.palette_open = false;
-        return false;
+    const opts = @import("palette_prefix.zig").options(v, v.palette_mode);
+    const q = v.palette_query.items[@min(1, v.palette_query.items.len)..];
+    // Why there's no list (#347): said as its one row, the box open.
+    const why: ?[]const u8 = blk: {
+        const sv = v.servers orelse break :blk "No language server is set for this file.";
+        const doc = v.document orelse break :blk "No file is shown.";
+        const caps = sv.capsOf(doc) orelse break :blk "This file's language server is starting.";
+        if (workspace and !caps.workspace_symbol) break :blk "This file's language server doesn't search the workspace's symbols.";
+        if (!workspace and !caps.document_symbol) break :blk "This file's language server doesn't list symbols.";
+        break :blk null;
     };
-    // The workspace's: asked again as the query changes, the older
-    // question cancelled.
-    if (workspace) if (v.document) |doc| {
-        const h = std.hash.Wyhash.hash(0, v.palette_query.items);
+    if (why) |t| {
+        const row = [_]w.PaletteItem{.{ .label = t }};
+        var o = opts;
+        o.match_from = v.palette_query.items.len; // shown whatever's typed
+        // Chosen: said, not silence.
+        if (try w.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &row, o) != null) v.say(.info, "{s}", .{t});
+        return false;
+    }
+    const sv = v.servers.?;
+    const doc = v.document.?;
+    if (workspace) {
+        // The workspace's: asked again as the query changes, the older
+        // question cancelled.
+        const h = std.hash.Wyhash.hash(0, q);
         // Kept only once the server took the query: one asked while it
         // (re)starts is asked again until it does.
         if (v.ws_query_hash != h) {
-            if (try sv.askSymbols(doc, true, v.palette_query.items)) v.ws_query_hash = h;
+            if (try sv.askSymbols(doc, true, q)) v.ws_query_hash = h;
             sv.notice = null; // no server here is said by the empty list
         }
-    };
+    } else if ((sv.symbols.workspace or sv.symbols.doc != doc or sv.symbols.ops != doc.editor.buffer.log.items.len) and sv.symbols.asked == null) {
+        // The file's: asked once its list isn't this file's as it is.
+        _ = try sv.askSymbols(doc, false, "");
+        sv.notice = null;
+    }
     const y = &sv.symbols;
     const list = if (y.workspace == workspace and (workspace or y.doc == v.document)) y.list else &.{};
     const items = try f.arena.alloc(w.PaletteItem, list.len);
     for (list, items) |s, *it| it.* = try rowOf(f, s, workspace);
-    const placeholder = if (workspace) "Go to a symbol in the workspace" else "Go to a symbol in the file";
     // The server ranks the workspace's for the query: the palette keeps
     // its order (its filter on top is the same query).
-    const chosen = try w.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = placeholder, .return_focus = v.palette_return }) orelse return false;
+    const chosen = try w.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, opts) orelse return false;
     if (chosen >= list.len) return false;
     return goTo(v, list[chosen]);
 }

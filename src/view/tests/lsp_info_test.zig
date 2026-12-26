@@ -353,3 +353,23 @@ test "#262 (#332 review): leaving the window in another folder takes that folder
     try r.frame();
     try testing.expectEqual(1, (try watched(&r))[0]);
 }
+
+test "#347 review: @ again after an edit asks the file's symbols again (their places moved)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    r.key(.o, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.answer("textDocument/documentSymbol", symbols);
+    const first = (try r.last("textDocument/documentSymbol")).object.get("id").?.integer;
+    r.key(.escape, .{});
+    try r.frame();
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    r.w.inject(.{ .text = .init("\n\n") });
+    try r.frame();
+    r.key(.o, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try testing.expect((try r.last("textDocument/documentSymbol")).object.get("id").?.integer != first);
+}
