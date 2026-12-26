@@ -186,7 +186,7 @@ its output and kept running.
 
 A grammar is a [tree-sitter](https://tree-sitter.github.io/) parser compiled as a shared library, at
 `grammars/<name>/<arch>-<os>.so` in the plugin's folder (`x86_64-linux.so`, `aarch64-linux.so`; `.dylib` and `.dll`
-elsewhere), with its queries. swala comes with JSON, Zig and Markdown; other languages are grammar plugins, so swala
+elsewhere), with its queries. swala comes with JSON, Zig and Markdown (and colors XML and SVG with a simple lexer until a plugin brings a grammar for them); other languages are grammar plugins, so swala
 stays small and only the languages you use are loaded: a grammar is loaded the first time a file in its language
 opens, and Markdown fences and other languages' injections find it by name. One that won't load (a missing library,
 a missing symbol, an ABI the runtime doesn't take), or whose highlights query doesn't compile, is colored by its
@@ -270,7 +270,7 @@ swala comes with four plugins, installed with it in `share/swala/plugins/`:
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
   `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`, else TypeScript 5.9.3 downloaded
   with it.
-- **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS and Less.
+- **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS, Less, SVG and XML.
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
   download the ZLS build that matches your Zig from zigtools, checked by its signature, into
   `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.

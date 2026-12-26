@@ -3359,8 +3359,11 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
         try testing.expectEqual(.node, sv.runtime.?); // #259
     }
     const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
-    try testing.expectEqual(4, em.language_servers.len);
+    try testing.expectEqual(5, em.language_servers.len);
     try testing.expectEqualStrings("emmet-language-server", em.language_servers[0].command[0]);
+    // #500: SVG (and XML) as XML, emmet's markup syntax.
+    try testing.expectEqualStrings("xml", em.language_servers[4].language);
+    try testing.expectEqualStrings(".svg", em.language_servers[4].file_types[0]);
     // #263: ZLS asked of zigtools, on PATH first.
     const zig = (try parse(a, @embedFile("built_in_zig"), "zig", "/usr/share/swala/plugins/zig", .distribution, "0.5.0")).?;
     try testing.expectEqual(1, zig.language_servers.len);

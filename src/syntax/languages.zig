@@ -150,7 +150,16 @@ pub const git_rebase: Language = .{ .names = &.{ "git-rebase", "gitrebase" }, .e
     "pick", "p", "reword", "r", "edit", "e", "squash", "s", "fixup", "f", "exec", "x", "break", "b", "drop", "d", "label", "l", "reset", "t", "merge", "m", "update-ref", "u",
 } } };
 
-pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline, &git_commit, &git_rebase };
+/// XML and SVG (#500), colored by the lexer: attribute values as
+/// strings. A plugin's XML grammar takes these files over (`detect`).
+// ponytail: no comments (`<!-- -->` spans lines; the lexer reads one
+// line at a time) and no tag names; a tree-sitter XML grammar as a
+// plugin when one is wanted.
+pub const xml: Language = .{ .names = &.{ "xml", "svg" }, .extensions = &.{ ".xml", ".svg" }, .highlights = "", .injections = "", .lexer = .{
+    .quotes = &.{ .{ .char = '"' }, .{ .char = '\'' } },
+    .numbers = true,
+} };
+pub const all = [_]*const Language{ &json, &zig, &markdown, &markdown_inline, &git_commit, &git_rebase, &xml };
 
 /// The enabled plugins' languages (#215), after the built-ins in every
 /// look-up. Set once at startup, before a file is opened.
@@ -198,8 +207,14 @@ pub fn detect(path: []const u8, first: []const u8) ?*const Language {
             std.mem.eql(u8, base, f);
         if (matched) return l;
     };
-    for (lists()) |list| for (list) |l| for (l.extensions) |ext| {
-        if (base.len > ext.len and std.ascii.endsWithIgnoreCase(base, ext)) return l;
+    // By extension: built-ins with a grammar, then plugins, then the
+    // lexer-only built-ins (XML), which a plugin's grammar takes over.
+    const order = [_]struct { list: []const *const Language, lexer_only: ?bool }{
+        .{ .list = &all, .lexer_only = false }, .{ .list = plugins, .lexer_only = null }, .{ .list = &all, .lexer_only = true },
+    };
+    for (order) |o| for (o.list) |l| {
+        if (o.lexer_only) |lo| if (lo != (l.grammar == null)) continue;
+        for (l.extensions) |ext| if (base.len > ext.len and std.ascii.endsWithIgnoreCase(base, ext)) return l;
     };
     const line = first[0 .. std.mem.indexOfScalar(u8, first, '\n') orelse first.len];
     return fromLine(line);
@@ -349,6 +364,21 @@ test "a plugin's grammar probed first (#362): one that works loads; one that fau
     try testing.expect(bad.state == .failed);
     try testing.expect(bad.probed.? == .crashed);
     try testing.expect(bad.reason().len > 0);
+}
+
+test "XML and SVG (#500): lexer-only built in, a plugin's grammar for them winning" {
+    try testing.expectEqual(&xml, detect("icons/logo.svg", "").?);
+    try testing.expectEqual(&xml, detect("pom.xml", "").?);
+    try testing.expectEqual(&xml, byName("svg").?);
+    var lib: Library = .{ .path = "/nonexistent/grammar.so", .symbol = "tree_sitter_xml" };
+    const grammar: Language = .{ .names = &.{"xml-grammar"}, .extensions = &.{".svg"}, .library = &lib, .highlights = "", .injections = "" };
+    const list = [_]*const Language{&grammar};
+    plugins = &list;
+    defer plugins = &.{};
+    try testing.expectEqual(&grammar, detect("logo.svg", "").?);
+    try testing.expectEqual(&xml, detect("pom.xml", "").?);
+    // A built-in with a grammar still wins over a plugin's.
+    try testing.expectEqual(&json, detect("a.json", "").?);
 }
 
 test "git's files (#427): commit, merge, tag and squash messages as git-commit, a rebase's todo as git-rebase" {
