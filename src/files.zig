@@ -65,6 +65,8 @@ pub const Files = struct {
         conflicts_seen: struct { changes: usize = std.math.maxInt(usize), n: usize = 0 } = .{},
         /// Its notebook view's page (#320), for an `.ipynb` shown.
         notebook: ?*@import("view/notebook_view.zig").Page = null,
+        /// Its image viewer's page (#499), for an image shown.
+        image: ?*@import("view/image_view.zig").Page = null,
 
         /// What the view colors this file with.
         pub fn syntax(o: *Open) ?View.Syntax {
@@ -82,6 +84,11 @@ pub const Files = struct {
             if (o.background) |bg| bg.stop();
             if (o.highlights) |*h| h.deinit();
             if (o.notebook) |p| {
+                const gpa = p.gpa;
+                p.deinit();
+                gpa.destroy(p);
+            }
+            if (o.image) |p| {
                 const gpa = p.gpa;
                 p.deinit();
                 gpa.destroy(p);
@@ -182,6 +189,7 @@ pub const Files = struct {
         o.pinned = false;
         o.preview_only = false;
         o.notebook = null;
+        o.image = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
@@ -215,6 +223,7 @@ pub const Files = struct {
         o.pinned = false;
         o.preview_only = false;
         o.notebook = null;
+        o.image = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);

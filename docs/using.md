@@ -426,6 +426,20 @@ plain text (at most 1 MiB, or less if it asks) and its exit code; it can stop th
 all of them are let go when the session ends or the folder changes. Its card shows the terminal's last lines and Show
 Terminal. Closing the tab yourself ends the program.
 
+## Images
+
+An image file opens as its picture, not its bytes: PNG, JPEG, GIF and WebP (animations play; only the first frame
+under reduced motion), BMP, ICO, JPEG 2000 and SVG, told by what the file holds, not only its name (a PNG named
+`.txt` shows as an image; a text file named `.png` as text). It starts fitted to the tab, never enlarged past its own
+pixels. The wheel zooms about the pointer; with the image's keys, + and - zoom, 0 fits it again, 1 shows it at 100%
+and the arrows pan; a drag pans too. Past 8× its pixels are drawn as squares with a grid between them. The status bar
+shows its size in pixels, the file's size, the zoom ("Fit 100%") and its format. An SVG's Open as Text button, above
+the picture, (`image_toggle_text`) shows its source, colored, and the command again goes back to the picture. A file
+that's damaged, or larger than 256 MiB or 64 million pixels, is said in a notice and shown as it would be without the
+viewer: an SVG's text, another's binary page (Open Anyway). An image file changed since it was saved (an empty `.svg`
+being typed into) shows as text. Images are decoded off the window's thread, and again when the file changes on disk. Screen readers hear "Image: logo.png, 512 by 512 pixels" and the zoom. Ctrl+Plus,
+Ctrl+Minus and Ctrl+0 still zoom the font, and there's no checkerboard under transparency yet.
+
 ## Notebooks
 
 A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's

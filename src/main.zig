@@ -1149,6 +1149,7 @@ const App = struct {
             error.BadArguments => "arguments that don't fit the command (list_commands has their schema)",
             error.NotSaved => "not saved (see swala's log)",
             error.Untitled => "untitled: not saved; swala's window asks where to save it",
+            error.NotAnImage => "the file shown isn't an image (an SVG, for image_toggle_text)",
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",

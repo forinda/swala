@@ -923,6 +923,10 @@ pub const View = struct {
             _ = try v.buildAbout(f, page);
             return;
         }
+        if (@import("view/image_view.zig").shown(v)) {
+            try @import("view/image_view.zig").build(v, f, v.pageRect(col, notice_h), null);
+            return;
+        }
         if (@import("view/binary_page.zig").shown(v)) {
             const page = v.pageRect(col, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
@@ -1784,6 +1788,8 @@ pub const View = struct {
                 v.menu_action = a;
                 f.redrawIn(0);
             }
+        } else if (@import("view/image_view.zig").shown(v) and !v.diff_view.shown) {
+            try @import("view/image_view.zig").build(v, f, v.pageRect(here, notice_h), here_id);
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
@@ -2132,6 +2138,8 @@ test {
     _ = @import("view/tests/explorer_menu_test.zig");
     _ = @import("view/ts_version.zig");
     _ = @import("view/tests/ts_version_test.zig");
+    _ = @import("view/image_view.zig");
+    _ = @import("view/tests/image_test.zig");
     _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
 }

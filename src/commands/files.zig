@@ -217,7 +217,43 @@ pub const commands = [_]Spec{
         .run = simple(View.restrictFolder),
         .in_fields = true,
     },
+    .{
+        .name = "image_toggle_text",
+        .title = "Image: Open as Text",
+        .description = "The SVG image shown as its text (its source, colored), or as its picture again (#499). Other images have no text to show.",
+        .run = image,
+        .in_fields = true,
+        .shown = svgShown,
+    },
+    .{
+        .name = "image_info",
+        .title = null,
+        .description = "The image shown: {kind, width, height, bytes, zoom, fitted, decoding, as_text, why}; refused when the file shown isn't an image.",
+        .run = image,
+        .action = false,
+    },
 };
+
+/// The image viewer's (#499).
+fn image(v: *View, c: Call) Error!?[]const u8 {
+    const iv = @import("../view/image_view.zig");
+    if (c.args.count() != 0) return error.BadArguments;
+    if (std.mem.eql(u8, c.name, "image_info")) return try iv.info(v, c.arena);
+    iv.toggleText(v) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotAnImage => {
+            v.say(.info, "Only SVG images open as text.", .{});
+            return error.NotAnImage;
+        },
+    };
+    return null;
+}
+
+/// In the palette only while an SVG shows, as its picture or its text.
+fn svgShown(v: *const View) bool {
+    const d = v.document orelse return false;
+    return std.ascii.eqlIgnoreCase(std.fs.path.extension(d.path), ".svg");
+}
 
 fn save(v: *View, c: Call) Error!?[]const u8 {
     if (c.args.count() != 0) return error.BadArguments;
