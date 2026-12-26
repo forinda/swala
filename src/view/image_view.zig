@@ -104,6 +104,10 @@ pub const Page = struct {
     gpa: std.mem.Allocator,
     job: ?*Job = null,
     media: ?zui.media.Media = null,
+    /// The media replaced, kept until a later frame (`retired_at`): a
+    /// group drawn earlier in this frame may still point at its pixels.
+    retired: ?zui.media.Media = null,
+    retired_at: u64 = 0,
     /// Why the image can't be shown ("" while it decodes or shows); set,
     /// the file shows as it would without the viewer.
     why: []const u8 = "",
@@ -121,6 +125,7 @@ pub const Page = struct {
     pub fn deinit(p: *Page) void {
         p.drop();
         if (p.media) |*m| m.deinit(p.gpa);
+        if (p.retired) |*m| m.deinit(p.gpa);
         p.* = undefined;
     }
 
@@ -128,20 +133,26 @@ pub const Page = struct {
     fn drop(p: *Page) void {
         const j = p.job orelse return;
         p.job = null;
-        if (j.state.cmpxchgStrong(.running, .abandoned, .acq_rel, .acquire) == null) return j.thread.detach();
+        // The handle copied first: once abandoned, the thread may free `j`.
+        const t = j.thread;
+        if (j.state.cmpxchgStrong(.running, .abandoned, .acq_rel, .acquire) == null) return t.detach();
         j.thread.join();
         if (j.result) |*m| m.deinit(p.gpa) else |_| {}
         p.gpa.destroy(j);
     }
 
     /// Takes a finished decode, or waits for one when `block`.
-    fn finish(p: *Page, block: bool) void {
+    fn finish(p: *Page, block: bool, serial: u64) void {
         const j = p.job orelse return;
         if (!block and j.state.load(.acquire) != .done) return;
         j.thread.join();
         p.job = null;
         defer p.gpa.destroy(j);
-        if (p.media) |*m| m.deinit(p.gpa);
+        if (p.media) |m| {
+            if (p.retired) |*r| r.deinit(p.gpa); // from an earlier frame: drawn and gone
+            p.retired = m;
+            p.retired_at = serial;
+        }
         p.media = null;
         p.said = false;
         p.media = j.result catch |e| {
@@ -209,7 +220,12 @@ pub fn shown(v: *const View) bool {
 pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.Id) !void {
     const p = pageOf(v) orelse return;
     const d = v.document.?;
-    p.finish(false);
+    // Pixels retired in an earlier frame: that frame's drawing is done.
+    if (p.retired != null and p.retired_at != f.serial) {
+        p.retired.?.deinit(p.gpa);
+        p.retired = null;
+    }
+    p.finish(false, f.serial);
     p.start(d, if (v.files) |fs| fs.wake else null);
     const c = f.theme.colors;
     const s = f.scale;
@@ -249,7 +265,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.
         }
     }
     const sz = m.size();
-    const label = try std.fmt.allocPrint(f.arena, "Image: {s}, {d} by {d} pixels", .{ name, @as(u64, @intFromFloat(@round(sz.w))), @as(u64, @intFromFloat(@round(sz.h))) });
+    const label = try std.fmt.allocPrint(f.arena, "Image: {s}, {d} by {d} pixels", .{ name, whole(sz.w), whole(sz.h) });
     const what: zui.widgets.ImageSource = switch (m.value) {
         .image => |i| .{ .still = .{ .pixels = i.pixels, .width = i.width, .height = i.height } },
         .animation => |*a| if (f.reduceMotion() and a.frames.len > 0)
@@ -283,6 +299,12 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.
     }
 }
 
+/// A size from a decoder (an SVG's may be anything a float holds) as a
+/// whole number, saturated: never a panic on NaN or a huge value.
+fn whole(x: f32) u64 {
+    return std.math.lossyCast(u64, @round(x));
+}
+
 /// "247 bytes", "1.5 KiB", "3.2 MiB": a size as people read it.
 fn sizeText(a: std.mem.Allocator, n: usize) ![]const u8 {
     if (n < 1024) return std.fmt.allocPrint(a, "{d} bytes", .{n});
@@ -299,8 +321,8 @@ pub fn statusItems(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
     const bytes = try sizeText(a, v.document.?.editor.buffer.text.len());
     const m = if (p.media) |*m| m else return try a.dupe([]const u8, &.{bytes});
     const sz = m.size();
-    const dims = try std.fmt.allocPrint(a, "{d} × {d} pixels", .{ @as(u64, @intFromFloat(@round(sz.w))), @as(u64, @intFromFloat(@round(sz.h))) });
-    const zoom = try std.fmt.allocPrint(a, "{s}{d}%", .{ if (p.fitted) "Fit " else "", @as(u64, @intFromFloat(@round(p.zoom * 100))) });
+    const dims = try std.fmt.allocPrint(a, "{d} × {d} pixels", .{ whole(sz.w), whole(sz.h) });
+    const zoom = try std.fmt.allocPrint(a, "{s}{d}%", .{ if (p.fitted) "Fit " else "", whole(p.zoom * 100) });
     return try a.dupe([]const u8, &.{ dims, bytes, zoom, m.kind.name() });
 }
 
@@ -318,14 +340,14 @@ pub fn info(v: *View, a: std.mem.Allocator) error{ OutOfMemory, NotAnImage }![]c
     const d = v.document orelse return error.NotAnImage;
     const kind = kindOf(d) orelse return error.NotAnImage;
     const p = pageOf(v) orelse return error.OutOfMemory;
-    p.finish(false);
+    p.finish(false, std.math.maxInt(u64)); // between frames
     var out: std.Io.Writer.Allocating = .init(a);
     var s: std.json.Stringify = .{ .writer = &out.writer };
     const sz: zui.media.Media.Size = if (p.media) |*m| m.size() else .{ .w = 0, .h = 0 };
     s.write(.{
         .kind = kind.name(),
-        .width = @as(u64, @intFromFloat(@round(sz.w))),
-        .height = @as(u64, @intFromFloat(@round(sz.h))),
+        .width = whole(sz.w),
+        .height = whole(sz.h),
         .bytes = d.editor.buffer.text.len(),
         .zoom = p.zoom,
         .fitted = p.fitted,
@@ -339,7 +361,7 @@ pub fn info(v: *View, a: std.mem.Allocator) error{ OutOfMemory, NotAnImage }![]c
 /// Waits for the shown image's decode (tests).
 pub fn wait(v: *View) void {
     const p = pageOf(v) orelse return;
-    p.finish(true);
+    p.finish(true, std.math.maxInt(u64));
 }
 
 test "kindOf: by signature, a raster one in a binary file or one named as an image, an SVG only in a .svg, never a PDF" {
@@ -362,4 +384,12 @@ test "kindOf: by signature, a raster one in a binary file or one named as an ima
         defer d.deinit();
         try std.testing.expectEqual(k.want, kindOf(&d));
     }
+}
+
+test "whole (#499 review): a decoder's size saturated, never a panic" {
+    try std.testing.expectEqual(512, whole(511.6));
+    try std.testing.expectEqual(0, whole(-3));
+    try std.testing.expectEqual(std.math.maxInt(u64), whole(std.math.inf(f32)));
+    try std.testing.expectEqual(std.math.maxInt(u64), whole(3e38));
+    _ = whole(std.math.nan(f32));
 }
