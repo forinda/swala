@@ -172,6 +172,7 @@ toggle_panel	Toggle Panel
 toggle_pin_tab	Pin or Unpin Tab
 toggle_problems	Toggle Problems
 toggle_run_and_debug	Toggle Run and Debug
+toggle_secondary_side_bar	Toggle Secondary Side Bar
 toggle_source_control	Toggle Source Control
 toggle_tab_moves_focus	Toggle Tab Key Moves Focus
 toggle_terminal	View: Toggle Terminal

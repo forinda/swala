@@ -94,6 +94,7 @@ pub const menus = [_]Menu{
         act("Outline", .toggle_outline),
         act("Run and Debug", .toggle_run_and_debug),
         act("Composer", .toggle_composer),
+        act("Secondary Side Bar", .toggle_secondary_side_bar),
         act("Panel", .toggle_panel),
         act("Problems", .toggle_problems),
         act("Output", .toggle_output),
@@ -160,6 +161,8 @@ pub const State = struct {
     terminal_shown: bool = false,
     /// The bottom panel shows (#369: View › Panel checked).
     panel_shown: bool = false,
+    /// The secondary side bar shows (#496).
+    secondary_shown: bool = false,
     /// The desktop has a file dialog (File › Open… enabled).
     can_open: bool = true,
     /// The text has the keys (Edit's text items act on it; else on the
@@ -284,6 +287,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
                 if (e.action == .toggle_terminal) out.checked = state.terminal_shown;
                 if (e.action == .toggle_panel) out.checked = state.panel_shown;
+                if (e.action == .toggle_secondary_side_bar) out.checked = state.secondary_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
                 switch (e.action) {
                     .find_references => out.disabled = !state.references,

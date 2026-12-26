@@ -134,6 +134,7 @@ toggle_panel
 toggle_pin_tab
 toggle_problems
 toggle_run_and_debug
+toggle_secondary_side_bar
 toggle_source_control
 toggle_tab_moves_focus
 toggle_terminal

@@ -168,6 +168,7 @@ toggle_panel	fields=true terminal=true edits=false
 toggle_pin_tab	fields=true terminal=false edits=false
 toggle_problems	fields=true terminal=true edits=false
 toggle_run_and_debug	fields=true terminal=false edits=false
+toggle_secondary_side_bar	fields=true terminal=true edits=false
 toggle_source_control	fields=true terminal=false edits=false
 toggle_tab_moves_focus	fields=true terminal=false edits=false
 toggle_terminal	fields=true terminal=true edits=false

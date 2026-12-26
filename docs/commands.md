@@ -100,6 +100,7 @@ with its description and a JSON Schema of its arguments.
 | `new_file` | An untitled file in a new tab; saving it asks where |
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `toggle_secondary_side_bar` | Show or hide the secondary side bar, right of the editor (View › Secondary Side Bar); hidden, the text gets the keys; whether it shows and its width come back with the folder |
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |

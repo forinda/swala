@@ -18,7 +18,7 @@ const std = @import("std");
 const zui = @import("zui");
 
 /// The parts of the window a theme can color apart.
-pub const Region = enum { title_bar, activity_bar, side_bar, panel, status_bar };
+pub const Region = enum { title_bar, activity_bar, side_bar, secondary_side_bar, panel, status_bar };
 
 /// One region's colors; null: the window's.
 pub const Colors = struct {
@@ -36,6 +36,13 @@ pub const Colors = struct {
 
 /// Every region's colors.
 pub const Regions = std.EnumArray(Region, Colors);
+
+/// The secondary side bar's colors (#496): a theme's
+/// `ui.secondary_side_bar` when it sets any, else the side bar's.
+pub fn secondaryOf(r: Regions) Colors {
+    const own = r.get(.secondary_side_bar);
+    return if (std.meta.eql(own, Colors{})) r.get(.side_bar) else own;
+}
 
 /// A copy of `base` with `c` in. Nothing set: `base` itself.
 pub fn themed(base: zui.Theme, c: Colors) zui.Theme {
@@ -127,4 +134,13 @@ test "themed (#379 review): a badge or accent too faint for its text raised: 4.5
     base.level = .aa;
     const u = themed(base, .{ .active = .hex(0x777777) });
     try std.testing.expect(zui.Theme.contrast(u.colors.accent, u.colors.on_accent) >= 4.5);
+}
+
+test "the secondary side bar (#496): the side bar's colors unless a theme sets its own" {
+    var r: Regions = .initFill(.{});
+    r.set(.side_bar, .{ .background = .hex(0x112233) });
+    try std.testing.expectEqual(zui.Color.hex(0x112233), secondaryOf(r).background.?);
+    r.set(.secondary_side_bar, .{ .foreground = .hex(0xffffff) });
+    try std.testing.expectEqual(@as(?zui.Color, null), secondaryOf(r).background);
+    try std.testing.expectEqual(zui.Color.hex(0xffffff), secondaryOf(r).foreground.?);
 }

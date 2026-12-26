@@ -58,8 +58,8 @@ which is used for dim text. A file's own terminal color under 4.5:1 is logged wh
 "terminal": { "background": "#11111b", "red": "#f38ba8", "bright_black": "#585b70" }
 ```
 
-`ui` also colors the window's regions apart: `title_bar`, `activity_bar`, `side_bar`, `panel` (the bottom panes)
-and `status_bar`, each an object of `background`, `foreground` and `border`; the activity bar also takes `active` (the
+`ui` also colors the window's regions apart: `title_bar`, `activity_bar`, `side_bar`, `secondary_side_bar` (the
+side bar's colors when it sets none), `panel` (the bottom panes) and `status_bar`, each an object of `background`, `foreground` and `border`; the activity bar also takes `active` (the
 open view's mark) and `badge` (its counts). Each is a color or a palette name. A region left out is drawn as before, in
 the window's surface and text colors. A region's text is raised, keeping its hue, to read at 4.5:1 on its background
 (7:1 under high contrast). The title bar's menus open in its colors.

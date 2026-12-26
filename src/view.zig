@@ -229,6 +229,15 @@ pub const View = struct {
     plugins_reload: bool = false,
     /// A divider's thickness this frame.
     bottom_line: f32 = 1,
+    /// The secondary side bar (#496), right of the editor.
+    secondary: struct {
+        shown: bool = false,
+        /// Its width, a fraction of the room beside the side bar; NaN
+        /// until resized.
+        width: f32 = std.math.nan(f32),
+        /// Its Close button (its F6 stop), `.none` hidden.
+        close_id: zui.Id = .none,
+    } = .{},
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
@@ -1186,6 +1195,13 @@ pub const View = struct {
         if (panes[1].size != size) v.dock.size = panes[1].size;
     }
 
+    /// `toggle_secondary_side_bar` (#496): shown or hidden; hidden, the
+    /// text gets the keys.
+    pub fn toggleSecondarySideBar(v: *View) Editor.Error!void {
+        v.secondary.shown = !v.secondary.shown;
+        if (!v.secondary.shown) v.group_focus = true;
+    }
+
     /// `reload_plugins` (#275): the app scans the plugins folders again,
     /// and the plugins index is fetched again.
     pub fn reloadPlugins(v: *View) Editor.Error!void {
@@ -1582,6 +1598,15 @@ pub const View = struct {
             side = parts[0];
             main = parts[1];
         }
+        // The secondary side bar right of the editor (#496).
+        var second: ?zui.DrawList.Rect = null;
+        if (v.secondary.shown) {
+            var keep: f32 = if (std.math.isNan(v.secondary.width)) 0.78 else 1 - v.secondary.width;
+            const parts = try zui.widgets.split(f, @src(), main, .row, &keep, .{ .min_a = 200, .min_b = 160, .label = "Resize Secondary Side Bar" });
+            if (!std.math.isNan(v.secondary.width) or @abs(keep - 0.78) > 1e-4) v.secondary.width = 1 - keep;
+            main = parts[0];
+            second = parts[1];
+        } else v.secondary.close_id = .none;
         const tabs_h = tabs.height(v, f);
         var area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
         defer v.frames_built +|= 1;
@@ -1629,6 +1654,7 @@ pub const View = struct {
             if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
+        if (second) |sr| try buildSecondary(v, f, sr);
         // The window's focus back: the repository and the files may have
         // changed.
         if (f.focused and !v.was_focused) {
@@ -2086,6 +2112,7 @@ test {
     _ = @import("view/tests/plugins_test.zig");
     _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/dock_test.zig");
+    _ = @import("view/tests/secondary_side_bar_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");
@@ -2300,6 +2327,30 @@ test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
 /// end: Collapse All, Refresh, New Folder, New File, each its command
 /// and its keys in the tooltip. The width they take; none when the bar
 /// is too narrow for them (the folder's name is cut short first).
+/// The secondary side bar in `sr` (#496): a region under its colors (the
+/// side bar's unless a theme sets its own), a header with Close, and,
+/// until views can move there, what it's for.
+fn buildSecondary(v: *View, f: *zui.Ui.Frame, sr: zui.DrawList.Rect) !void {
+    const region = @import("region.zig");
+    const colors = region.secondaryOf(v.regions);
+    var scope: region.Scope = undefined;
+    scope.begin(f, colors);
+    defer scope.end(f);
+    try f.draw(.{ .rect = .{ .bounds = sr, .color = colors.background orelse f.theme.colors.surface } });
+    try f.beginNode(.{ .role = .region, .label = "Secondary Side Bar", .bounds = sr });
+    defer f.endNode();
+    const head = @min(sr.h, zui.widgets.controlHeight(f));
+    const inset = 12 * f.scale;
+    const close: zui.DrawList.Rect = .{ .x = sr.x + sr.w - head, .y = sr.y, .w = head, .h = head };
+    const close_src = @src();
+    v.secondary.close_id = f.id(close_src, 0);
+    if (try zui.widgets.iconButton(f, close_src, close, zui.icons.lucide.x, "Close Secondary Side Bar", .{ .variant = .flat })) try v.toggleSecondarySideBar();
+    if (sr.w > 2 * inset + head) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - head, .h = head }, "Secondary Side Bar", .{ .color = f.theme.colors.text_muted });
+    // ponytail: empty until side views can move here (the next story).
+    const body: zui.DrawList.Rect = .{ .x = sr.x + inset, .y = sr.y + head + inset, .w = @max(0, sr.w - 2 * inset), .h = @max(0, sr.h - head - 2 * inset) };
+    if (body.w > 0 and body.h > 0) try zui.widgets.label(f, body, "No views here yet. Views moved to the secondary side bar show here.", .{ .color = f.theme.colors.text_muted, .wrap = true });
+}
+
 fn explorerTools(v: *View, f: *zui.Ui.Frame, head: zui.DrawList.Rect) !f32 {
     const lucide = zui.icons.lucide;
     const s = f.scale;
