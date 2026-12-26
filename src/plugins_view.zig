@@ -767,6 +767,7 @@ fn valueText(a: std.mem.Allocator, v: plugin.Value) ![]const u8 {
         .integer => |n| try std.fmt.allocPrint(a, "{d}", .{n}),
         .string => |t| t,
         .strings => |l| try std.mem.join(a, ", ", l),
+        .map => |m| try std.fmt.allocPrint(a, "{d} entries", .{m.len}),
     };
 }
 
