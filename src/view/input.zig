@@ -8,6 +8,7 @@
 const tabs = @import("tabs.zig");
 const binary_page = @import("binary_page.zig");
 const std = @import("std");
+const prefix = @import("palette_prefix.zig");
 const hot_exit = @import("../hot_exit.zig");
 const zui = @import("zui");
 const Editor = @import("../Editor.zig");
@@ -641,6 +642,21 @@ pub fn walkProject(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
 /// Opens the palette listing `mode`'s items: from one list to the
 /// other, its own from an empty query.
 pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
+    // The box (#347): its query becomes the list's prefix, anew if it
+    // was open on another list (its caret at the end).
+    if (prefix.isBox(mode)) {
+        if (mode == .workspace_symbols) v.ws_query_hash = null;
+        if (v.palette_open) {
+            if (prefix.isBox(v.palette_mode) and prefix.modeOf(v.palette_query.items) == mode) return;
+            v.palette_restart = true;
+        }
+        v.palette_query.clearRetainingCapacity();
+        try v.palette_query.appendSlice(v.editor.gpa, prefix.of(mode).prefix);
+        v.palette_mode = mode;
+        if (mode == .files and v.hasProject()) try v.listProjectFiles();
+        v.palette_open = true;
+        return;
+    }
     if (mode != v.palette_mode) v.palette_query.clearRetainingCapacity();
     v.palette_mode = mode;
     if (mode == .files) try v.listProjectFiles();
@@ -650,7 +666,6 @@ pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
 /// Quick open (the `quick_open` command): the palette of the project's
 /// files.
 pub fn quickOpen(v: *View) Editor.Error!void {
-    if (!v.hasProject()) return;
     v.openPalette(.files) catch return error.OutOfMemory;
 }
 
@@ -1257,6 +1272,8 @@ fn nothing(folder: bool) []const u8 {
 }
 
 pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
+    // Go to Line's peek (#347): set again below while it's typed.
+    v.peek_line = null;
     if (!v.palette_open) {
         // Closed over a theme's preview some other way than Enter or
         // Escape (another bar opening): the theme before back.
@@ -1267,8 +1284,14 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         }
         // Built closed too: it gives the focus back when it closes.
         _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
+        // A `?` row chosen last frame: the box on its list.
+        if (v.palette_reopen) |m| {
+            v.palette_reopen = null;
+            try v.openPalette(m);
+        }
         return false;
     }
+    if (prefix.isBox(v.palette_mode)) try boxFrame(v, f);
     if (v.palette_mode == .themes) {
         try @import("theme_pick.zig").buildThemePalette(v, f);
         return false;
@@ -1282,6 +1305,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         .themes => unreachable, // above
         .commands => {},
         .line => return @import("go_to_line.zig").build(v, f),
+        .help => return @import("palette_prefix.zig").buildHelp(v, f),
         .pipe => return @import("piping.zig").build(v, f),
         .fonts => {
             try @import("font_pick.zig").build(v, f);
@@ -1309,9 +1333,17 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             return false;
         },
         .files => {
+            var opts = prefix.options(v, .files);
+            opts.placeholder = prefix.placeholder;
+            if (!v.hasProject()) {
+                const none = [_]zui.widgets.PaletteItem{.{ .label = "Open a folder to search its files", .detail = "Then type : to go to a line, > for commands" }};
+                opts.match_from = v.palette_query.items.len; // shown whatever's typed
+                _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &none, opts);
+                return false;
+            }
             const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
             for (v.project_files, items) |p, *it| it.* = .{ .label = p };
-            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, opts) orelse return false;
             return try v.openProjectFile(f, v.project_files[chosen]);
         },
     }
@@ -1331,7 +1363,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         it.* = .{ .label = c.title, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
     }
     for (panels, items[n_offered..]) |p, *it| it.* = .{ .label = try std.fmt.allocPrint(f.arena, "Show {s}", .{p.title}) };
-    const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Run a command", .return_focus = v.palette_return }) orelse return false;
+    const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, prefix.options(v, .commands)) orelse return false;
     if (chosen >= n_offered) {
         v.plugin_panels.show(chosen - n_offered);
         return false;
@@ -1354,6 +1386,26 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         } else |_| {}
     };
     return true;
+}
+
+/// The box's frame (#347), before its list is built: opened anew when
+/// a key asked for another of its lists, its list the query's prefix's
+/// (switched as it's typed or deleted), and that list said as a status.
+fn boxFrame(v: *View, f: *zui.Ui.Frame) !void {
+    if (v.palette_restart) {
+        v.palette_restart = false;
+        // Closed and opened in the frame: its query the prefix, the caret
+        // at its end (the palette's opening does both).
+        var shut = false;
+        _ = try zui.widgets.palette(f, view_mod.palette_src, &shut, v.editor.gpa, &v.palette_query, &.{}, .{});
+    }
+    const now = prefix.modeOf(v.palette_query.items);
+    if (now != v.palette_mode) {
+        v.palette_mode = now;
+        if (now == .files and v.hasProject()) try v.listProjectFiles();
+        if (now == .workspace_symbols) v.ws_query_hash = null;
+    }
+    try f.describe(.{ .id = f.id(@src(), 0), .role = .status, .label = prefix.of(now).label, .bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 } });
 }
 
 /// The bars, panels, palette, prompt and dialogs around the text,

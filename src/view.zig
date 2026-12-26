@@ -80,7 +80,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -123,6 +123,18 @@ pub const View = struct {
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
     palette_mode: PaletteMode = .commands,
+    /// The box (#347) to open again next frame with this list's prefix
+    /// (a `?` row chosen; the palette closes on a choice).
+    palette_reopen: ?PaletteMode = null,
+    /// The box opened anew this frame (its query becomes the prefix):
+    /// a key for another of its lists while it's open.
+    palette_restart: bool = false,
+    /// Go to Line's line shown while typing (#347), from 0; set each
+    /// frame the box is on `:` with a line typed.
+    peek_line: ?usize = null,
+    /// The text's scroll before the peek: back to it unless the line
+    /// was gone to.
+    peek_from: ?f64 = null,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -2062,6 +2074,8 @@ test {
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/go_to_line_test.zig");
+    _ = @import("view/tests/palette_prefix_test.zig");
+    _ = @import("view/palette_prefix.zig");
     _ = @import("view/tests/piping_test.zig");
     _ = @import("commands/snapshot_test.zig");
     _ = @import("view/tests/commands_test.zig");

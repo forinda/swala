@@ -117,8 +117,14 @@ in the window, with the window's size (Display) too, and a **Copy** button that 
   Replace all changes every match, one undo step per file; a file changed since the search is left alone and
   counted. At most 10,000 matches are listed.
 - **Undo and redo:** Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y. Each edit command is one step.
-- **The command palette:** Ctrl+Shift+P lists every command that needs no arguments by its title ("Select All
-  Matches", with its shortcut), filtered as you type.
+- **The palette:** one box, whose list the first character of what's typed picks, as VS Code's quick open:
+  nothing, the folder's files (Ctrl+P); `>` the commands (Ctrl+Shift+P: every command that needs no arguments by its
+  title, "Select All Matches", with its shortcut); `:` a line, `:12` or `:12:5` (Ctrl+G: the line shown as you type,
+  the caret moved on Enter, Escape scrolling back; past the end, the last line or the line's end); `@` the file's
+  symbols (Ctrl+Shift+O); `#` the workspace's (Ctrl+T); `?` these prefixes, one chosen opening its list. Each key
+  opens the box with its prefix typed, and typing or deleting one switches the list at once (a screen reader hears
+  the list's name). With no folder open, or no language server for `@` and `#`, the list's one row says so, and `:`
+  still goes to a line of the file shown. The other pickers (themes, fonts, profiles) are lists of their own.
 - **Context menus:** a right click on the text opens its menu at the pointer (Shift+F10 or the Menu key, under the
   text): Cut, Copy, Paste; Go to Definition, Find References, Rename Symbol…, Code Actions…, Format Document; Stage
   Change, Roll Back Change. A right click outside the selection moves the caret there first; one inside keeps it.
@@ -203,8 +209,8 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
 - **Signature help**: typing a character the server names (often `(` and `,`), or Ctrl+Shift+Space, shows the call's
   signature above the caret, the parameter you are on in bold. Typing goes on into the text; it follows the caret and
   hides when the server has nothing to say or on Escape.
-- **Symbols**: Ctrl+Shift+O lists the file's symbols in the palette, nested ones indented; Ctrl+T searches the
-  workspace's, asking the server again as you type. View › Outline shows the file's symbols in the side bar.
+- **Symbols**: Ctrl+Shift+O lists the file's symbols in the palette (`@`), nested ones indented; Ctrl+T searches the
+  workspace's (`#`), asking the server again as you type. View › Outline shows the file's symbols in the side bar.
 - **Inlay hints** (types, parameter names) the server offers for the lines shown are drawn muted after their line's
   end, not between characters yet; the `inlay_hints` setting (`false`) turns them off.
 - **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the

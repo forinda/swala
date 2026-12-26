@@ -84,7 +84,7 @@ test "quick open: a file already open keeps its selections" {
     try std.testing.expectEqual(.{ 4, 7 }, h.range(0));
 }
 
-test "quick open and the command palette are one at a time, each with its own list and an empty query" {
+test "quick open and the command palette are one at a time, each with its own list and its prefix (#347)" {
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -100,7 +100,7 @@ test "quick open and the command palette are one at a time, each with its own li
     try h.frame();
     try h.frame();
     try std.testing.expect(h.view.palette_open);
-    try std.testing.expectEqualStrings("", h.view.palette_query.items);
+    try std.testing.expectEqualStrings(">", h.view.palette_query.items);
     h.w.inject(.{ .text = .init("save") });
     try h.frame();
     _ = nodeOf(&h.ui, .label, "Save") orelse return error.TestExpectedCommands;
