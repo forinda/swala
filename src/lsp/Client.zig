@@ -396,6 +396,11 @@ caps: Capabilities = .{},
 /// cut at its length; empty when it gave none.
 server_info_buf: [96]u8 = undefined,
 server_info_len: usize = 0,
+/// typescript-language-server's `$/typescriptVersion` (#537): the
+/// tsserver it runs and where it found it; empty until it says.
+ts_version_buf: [max_ts_version]u8 = undefined,
+ts_version_len: usize = 0,
+ts_source: TsSource = .none,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
 /// Its stderr's read end when piped (#361), else -1.
@@ -1018,6 +1023,7 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             c.caps = capabilities(get(result, "capabilities") orelse .null, get(result, "positionEncoding") orelse
                 get(get(result, "capabilities") orelse .null, "positionEncoding") orelse .null);
             c.server_info_len = 0;
+            c.ts_version_len = 0;
             const si = get(result, "serverInfo") orelse .null;
             if (get(si, "name")) |n| if (n == .string and n.string.len > 0) {
                 var w: std.Io.Writer = .fixed(&c.server_info_buf);
@@ -1094,8 +1100,16 @@ fn answer(c: *Client, method: []const u8, id: std.json.Value, params: ?std.json.
 }
 
 fn notified(c: *Client, arena: std.mem.Allocator, method: []const u8, params: ?std.json.Value, out: *std.ArrayList(Heard)) error{OutOfMemory}!void {
-    _ = c;
     const p = params orelse return;
+    if (std.mem.eql(u8, method, "$/typescriptVersion")) {
+        // Whole characters, one line: a server's text is untrusted.
+        const v = stringOf(p, "version", max_ts_version) orelse "";
+        c.ts_version_len = lineOf(v);
+        @memcpy(c.ts_version_buf[0..c.ts_version_len], v[0..c.ts_version_len]);
+        const src = stringOf(p, "source", 16) orelse "";
+        c.ts_source = std.meta.stringToEnum(TsSource, src) orelse if (std.mem.eql(u8, src, "user-setting")) .user_setting else .none;
+        return;
+    }
     if (std.mem.eql(u8, method, "textDocument/publishDiagnostics")) {
         const uri = get(p, "uri") orelse return;
         if (uri != .string) return;
@@ -1147,6 +1161,18 @@ fn notified(c: *Client, arena: std.mem.Allocator, method: []const u8, params: ?s
         const text = if (m == .string) m.string[0..@min(m.string.len, 1024)] else "";
         if (serious) log.info("server: {s}", .{text}) else log.debug("server: {s}", .{text});
     }
+}
+
+/// Longest `$/typescriptVersion` version kept.
+pub const max_ts_version = 32;
+
+/// Where typescript-language-server found its tsserver.
+pub const TsSource = enum { none, workspace, user_setting, bundled };
+
+/// The tsserver's version and source, once the server said (#537).
+pub fn typescriptVersion(c: *const Client) ?struct { []const u8, TsSource } {
+    if (c.ts_version_len == 0) return null;
+    return .{ c.ts_version_buf[0..c.ts_version_len], c.ts_source };
 }
 
 /// What the server said it is, "zls 0.15.0"; empty when it didn't.
@@ -2490,4 +2516,31 @@ test "initialize (#317): the server's name and version from serverInfo, whole ch
     const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"capabilities\":{{}},\"serverInfo\":{{\"name\":\"zls\",\"version\":\"0.15.0\\nx\"}}}}}}", .{init_.object.get("id").?.integer});
     try testing.expectEqualStrings("zls 0.15.0", r.c.serverInfo());
+}
+
+test "$/typescriptVersion (#537): the version and where it comes from, on one line, bounded; a new initialize forgets it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project", null);
+    try r.pump();
+    const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"capabilities\":{{}}}}}}", .{init_.object.get("id").?.integer});
+    try testing.expect(r.c.typescriptVersion() == null);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":\"5.9.3\",\"source\":\"workspace\"}}}}", .{});
+    const v = r.c.typescriptVersion().?;
+    try testing.expectEqualStrings("5.9.3", v[0]);
+    try testing.expectEqual(TsSource.workspace, v[1]);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":\"5.9.3\",\"source\":\"user-setting\"}}}}", .{});
+    try testing.expectEqual(TsSource.user_setting, r.c.typescriptVersion().?[1]);
+    // A control character ends it; an unknown source is none.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":\"6.0\\u001b[2J\",\"source\":\"elsewhere\"}}}}", .{});
+    try testing.expectEqualStrings("6.0", r.c.typescriptVersion().?[0]);
+    try testing.expectEqual(TsSource.none, r.c.typescriptVersion().?[1]);
+    // Too long: cut to max_ts_version; not a string or empty: forgotten.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":\"{s}\",\"source\":\"bundled\"}}}}", .{@as([100]u8, @splat('9'))});
+    try testing.expectEqual(max_ts_version, r.c.typescriptVersion().?[0].len);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":7}}}}", .{});
+    try testing.expect(r.c.typescriptVersion() == null);
 }

@@ -3349,8 +3349,21 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
     defer arena.deinit();
     const a = arena.allocator();
     const ts = (try parse(a, @embedFile("built_in_typescript"), "typescript", "/usr/share/swala/plugins/typescript", .distribution, "0.5.0")).?;
-    try testing.expectEqual(4, ts.language_servers.len);
-    for (ts.language_servers) |sv| {
+    try testing.expectEqual(8, ts.language_servers.len);
+    // #537: TypeScript 7's native tsc for each language, its package
+    // pinned whole (tsc reads the lib files beside it), no Node.
+    for (ts.language_servers[4..], [_][]const u8{ "typescript", "typescriptreact", "javascript", "javascriptreact" }) |sv, lang| {
+        try testing.expectEqualStrings(lang, sv.language);
+        try testing.expect(std.mem.startsWith(u8, sv.name, "typescript-7"));
+        try testing.expectEqualStrings("tsc7", std.fs.path.basename(sv.command[0]));
+        try testing.expectEqualStrings("--lsp", sv.command[1]);
+        try testing.expectEqual(null, sv.runtime);
+        if (@import("lsp/download.zig").system != null) {
+            try testing.expectEqualStrings("package/lib/tsc", sv.download.?.program);
+            try testing.expect(sv.download.?.whole);
+        }
+    }
+    for (ts.language_servers[0..4]) |sv| {
         // With no pinned download for this system (Windows), the command
         // stays a name looked up on PATH.
         const want = if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/typescript/bin/typescript-language-server" else "typescript-language-server";
@@ -3399,7 +3412,7 @@ test "built-in plugins (#105): a distribution's plugin downloads its servers int
     defer testing.allocator.free(want);
     if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
     // #359: TypeScript downloaded with it, every server its fallback.
-    if (@import("lsp/download.zig").system != null) for (p.language_servers) |s| {
+    if (@import("lsp/download.zig").system != null) for (p.language_servers[0..4]) |s| {
         try testing.expectEqualStrings("typescript", s.download.?.with[0].name);
         try testing.expectEqualStrings("${download:typescript}/lib/tsserver.js", s.settings.?.object.get("tsserver").?.object.get("fallbackPath").?.string);
     };

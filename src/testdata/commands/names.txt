@@ -95,6 +95,7 @@ review_changes
 save
 select_font
 select_theme
+select_typescript_version
 select_ui_font
 show_about
 show_accessibility_help

@@ -339,6 +339,8 @@ pub const Server = struct {
     progress_title_len: usize = 0,
     /// Its plugin settings as last given (#268), hashed.
     settings_hash: u64 = 0,
+    /// What it was started with (`startHash`, #537): a change restarts it.
+    start_hash: u64 = 0,
     client: Client,
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
@@ -1305,6 +1307,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         .from = fromText(set.binary),
     } };
     errdefer sv.client.deinit();
+    sv.start_hash = try startHash(s.gpa, set);
     // Configured before it's listed: a failure leaves nothing behind.
     try s.configure(sv);
     s.servers.appendAssumeCapacity(sv);
@@ -1315,6 +1318,19 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
 /// whose settings differ is given them, and told when it runs. An
 /// add-on no longer set (its plugin off, #403) is stopped.
 pub fn reconfigure(s: *Servers, sources: ?*zui.Sources) error{OutOfMemory}!void {
+    // #537: a main server's command or settings changed: all start again
+    // as they are now (`restart`), each when its files next flush.
+    // ponytail: every server restarts for one's change; per server when
+    // settings change often.
+    for (s.servers.items) |sv| if (sv.add_on == null) {
+        const entry = for (s.config.language_servers) |ls| {
+            if (std.mem.eql(u8, ls.language, sv.language)) break ls;
+        } else null;
+        // The built-in zls (no entry for zig): still one while nothing
+        // sets zig and its plugin isn't off.
+        const now = if (entry) |ls| setOf(ls) else if (sv.builtin and !Config.contains(s.config.disabled, "zig") and !s.config.zig_off) Set{ .language = "zig", .command = zls, .builtin = true } else null;
+        if (now == null or try startHash(s.gpa, now.?) != sv.start_hash) return s.restart(sources);
+    };
     var i: usize = 0;
     while (i < s.servers.items.len) {
         const sv = s.servers.items[i];
@@ -1466,6 +1482,11 @@ pub const Shown = struct {
     name: []const u8,
     /// Its path, state, where `binary` was set and its variables.
     details: []const u8,
+    /// typescript-language-server's tsserver, "TS 5.9.3" (#537); null
+    /// for other servers and until it says.
+    ts: ?[]const u8 = null,
+    /// Where that tsserver comes from, in words.
+    ts_details: []const u8 = "",
 };
 
 pub fn shownFor(s: *Servers, arena: std.mem.Allocator, doc: *const Document) error{OutOfMemory}!?Shown {
@@ -1486,7 +1507,22 @@ pub fn shownFor(s: *Servers, arena: std.mem.Allocator, doc: *const Document) err
     w.writer.print("{s} language server: {s}, {s}", .{ sv.language, program, state }) catch return error.OutOfMemory;
     if (sv.tool.from.len > 0) w.writer.print(", set in {s}", .{sv.tool.from}) catch return error.OutOfMemory;
     for (sv.tool.env, 0..) |v, i| w.writer.print("{s}{s}{s}", .{ if (i == 0) "; its variables: " else ", ", v.name, if (v.value == null) " (unset)" else "" }) catch return error.OutOfMemory;
-    return .{ .name = std.fs.path.basename(program), .details = w.written() };
+    var shown: Shown = .{ .name = std.fs.path.basename(program), .details = w.written() };
+    if (sv.client.typescriptVersion()) |t| {
+        shown.ts = try std.fmt.allocPrint(arena, "TS {s}", .{t[0]});
+        shown.ts_details = try std.fmt.allocPrint(arena, "TypeScript {s}: {s}", .{ t[0], switch (t[1]) {
+            .workspace => "the project's (node_modules/typescript)",
+            .bundled => "swala's",
+            .user_setting => "tsserver.path in the settings",
+            .none => "from the language server",
+        } });
+    } else if (std.mem.eql(u8, shown.name, "tsc7") or std.mem.eql(u8, shown.name, "tsc") and sv.argv.len > 1 and std.mem.eql(u8, sv.argv[1], "--lsp")) {
+        // TypeScript 7's own server says no version: the plugin's
+        // `tsc7`, or a `tsc --lsp` (the project's).
+        shown.ts = "TS 7";
+        shown.ts_details = if (shown.name.len == 4) "TypeScript 7: swala's native tsc" else "TypeScript 7: the project's native tsc";
+    }
+    return shown;
 }
 
 /// Takes care of a server that died: its fds unwatched, its
@@ -2142,11 +2178,7 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
             if (std.mem.eql(u8, n, ls.language)) break true;
         } else false else false;
         if (!hit) continue;
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
-        // A binary alone: Zig's built-in zls run its way, else its path.
-        const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
-        const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
+        return setOf(ls);
     }
     for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
     // The zig plugin turned off: its zls too, this being its stand-in.
@@ -2154,6 +2186,42 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
     const l = o.language orelse return null;
     if (!std.mem.eql(u8, l.names[0], "zig")) return null;
     return .{ .language = "zig", .command = zls, .builtin = true };
+}
+
+/// The server `ls` sets, as `setFor` starts it.
+fn setOf(ls: @import("../config.zig").LanguageServer) ?Set {
+    {
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
+        // A binary alone: Zig's built-in zls run its way, else its path.
+        const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
+        const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
+    }
+}
+
+/// What `set` starts with: its command, binary and settings, hashed.
+fn startHash(gpa: std.mem.Allocator, set: Set) error{OutOfMemory}!u64 {
+    var h: std.hash.Wyhash = .init(0);
+    for (0..set.argvLen()) |i| {
+        h.update(set.arg(i));
+        h.update(&.{0});
+    }
+    if (set.binary) |b| {
+        h.update(b.path orelse "");
+        h.update(&.{ 0, @intFromBool(b.ignore_system_path) });
+        for (b.env) |v| {
+            h.update(v.name);
+            h.update(&.{0});
+            h.update(v.value orelse "\x00null");
+            h.update(&.{0});
+        }
+    }
+    if (set.settings) |v| {
+        const text = try std.json.Stringify.valueAlloc(gpa, v, .{});
+        defer gpa.free(text);
+        h.update(text);
+    }
+    return h.final();
 }
 
 /// As config.json's `file_types`: an extension with its dot (any case),
@@ -4074,4 +4142,87 @@ test "add-ons (#481 review): one no longer among a file's add-ons lets the file 
     try testing.expectEqual(1, r.count("textDocument/didClose"));
     try testing.expectEqual(0, r.s.servers.items[0].docs.items.len);
     try testing.expectEqual(0, only(&o.doc.editor.decorations, "lsp:css:one:s").len);
+}
+
+test "shownFor (#537): typescript-language-server's tsserver version and where it comes from" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(
+        \\{ "language_servers": { "typescript": { "command": ["tls"], "file_types": [".ts"] } } }
+    );
+    defer r.deinit();
+    const o = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{}}");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(null, (try r.s.shownFor(arena.allocator(), &o.doc)).?.ts);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":\"5.9.3\",\"source\":\"workspace\"}}}}", .{});
+    const shown = (try r.s.shownFor(arena.allocator(), &o.doc)).?;
+    try testing.expectEqualStrings("TS 5.9.3", shown.ts.?);
+    try testing.expectEqualStrings("TypeScript 5.9.3: the project's (node_modules/typescript)", shown.ts_details);
+}
+
+test "reconfigure (#537): a server whose command or settings changed starts again with them; unchanged, it's left running" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(
+        \\{ "language_servers": { "typescript": { "command": ["tls"], "file_types": [".ts"], "settings": { "tsserver": { "fallbackPath": "/a" } } } } }
+    );
+    defer r.deinit();
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{}}");
+    try testing.expectEqual(1, r.count("initialize"));
+    // The same settings read again: nothing restarts.
+    try r.s.reconfigure(null);
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("initialize"));
+    r.config.deinit();
+    r.config = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "typescript": { "command": ["tls"], "file_types": [".ts"], "settings": { "tsserver": { "fallbackPath": "/a", "path": "/b" } } } } }
+    , "config.json");
+    try r.s.reconfigure(null);
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expectEqual(2, r.count("initialize"));
+    const opts = (try r.last("initialize")).object.get("params").?.object.get("initializationOptions").?;
+    try testing.expectEqualStrings("/b", opts.object.get("tsserver").?.object.get("path").?.string);
+}
+
+test "shownFor (#537): the typescript plugin's tsc7 is TypeScript 7" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(
+        \\{ "language_servers": { "typescript": { "command": ["/opt/tsc7", "--lsp", "--stdio"], "file_types": [".ts"] } } }
+    );
+    defer r.deinit();
+    const o = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const shown = (try r.s.shownFor(arena.allocator(), &o.doc)).?;
+    try testing.expectEqualStrings("TS 7", shown.ts.?);
+    try testing.expectEqualStrings("TypeScript 7: swala's native tsc", shown.ts_details);
+}
+
+test "reconfigure (#537 review): the built-in zls is compared too: unchanged it runs on, turned off it stops" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    _ = try r.open("a.zig", "const a = 1;\n");
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{}}");
+    try r.s.reconfigure(null);
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("initialize"));
+    try testing.expectEqual(1, r.s.servers.items.len);
+    r.config.deinit();
+    r.config = try Config.parse(testing.allocator, "{ \"language_servers\": { \"zig\": null } }", "config.json");
+    try r.s.reconfigure(null);
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expectEqual(0, r.s.servers.items.len);
+    try testing.expectEqual(1, r.count("initialize"));
 }
