@@ -81,6 +81,19 @@ node_download: ?@import("download.zig").Download = runtime_.node,
 /// The Output panel's store (#361): each server's stderr goes to its
 /// channel (`channelOf`). The app's; none in most tests.
 output: ?*output_.Output = null,
+/// Whether the folder open is trusted (#152; the app's): JSON schemas
+/// come from the web only then (#505).
+trusted: bool = false,
+/// Where schemas fetched from the web are kept (#505,
+/// `<cache>/swala/schemas`); null: none kept.
+schema_cache: ?[]const u8 = null,
+/// swala's installed folders a `file:` schema may be in besides the
+/// folder (#505: the plugins' folders).
+schema_share: []const []const u8 = &.{},
+/// How a schema is fetched (#505): the frame's `fetch`; a test's own.
+fetcher: ?*const fn (*zui.Ui.Frame, zui.net.Request) zui.net.FetchError!u32 = null,
+/// Schemas being fetched for servers (#505), answered when they come.
+schema_waits: std.ArrayList(SchemaWait) = .empty,
 /// The Node found for servers that want one, once per folder (#259).
 node: union(enum) { unknown, none, found: []u8 } = .unknown,
 /// Find references (#261): the request waiting, and the places once in.
@@ -341,6 +354,9 @@ pub const Server = struct {
     settings_hash: u64 = 0,
     /// What it was started with (`startHash`, #537): a change restarts it.
     start_hash: u64 = 0,
+    /// Takes swala's JSON schemas (#505): `handledSchemaProtocols: []`
+    /// and its settings made VS Code's (`jsonSettings`).
+    json_schemas: bool = false,
     client: Client,
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
@@ -391,6 +407,8 @@ pub fn deinit(s: *Servers) void {
         s.freeServer(sv);
     }
     s.servers.deinit(s.gpa);
+    for (s.schema_waits.items) |w| w.free(s.gpa);
+    s.schema_waits.deinit(s.gpa);
     if (s.hover.text) |t| s.gpa.free(t);
     s.completion.free();
     s.refs.free();
@@ -520,6 +538,10 @@ fn stopServer(s: *Servers, sv: *Server, sources: ?*zui.Sources, ms: u32) void {
 }
 
 fn freeServer(s: *Servers, sv: *Server) void {
+    var w: usize = 0;
+    while (w < s.schema_waits.items.len) {
+        if (s.schema_waits.items[w].sv == sv) s.schema_waits.swapRemove(w).free(s.gpa) else w += 1;
+    }
     for (sv.docs.items) |*e| e.lsp.deinit(s.gpa);
     sv.docs.deinit(s.gpa);
     sv.client.deinit();
@@ -559,6 +581,12 @@ pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
             for (heard.items) |h| try s.apply(sv, f, h);
         }
         if (fd.fd == sv.watched_to and sv.client.state != .dead) sv.client.writable();
+    };
+    for (f.fetched) |done| for (s.schema_waits.items, 0..) |w, i| if (w.fetch == done.id) {
+        const taken = s.schema_waits.swapRemove(i);
+        defer taken.free(s.gpa);
+        try s.fetchedSchema(taken, done.result);
+        break;
     };
     for (s.servers.items) |sv| s.mourn(sv, f);
     s.takeErrors();
@@ -1201,7 +1229,7 @@ pub fn addOnsFor(config: *const Config, o: *const Files.Open, buf: *[max_beside]
         if (n == buf.len) break;
         if (!takes(ls, o)) continue;
         const command = ls.command orelse continue;
-        buf[n] = .{ .language = ls.language, .command = command, .settings = ls.settings, .bundled = command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .add_on = ls.add_on_name };
+        buf[n] = .{ .language = ls.language, .command = command, .settings = ls.settings, .bundled = command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .add_on = ls.add_on_name, .json_schemas = ls.json_schemas };
         n += 1;
     }
     return buf[0..n];
@@ -1288,6 +1316,14 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer freeVars(s.gpa, vars);
     var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
+    // #505: it fetches no schema itself, whatever its settings say: it
+    // asks swala (`vscode/content`), which keeps to the folder's trust.
+    if (set.json_schemas) {
+        if (init_options == null) init_options = try copyValue(s.gpa, .{ .object = .empty });
+        const o = &init_options.?;
+        if (o.value != .object) o.value = .{ .object = .empty };
+        try o.value.object.put(o.arena.allocator(), "handledSchemaProtocols", .{ .array = .init(o.arena.allocator()) });
+    }
     // #359: `${download:<name>}` the folder of a package the download
     // brings, beside the program it puts in place: the command's, never
     // `binary.path`'s (#379 review: the packages stay where it put them).
@@ -1299,7 +1335,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer s.gpa.free(hint);
     const dl: ?Download = if (set.download) |d| try download.copy(s.gpa, d) else null;
     errdefer if (dl) |d| download.free(s.gpa, d);
-    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .client = .init(s.gpa), .tool = .{
+    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .json_schemas = set.json_schemas, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -1307,6 +1343,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         .from = fromText(set.binary),
     } };
     errdefer sv.client.deinit();
+    sv.client.schemas = set.json_schemas;
     sv.start_hash = try startHash(s.gpa, set);
     // Configured before it's listed: a failure leaves nothing behind.
     try s.configure(sv);
@@ -1371,7 +1408,8 @@ fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
     } else return else for (s.config.language_servers) |ls| {
         if (std.mem.eql(u8, ls.language, sv.language)) break ls;
     } else return;
-    const v = try s.config.serverSettings(a, ls);
+    const given = try s.config.serverSettings(a, ls);
+    const v = if (sv.json_schemas) try jsonSettings(a, given, try s.schemaMap(a, ls)) else given;
     const h = if (v) |x| std.hash.Wyhash.hash(0, try std.json.Stringify.valueAlloc(a, x, .{})) else 0;
     if (h == sv.settings_hash) return;
     try sv.client.configure(v);
@@ -1668,6 +1706,215 @@ fn sync(s: *Servers, sv: *Server, doc: *Document) error{OutOfMemory}!void {
         e.disk = doc.disk;
         try sv.client.didSave(&e.lsp);
     }
+}
+
+/// The most schemas fetched at once for the servers (#505).
+pub const max_schema_waits = 64;
+
+/// A schema being fetched for a server's `vscode/content` (#505).
+const SchemaWait = struct {
+    sv: *Server,
+    /// The server's process: another run's request isn't answered.
+    pid: ?i32,
+    id: union(enum) { int: i64, text: []u8 },
+    uri: []u8,
+    fetch: u32,
+    /// The cache's copy past `schemas.fresh_s`, answered when fetching fails.
+    stale: ?[]u8 = null,
+
+    fn idValue(w: *const SchemaWait) std.json.Value {
+        return switch (w.id) {
+            .int => |n| .{ .integer = n },
+            .text => |t| .{ .string = t },
+        };
+    }
+
+    fn free(w: SchemaWait, gpa: std.mem.Allocator) void {
+        if (w.id == .text) gpa.free(w.id.text);
+        gpa.free(w.uri);
+        if (w.stale) |t| gpa.free(t);
+    }
+};
+
+/// What `schemas.decide` is told, the folder and swala's folders as real
+/// paths (documents' URIs are their real targets), in `a`.
+fn schemaCtx(s: *const Servers, a: std.mem.Allocator) error{OutOfMemory}!schemas.Ctx {
+    const real = struct {
+        fn of(sv: *const Servers, al: std.mem.Allocator, p: []const u8) error{OutOfMemory}![]const u8 {
+            return std.Io.Dir.cwd().realPathFileAlloc(sv.files.io, p, al) catch |e| switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => p,
+            };
+        }
+    }.of;
+    const share = try a.alloc([]const u8, s.schema_share.len);
+    for (s.schema_share, share) |p, *o| o.* = try real(s, a, p);
+    return .{ .root = try real(s, a, s.root), .trusted = s.trusted, .share = share };
+}
+
+fn frameFetch(f: *zui.Ui.Frame, req: zui.net.Request) zui.net.FetchError!u32 {
+    return f.fetch(req);
+}
+
+// ponytail: a file's or the cache's schema (up to 8 MiB) read on the
+// frame, and every answer queued whole; a worker and a byte budget a
+// frame if many big schemas stall frames.
+// ponytail: the web's addresses aren't checked (loopback, private): a
+// trusted folder may reach them, as its servers can; zui's Net would
+// need to resolve and connect to the address checked. A file from
+// outside the folder rides on its trust: `vscode/content` doesn't say
+// which document asked.
+/// A schema's content asked for (#505): swala's own, a file in the folder
+/// or swala's folders, the web (cached) only in a trusted folder.
+fn schemaContent(s: *Servers, sv: *Server, f: *zui.Ui.Frame, id: std.json.Value, uri: []const u8) error{OutOfMemory}!void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const ctx = try s.schemaCtx(arena.allocator());
+    switch (schemas.decide(&buf, uri, ctx)) {
+        .own => |o| {
+            const t = try own_schemas.text(s.gpa, o);
+            defer s.gpa.free(t);
+            try sv.client.answerContent(id, t);
+        },
+        .file => |p| switch (try schemas.readFile(s.gpa, s.files.io, p, ctx)) {
+            .text => |t| {
+                defer s.gpa.free(t);
+                try sv.client.answerContent(id, t);
+            },
+            .refused => |why| try sv.client.refuseContent(id, why),
+        },
+        .refused => |why| try sv.client.refuseContent(id, why),
+        .web => {
+            const cache: schemas.Cache = .{ .dir = s.schema_cache };
+            const now_s: i64 = @intCast(@divFloor(std.Io.Clock.real.now(s.files.io).nanoseconds, std.time.ns_per_s));
+            const got = try cache.read(s.gpa, s.files.io, uri, now_s);
+            if (got) |g| if (g.fresh) {
+                defer s.gpa.free(g.text);
+                return sv.client.answerContent(id, g.text);
+            };
+            // Owned by the wait once it's listed; until then freed here, once.
+            var stale: ?[]u8 = if (got) |g| g.text else null;
+            defer if (stale) |t| s.gpa.free(t);
+            if (s.schema_waits.items.len >= max_schema_waits)
+                return if (stale) |t| sv.client.answerContent(id, t) else sv.client.refuseContent(id, "Too many schemas are being fetched; it's asked again later");
+            // Room and copies first: a fetch started is always waited for.
+            try s.schema_waits.ensureUnusedCapacity(s.gpa, 1);
+            const owned_uri = try s.gpa.dupe(u8, uri);
+            errdefer s.gpa.free(owned_uri);
+            const wid: @FieldType(SchemaWait, "id") = if (id == .integer) .{ .int = id.integer } else .{ .text = try s.gpa.dupe(u8, id.string) };
+            errdefer if (wid == .text) s.gpa.free(wid.text);
+            const fetch = s.fetcher orelse frameFetch;
+            const headers = [_]zui.net.Header{.{ .name = "Accept", .value = "application/schema+json, application/json" }};
+            const fid = fetch(f, .{
+                .url = uri,
+                .headers = &headers,
+                .timeouts = .{ .connect_ms = 15_000, .idle_ms = 30_000, .total_ms = 60_000 },
+                .limits = .{ .body_bytes = schemas.max_schema },
+            }) catch |e| {
+                s.gpa.free(owned_uri);
+                if (wid == .text) s.gpa.free(wid.text);
+                if (stale) |t| return sv.client.answerContent(id, t);
+                var why: [160]u8 = undefined;
+                return sv.client.refuseContent(id, std.fmt.bufPrint(&why, "The schema can't be fetched: {t}", .{e}) catch "The schema can't be fetched");
+            };
+            s.schema_waits.appendAssumeCapacity(.{ .sv = sv, .pid = sv.client.pid, .id = wid, .uri = owned_uri, .fetch = fid, .stale = stale });
+            stale = null;
+        },
+    }
+}
+
+/// A schema fetched for `w` (#505): kept and answered, or its stale copy,
+/// or refused saying why.
+fn fetchedSchema(s: *Servers, w: SchemaWait, result: zui.net.Error!zui.net.Response) error{OutOfMemory}!void {
+    // Its server still running the same process.
+    const live = for (s.servers.items) |x| {
+        if (x == w.sv) break x.client.state != .dead and x.client.pid == w.pid;
+    } else false;
+    if (!live) return;
+    if (!s.trusted) return w.sv.client.refuseContent(w.idValue(), "Remote schemas are fetched only in a trusted folder: trust this folder to have swala fetch it");
+    var why_buf: [200]u8 = undefined;
+    const why: []const u8 = if (result) |res| blk: {
+        // An https schema redirected to http isn't taken: anyone between
+        // could have written it.
+        const down = startsIgnoreCase(w.uri, "https:") and !startsIgnoreCase(res.url, "https:");
+        if (down) break :blk "The schema's https address redirected to http; not taken";
+        if (!res.ok()) break :blk std.fmt.bufPrint(&why_buf, "Fetching the schema failed: HTTP {d}", .{res.status}) catch "Fetching the schema failed";
+        (schemas.Cache{ .dir = s.schema_cache }).write(s.files.io, w.uri, res.body);
+        return w.sv.client.answerContent(w.idValue(), res.body);
+    } else |e| std.fmt.bufPrint(&why_buf, "Fetching the schema failed: {t}", .{e}) catch "Fetching the schema failed";
+    if (w.stale) |t| return w.sv.client.answerContent(w.idValue(), t);
+    try w.sv.client.refuseContent(w.idValue(), why);
+}
+
+fn startsIgnoreCase(t: []const u8, prefix: []const u8) bool {
+    return t.len >= prefix.len and std.ascii.eqlIgnoreCase(t[0..prefix.len], prefix);
+}
+
+/// swala's own schemas and the files they're for (#505): patterns as VS
+/// Code's JSON service reads them (`**/` before each).
+const own_associations = [_]struct { own: schemas.Own, files: []const []const u8 }{
+    .{ .own = .config, .files = &.{ "swala/config.json", ".swala/config.json" } },
+    .{ .own = .keymap, .files = &.{ "swala/keymap.json", ".swala/keymap.json" } },
+    .{ .own = .plugin, .files = &.{"swala/plugins/*/plugin.json"} },
+    .{ .own = .launch, .files = &.{".swala/launch.json"} },
+    .{ .own = .theme, .files = &.{ "swala/themes/*.json", ".swala/themes/*.json" } },
+};
+
+/// A JSON server's settings (#505), as VS Code's JSON server reads them
+/// from didChangeConfiguration: validation and formatting on, `json.schemas`
+/// (globs to URLs) as its `[{ fileMatch, url }]`, then swala's own.
+/// The `json.schemas` setting of `ls`'s plugin (#505), for each of its
+/// servers that takes schemas (json's and jsonc's): null when it has none.
+fn schemaMap(s: *const Servers, a: std.mem.Allocator, ls: @import("../config.zig").LanguageServer) error{OutOfMemory}!?std.json.Value {
+    const id = ls.plugin orelse return null;
+    for (s.config.enabled) |p| if (std.mem.eql(u8, p.id, id)) {
+        for (p.settings.properties) |*st| if (std.mem.eql(u8, st.key, "json.schemas"))
+            return try Config.jsonOf(a, s.config.setting(st));
+    };
+    return null;
+}
+
+pub fn jsonSettings(a: std.mem.Allocator, given: ?std.json.Value, map: ?std.json.Value) error{OutOfMemory}!?std.json.Value {
+    var root: std.json.ObjectMap = .empty;
+    if (given) |g| if (g == .object) {
+        var it = g.object.iterator();
+        while (it.next()) |e| try root.put(a, e.key_ptr.*, e.value_ptr.*);
+    };
+    var json: std.json.ObjectMap = .empty;
+    const before = if (root.get("json")) |j| j else std.json.Value.null;
+    if (before == .object) {
+        var it = before.object.iterator();
+        while (it.next()) |e| try json.put(a, e.key_ptr.*, e.value_ptr.*);
+    }
+    // On unless the settings turn them off; their other keys kept.
+    inline for (.{ "validate", "format" }) |name| {
+        var on: std.json.ObjectMap = .empty;
+        if (json.get(name)) |o| if (o == .object) {
+            var it = o.object.iterator();
+            while (it.next()) |e| try on.put(a, e.key_ptr.*, e.value_ptr.*);
+        };
+        if (on.get("enable") == null) try on.put(a, "enable", .{ .bool = true });
+        try json.put(a, name, .{ .object = on });
+    }
+    var list: std.json.Array = .init(a);
+    if (map) |m| if (m == .object) {
+        var it = m.object.iterator();
+        while (it.next()) |e| if (e.value_ptr.* == .string) try list.append(try association(a, &.{e.key_ptr.*}, e.value_ptr.string));
+    };
+    for (own_associations) |o| try list.append(try association(a, o.files, o.own.uri()));
+    try json.put(a, "schemas", .{ .array = list });
+    try root.put(a, "json", .{ .object = json });
+    return .{ .object = root };
+}
+
+fn association(a: std.mem.Allocator, files: []const []const u8, url: []const u8) error{OutOfMemory}!std.json.Value {
+    var fm: std.json.Array = .init(a);
+    for (files) |f| try fm.append(.{ .string = f });
+    var o: std.json.ObjectMap = .empty;
+    try o.put(a, "fileMatch", .{ .array = fm });
+    try o.put(a, "url", .{ .string = url });
+    return .{ .object = o };
 }
 
 fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutOfMemory}!void {
@@ -1986,6 +2233,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             const one = [_]Client.FileEdit{.{ .uri = (s.entryOf(asked.doc) orelse return)[1].lsp.uri, .edits = edits }};
             if (try s.applyEditSaving(sv, f.arena, .{ .files = &one }, false, asked.author)) |why| s.notice = .{ .severity = .warning, .text = why };
         },
+        .content => |c| try s.schemaContent(sv, f, c.id, c.uri),
         .progress => |pg| {
             const token = sv.progress_token[0..sv.progress_token_len];
             switch (pg.kind) {
@@ -2109,6 +2357,8 @@ pub const Set = struct {
     runtime: ?runtime_.Kind = null,
     /// An add-on's `<plugin>:<server>` (#403).
     add_on: ?[]const u8 = null,
+    /// Takes swala's JSON schemas (#505).
+    json_schemas: bool = false,
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -2129,6 +2379,8 @@ const runtime_ = @import("runtime.zig");
 pub const Download = @import("download.zig").Download;
 const output_ = @import("../output.zig");
 const download = @import("download.zig");
+const schemas = @import("schemas.zig");
+const own_schemas = @import("../schemas.zig");
 
 /// Where a `binary` came from, as the status bar says it.
 fn fromText(b: ?Binary) []const u8 {
@@ -2191,11 +2443,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
 /// The server `ls` sets, as `setFor` starts it.
 fn setOf(ls: @import("../config.zig").LanguageServer) ?Set {
     {
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas };
         // A binary alone: Zig's built-in zls run its way, else its path.
         const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
         const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas };
     }
 }
 
@@ -2290,10 +2542,13 @@ const Rig = struct {
     s: Servers,
     clock: i64 = 0,
     arena: std.heap.ArenaAllocator,
+    /// The next frame's answered fetches (#505).
+    fetched: []const zui.net.Fetched = &.{},
 
     fn init(r: *Rig, config: []const u8) !void {
         const gpa = testing.allocator;
         r.tmp = testing.tmpDir(.{});
+        r.fetched = &.{};
         r.config = try Config.parse(gpa, config, "config.json");
         r.set = .init(gpa, &@import("../theme.zig").Theme.dark);
         r.files = .{ .gpa = gpa, .io = testing.io, .dir = r.tmp.dir, .wake = .{ .ctx = r, .call = struct {
@@ -2337,6 +2592,8 @@ const Rig = struct {
         var fds: std.ArrayList(zui.Sources.Fd) = .empty;
         for (r.s.servers.items) |sv| if (sv.watched_from >= 0) try fds.append(r.arena.allocator(), .{ .fd = sv.watched_from, .ready = .{ .readable = true } });
         fr.fds = fds.items;
+        fr.fetched = r.fetched;
+        r.fetched = &.{};
         try r.s.poll(&fr);
         try r.s.flush(&fr);
         try fr.end();
@@ -2378,6 +2635,18 @@ const Rig = struct {
     fn send(r: *Rig, comptime fmt: []const u8, args: anytype) !void {
         try r.f.send(try std.fmt.allocPrint(r.arena.allocator(), fmt, args));
         try r.frame(0);
+    }
+
+    /// The last answer to the server's request `id` (#505).
+    fn answerTo(r: *Rig, id: i64) !std.json.Value {
+        var i = r.f.seen.items.len;
+        while (i > 0) {
+            i -= 1;
+            const m = r.f.seen.items[i];
+            if (m.object.get("method") != null) continue;
+            if (m.object.get("id")) |x| if (x == .integer and x.integer == id) return m;
+        }
+        return error.NotSent;
     }
 };
 
@@ -3706,6 +3975,87 @@ test "a server's stderr (#361): taken each frame into its Output channel, \"<pro
     try testing.expectEqual(0, sv.client.errors.items.len);
 }
 
+test "JSON schemas (#505): handledSchemaProtocols [] whatever its settings; validation and swala's own schemas pushed; vscode/content from swala's own, a file in the folder, the web only when trusted (cached)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
+        \\{ "handledSchemaProtocols": ["https", "http", "file"], "provideFormatter": true }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "json", .command = &.{ "vscode-json-language-server", "--stdio" }, .file_types = &.{".json"}, .plugin = "json", .settings = settings, .json_schemas = true },
+    };
+    r.config.language_servers = &servers;
+    try r.tmp.dir.createDirPath(testing.io, "cache");
+    var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
+    r.s.schema_cache = try std.fmt.bufPrint(&cache_buf, "{s}/cache", .{r.s.root});
+    const Fetches = struct {
+        var asked: usize = 0;
+        fn fetch(_: *zui.Ui.Frame, req: zui.net.Request) zui.net.FetchError!u32 {
+            asked += 1;
+            std.debug.assert(req.limits.body_bytes == schemas.max_schema);
+            return 70 + @as(u32, @intCast(asked));
+        }
+    };
+    Fetches.asked = 0;
+    r.s.fetcher = Fetches.fetch;
+    _ = try r.open("a.json", "{}");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "s.json", .data = "{\"type\":\"object\"}" });
+    try r.answerInit(caps);
+    const init_ = try r.last("initialize");
+    const opts = init_.object.get("params").?.object.get("initializationOptions").?.object;
+    try testing.expectEqual(0, opts.get("handledSchemaProtocols").?.array.items.len);
+    try testing.expect(opts.get("provideFormatter").?.bool);
+    const conf = (try r.last("workspace/didChangeConfiguration")).object.get("params").?.object.get("settings").?.object.get("json").?.object;
+    try testing.expect(conf.get("validate").?.object.get("enable").?.bool);
+    var own: usize = 0;
+    for (conf.get("schemas").?.array.items) |a| {
+        if (std.mem.eql(u8, a.object.get("url").?.string, "swala://schemas/config.json")) {
+            own += 1;
+            try testing.expectEqualStrings("swala/config.json", a.object.get("fileMatch").?.array.items[0].string);
+        }
+    }
+    try testing.expectEqual(1, own);
+    // swala's own.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"vscode/content\",\"params\":[\"swala://schemas/config.json\"]}}", .{});
+    try testing.expect(std.mem.indexOf(u8, (try r.answerTo(40)).object.get("result").?.string, "swala config.json") != null);
+    // A file in the folder.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"vscode/content\",\"params\":[\"file://{s}/s.json\"]}}", .{r.s.root});
+    try testing.expectEqualStrings("{\"type\":\"object\"}", (try r.answerTo(41)).object.get("result").?.string);
+    // The web, untrusted: refused saying why, nothing fetched.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"vscode/content\",\"params\":[\"https://example.com/s.json\"]}}", .{});
+    try testing.expect(std.mem.indexOf(u8, (try r.answerTo(42)).object.get("error").?.object.get("message").?.string, "trusted folder") != null);
+    try testing.expectEqual(0, Fetches.asked);
+    // Trusted: fetched, answered once it comes, and cached.
+    r.s.trusted = true;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"vscode/content\",\"params\":[\"https://example.com/s.json\"]}}", .{});
+    try testing.expectEqual(1, Fetches.asked);
+    try testing.expectError(error.NotSent, r.answerTo(43));
+    r.fetched = &.{.{ .id = 71, .result = .{ .status = 200, .headers = &.{}, .body = "{\"title\":\"web\"}", .url = "https://example.com/s.json" } }};
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expectEqualStrings("{\"title\":\"web\"}", (try r.answerTo(43)).object.get("result").?.string);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"vscode/content\",\"params\":[\"https://example.com/s.json\"]}}", .{});
+    try testing.expectEqualStrings("{\"title\":\"web\"}", (try r.answerTo(44)).object.get("result").?.string);
+    try testing.expectEqual(1, Fetches.asked);
+    // A 404 with nothing cached: refused, the status said.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"vscode/content\",\"params\":[\"https://example.com/gone.json\"]}}", .{});
+    r.fetched = &.{.{ .id = 72, .result = .{ .status = 404, .headers = &.{}, .body = "", .url = "https://example.com/gone.json" } }};
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expect(std.mem.indexOf(u8, (try r.answerTo(45)).object.get("error").?.object.get("message").?.string, "404") != null);
+    // Redirected from https to http: refused.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"vscode/content\",\"params\":[\"https://example.com/down.json\"]}}", .{});
+    r.fetched = &.{.{ .id = 73, .result = .{ .status = 200, .headers = &.{}, .body = "{}", .url = "http://example.com/down.json" } }};
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expect((try r.answerTo(46)).object.get("error") != null);
+}
+
 test "a server's packages (#359): ${download:<name>} in its settings is that package's folder beside its program" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
@@ -3910,6 +4260,7 @@ fn newServerOnce(gpa: std.mem.Allocator) !void {
     s.gpa = gpa;
     s.config = &config;
     s.servers = .empty;
+    s.schema_waits = .empty;
     defer {
         for (s.servers.items) |sv| s.freeServer(sv);
         s.servers.deinit(gpa);
@@ -4225,4 +4576,22 @@ test "reconfigure (#537 review): the built-in zls is compared too: unchanged it 
     try r.frame(0);
     try testing.expectEqual(0, r.s.servers.items.len);
     try testing.expectEqual(1, r.count("initialize"));
+}
+
+test "jsonSettings (#505 review): validate and format on unless turned off, their other keys kept; json.schemas then swala's own" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const given = try std.json.parseFromSliceLeaky(std.json.Value, a, "{ \"json\": { \"validate\": { \"enable\": false, \"comments\": \"ignore\" } }, \"http\": { \"proxy\": \"\" } }", .{});
+    const map = try std.json.parseFromSliceLeaky(std.json.Value, a, "{ \"*.app.json\": \"https://x/app.json\", \"bad\": 3 }", .{});
+    const v = (try jsonSettings(a, given, map)).?;
+    const json = v.object.get("json").?.object;
+    try testing.expect(!json.get("validate").?.object.get("enable").?.bool);
+    try testing.expectEqualStrings("ignore", json.get("validate").?.object.get("comments").?.string);
+    try testing.expect(json.get("format").?.object.get("enable").?.bool);
+    try testing.expect(v.object.get("http") != null);
+    const list = json.get("schemas").?.array.items;
+    try testing.expectEqual(1 + own_associations.len, list.len);
+    try testing.expectEqualStrings("*.app.json", list[0].object.get("fileMatch").?.array.items[0].string);
+    try testing.expectEqualStrings("swala://schemas/config.json", list[1].object.get("url").?.string);
 }

@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "swala .swala/launch.json",
+  "description": "Debug configurations, as VS Code's launch.json (docs/using.md).",
+  "allowComments": true,
+  "allowTrailingCommas": true,
+  "type": "object",
+  "properties": {
+    "version": { "description": "Its format's version (VS Code writes 0.2.0).", "type": "string" },
+    "configurations": {
+      "description": "The configurations Start Debugging offers.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "type", "request"],
+        "properties": {
+          "name": { "description": "Its name, one line.", "type": "string" },
+          "type": { "description": "The debugger: a plugin's debugger of this type.", "type": "string" },
+          "request": { "description": "Start the program, or attach to one running.", "enum": ["launch", "attach"] },
+          "debugServer": { "description": "A port an adapter already listens on.", "type": "integer", "minimum": 1, "maximum": 65535 }
+        }
+      }
+    }
+  }
+}

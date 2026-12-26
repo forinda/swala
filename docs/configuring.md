@@ -81,6 +81,34 @@ it's used, at most 1 MiB; one that isn't JSON is refused with its line and colum
 left out. A folder's configurations name programs to run: they start only once you trust the folder (listed meanwhile
 as "Needs a trusted folder"). A plugin's own configurations (Debug the file) start either way.
 
+### JSON schemas
+
+With the built-in JSON plugin's server installed ([Plugins › Built-in plugins](plugins.md#built-in-plugins)), a
+`.json` or `.jsonc` file is checked against its schema, and its completion and hover come from it. The schema is the
+file's own `$schema`, else the `json.schemas` entries whose globs match the file:
+
+```jsonc
+"json.schemas": {
+  "*.app.json": "https://example.com/app.schema.json",   // a glob without / matches the name anywhere
+  "config/settings.json": "file:///home/me/code/app/schemas/settings.json"
+}
+```
+
+swala's own files have swala's schemas when they don't name one: `config.json` (every setting, its description and
+default), `keymap.json` (every command a key can run), a plugin's `plugin.json`, `.swala/launch.json` and theme files.
+
+swala fetches every schema the server needs; the server fetches none itself:
+
+- `https:` and `http:` only in a trusted folder: opening a file whose `$schema` names a URL would otherwise make swala
+  reach any address. In a folder not trusted, the file's `$schema` shows the error "Remote schemas are fetched only in
+  a trusted folder" in the Problems panel; trusting the folder fetches it. A trusted folder's files can reach
+  addresses on your network, as its language servers can.
+- At most 8 MiB, 15 s to connect, a minute in all; an `https:` one redirected to `http:` isn't taken. A failure is
+  said at the file's `$schema` in the Problems panel ("Fetching the schema failed: HTTP 404").
+- Kept a day in `~/.cache/swala/schemas/` (`$XDG_CACHE_HOME/swala/schemas`), at most 256; an older copy is still
+  used when fetching it again fails.
+- `file:` only inside the folder open or a plugins folder, links resolved first.
+
 ## config.json
 
 `~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;

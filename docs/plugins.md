@@ -130,6 +130,11 @@ code actions only ever go to the main server. One picked in config.json as a lan
 (`"css": "emmet:emmet-language-server-css"`) runs as that alone, and one whose plugin is turned off stops.
 `"role": "main"` is the default.
 
+A server that says `"json_schemas": true` is VS Code's JSON language server (`vscode-json-language-server`): swala
+tells it to fetch no schema itself (`handledSchemaProtocols: []`) and answers its requests for them
+(`vscode/content`) as [Configuring › JSON schemas](configuring.md#json-schemas) says, and gives it its settings
+VS Code's way (`json.validate`, `json.format`, `json.schemas` as `{ fileMatch, url }`).
+
 A server whose program is a Node.js script says `"runtime": "node"`. swala then runs the plugin's own copy with
 Node.js: the `node` on `PATH` when it's version 22.22.2 or later (typescript-language-server 6.1.0's minimum,
 compared whole), else swala's own. When there's neither, the bar offers to download Node.js (a pinned release from
@@ -249,7 +254,9 @@ A plugin can declare settings of its own in `contributes.settings`, a small part
 ```
 
 Keys start with the plugin's id or a language it contributes, then a dot. Types are `boolean`, `number` and
-`integer` (`minimum`, `maximum`), `string` (`enum` with `enum_titles`, `max_length`) and `array` of strings; every
+`integer` (`minimum`, `maximum`), `string` (`enum` with `enum_titles`, `max_length`), `array` of strings and
+`object` of strings (`"additionalProperties": { "type": "string" }`, at most 64 entries: the JSON plugin's
+`json.schemas`, edited in config.json, the settings window counting its entries); every
 setting has a `default`; a `description` is one line of plain text; at most 64 a plugin. One that's wrong is left out
 and the log says why.
 
@@ -266,7 +273,7 @@ hasn't), and its optional `settings_changed` export is called when they change.
 
 ## Built-in plugins
 
-swala comes with four plugins, installed with it in `share/swala/plugins/`:
+swala comes with five plugins, installed with it in `share/swala/plugins/`:
 
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
   `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`, else TypeScript 5.9.3 downloaded
@@ -277,6 +284,10 @@ swala comes with four plugins, installed with it in `share/swala/plugins/`:
   or the server's `binary.path`. The status bar shows the TypeScript in use ("TS 5.9.3"), its description where it
   comes from (the project's, swala's, the settings'); pressed, the versions.
 - **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS, Less, SVG and XML.
+- **JSON** (`json`): VS Code's JSON language server for `.json` and `.jsonc` files: each checked against its
+  `$schema` or a `json.schemas` entry, with completion and hover from the schema, and formatting. swala's own files
+  get swala's schemas ([Configuring › JSON schemas](configuring.md#json-schemas)). Installed with npm
+  (`npm install -g vscode-langservers-extracted`), as its install hint says, needing Node.js on `PATH`.
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
   download the ZLS build that matches your Zig from zigtools, checked by its signature, into
   `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
@@ -287,8 +298,9 @@ swala comes with four plugins, installed with it in `share/swala/plugins/`:
 Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
 release from npm, with TypeScript 5.9.3 for projects that have none, into
 `~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
-(version 22.22.2 or later). Emmet's server comes with libraries of its own, so it is installed
-with npm (`npm install -g @olrtg/emmet-language-server`), as its install hint says, and needs Node.js and npm on `PATH`.
+(version 22.22.2 or later). Emmet's and the JSON server come with libraries of their own, so they are installed
+with npm (`npm install -g @olrtg/emmet-language-server`, `npm install -g vscode-langservers-extracted`), as their
+install hints say, and need Node.js and npm on `PATH`.
 
 Turn either off like any plugin (`"plugins": { "disabled": ["emmet"] }`). A plugin of the same id in your plugins
 folder replaces the built-in one.
