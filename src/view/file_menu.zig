@@ -507,6 +507,23 @@ pub fn follow(v: *View, from: []const u8, to: []const u8) !void {
         };
         v.breakpoints.rename(old, o.doc.target) catch {};
     }
+    // Closed files' breakpoints too: collected first, a rename may
+    // drop another file's entry.
+    var olds: std.ArrayList([]u8) = .empty;
+    defer {
+        for (olds.items) |o| gpa.free(o);
+        olds.deinit(gpa);
+    }
+    for (v.breakpoints.files.items) |f| {
+        const r = relOf(v, f.path) orelse continue;
+        if (under(r, from)) try olds.append(gpa, try gpa.dupe(u8, f.path));
+    }
+    for (olds.items) |old| {
+        const r = relOf(v, old).?;
+        const now = try std.fmt.allocPrint(gpa, "{s}/{s}{s}", .{ realRoot(v) orelse v.project.root, to, r[from.len..] });
+        defer gpa.free(now);
+        try v.breakpoints.rename(old, now);
+    }
 }
 
 /// Files and folders from outside the folder (absolute `paths`, a drop

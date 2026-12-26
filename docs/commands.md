@@ -102,7 +102,7 @@ with its description and a JSON Schema of its arguments.
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |
-| `reveal_in_file_manager`, `open_in_terminal`, `find_in_folder` | The file or folder in the desktop's file manager; a new terminal in the folder (or the file's folder); project search with its files field set to that folder. Each takes `path` (from the folder open, or absolute inside it), else the explorer's selected row while it has the keys, else the file shown |
+| `reveal_in_file_manager`, `open_in_terminal`, `find_in_folder` | The file or folder in the desktop's file manager; a new terminal in the folder (or the file's folder); project search with its files field set to that folder (Open in Terminal is the person's alone). Each takes `path` (from the folder open, or absolute inside it), else the explorer's selected row while it has the keys, else the file shown |
 | `open_changes`, `mention_in_composer` | The file with its diff against HEAD; the file or folder as an @-mention in the composer's message (`path` as above) |
 | `cut_file`, `copy_file`, `paste_file` | Take a file or folder, then move or copy it into a folder (`path` as above, a file's folder for Paste); a name taken there asks Replace (what was there goes to the trash) or Keep Both ("name copy.txt"); a move carries its open tabs, breakpoints and language servers along. An agent's only in a trusted folder |
 | `copy_path`, `copy_relative_path` | Copy the absolute path, or the path from the folder open |
@@ -157,5 +157,5 @@ The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_co
 `author` (a number: an agent's edits are its own, undone separately from yours), and `info`: the running swala's rows
 of `swala --info`, each `{"key", "label", "value"}`. Any program can speak it. A few
 commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
-`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel` and
+`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `open_in_terminal`, `toggle_panel` and
 `toggle_maximized_panel` (a terminal is a shell taking the keys, and the panel may come back on it).

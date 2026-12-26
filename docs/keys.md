@@ -87,7 +87,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Alt+Z` | The change against HEAD at the caret, or the diff view's or Review Changes' selected row, back to HEAD's lines, unsaved (`revert_change`) |
 | `Ctrl+M` | Tab moves the focus between regions (as F6), shown in the status bar; again, it types a tab (`toggle_tab_moves_focus`) |
 | `Shift+F10`, `Menu` | The context menu of the text, the terminal or the explorer with the keys |
-| `Ctrl+Alt+R` | The file or folder in the desktop's file manager: the explorer's selected row, else the file shown (`reveal_in_file_manager`) |
+| `Ctrl+Alt+R` | The file or folder in the desktop's file manager: the explorer's selected row while the explorer has the keys, else the file shown (`reveal_in_file_manager`) |
 | `Shift+Alt+F` | Project search in the folder (or the file's folder) (`find_in_folder`) |
 | `Ctrl+Alt+C`, `Ctrl+Shift+Alt+C` | Copy the file's or folder's absolute path, or its path from the folder open (`copy_path`, `copy_relative_path`) |
 | `F2`, `Delete`, `Ctrl+X`, `Ctrl+C`, `Ctrl+V` | In the explorer: rename the selected row, delete it (asked, to the trash), cut, copy, paste it (`rename_file`, `delete_file`, `cut_file`, `copy_file`, `paste_file`) |

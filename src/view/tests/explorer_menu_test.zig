@@ -167,3 +167,31 @@ test "explorer menu (#531 review): a command's path outside the folder, through 
     try std.testing.expect(!t.folder);
     try std.testing.expectError(error.NotAllowed, @import("../../commands.zig").run(&h.view, a, 7, "copy_file", null));
 }
+
+test "explorer menu (#531 review): a folder renamed takes its closed files' breakpoints along" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try std.Io.Dir.cwd().realPathFile(std.testing.io, h.view.project.root, &root);
+    var bp_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    // src/b.zig isn't open.
+    _ = try h.view.breakpoints.toggle(try std.fmt.bufPrint(&bp_buf, "{s}/src/b.zig", .{root[0..n]}), 0, null);
+    rightClickNode(&h, .treeitem, "src");
+    try frames(&h, 2);
+    h.clickNode(.menuitem, "Rename…");
+    try frames(&h, 3);
+    h.key(.a, .{ .ctrl = true });
+    h.w.inject(.{ .text = .init("lib") });
+    try h.frame();
+    h.key(.enter, .{});
+    try frames(&h, 3);
+    _ = try p.tmp.dir.statFile(std.testing.io, "lib/b.zig", .{});
+    try std.testing.expectEqual(@as(usize, 1), h.view.breakpoints.files.items.len);
+    try std.testing.expect(std.mem.endsWith(u8, h.view.breakpoints.files.items[0].path, "/lib/b.zig"));
+}
