@@ -103,7 +103,9 @@ swala fetches every schema the server needs; the server fetches none itself:
   reach any address. In a folder not trusted, the file's `$schema` shows the error "Remote schemas are fetched only in
   a trusted folder" in the Problems panel; trusting the folder fetches it. A trusted folder's files can reach
   addresses on your network, as its language servers can.
-- At most 8 MiB, 15 s to connect, a minute in all; an `https:` one redirected to `http:` isn't taken. A failure is
+- Not while a file from outside the folder is open on the JSON server: the server doesn't say which file asked, and
+  that file has no trust of its own.
+- At most 8 MiB, 15 s to connect, a minute in all; redirects followed at most 5 times, never from `https:` to `http:`. A failure is
   said at the file's `$schema` in the Problems panel ("Fetching the schema failed: HTTP 404").
 - Kept a day in `~/.cache/swala/schemas/` (`$XDG_CACHE_HOME/swala/schemas`), at most 256; an older copy is still
   used when fetching it again fails.
