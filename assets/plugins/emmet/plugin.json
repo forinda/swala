@@ -3,10 +3,10 @@
   "id": "emmet",
   "name": "Emmet",
   "version": "1.0.0",
-  "description": "Emmet abbreviations as completions in HTML and style sheets, through emmet-language-server.",
+  "description": "Emmet abbreviations as completions in HTML, SVG and XML, and style sheets, through emmet-language-server.",
   "publisher": "swala",
   "authors": ["The swala authors"],
-  "tags": ["emmet", "html", "css", "language-server"],
+  "tags": ["emmet", "html", "css", "svg", "language-server"],
   "license": "MIT",
   "swala": ">=0.4.0",
   "contributes": {
@@ -21,6 +21,9 @@
         "command": ["emmet-language-server", "--stdio"], "role": "add-on",
         "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
       { "name": "emmet-language-server-less", "language": "less", "file_types": [".less"],
+        "command": ["emmet-language-server", "--stdio"], "role": "add-on",
+        "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" },
+      { "name": "emmet-language-server-xml", "language": "xml", "file_types": [".svg", ".xml"],
         "command": ["emmet-language-server", "--stdio"], "role": "add-on",
         "install_hint": "Node.js is needed: install it, then npm install -g @olrtg/emmet-language-server" }
     ]
