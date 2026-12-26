@@ -535,3 +535,50 @@ test "explorer (#519): git marks in dark, light and high contrast" {
         try zui.testing.golden.expectMatchesFile(view, try std.fmt.bufPrint(&path_buf, "src/testdata/golden/{s}.png", .{name}));
     }
 }
+
+fn clickText(h: *Harness) !void {
+    const g = h.view.geometry;
+    h.click(.{ .x = @floatCast(g.text_x + 30), .y = @floatCast(g.line0_y + 5) });
+    try h.frame();
+    try h.frame();
+}
+
+test "explorer (#501): the name field losing the focus: empty cancels, a name makes it (a file opened), a refused name stays with its reason" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.b, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    // Empty: gone, nothing made.
+    h.clickNode(.button, "New File");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(says(&h, "New file in"));
+    try clickText(&h);
+    try std.testing.expect(!says(&h, "New file in"));
+    // A name: made and opened.
+    h.clickNode(.button, "New File");
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("made.txt") });
+    try h.frame();
+    try clickText(&h);
+    _ = try p.tmp.dir.statFile(std.testing.io, "made.txt", .{});
+    try std.testing.expect(!says(&h, "New file in"));
+    try std.testing.expectEqualStrings("made.txt", shown(&h));
+    // Refused: kept, its reason said.
+    h.clickNode(.button, "New Folder");
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("src") });
+    try h.frame();
+    try clickText(&h);
+    try std.testing.expect(says(&h, "New folder in"));
+    try std.testing.expect(says(&h, "Something by that name is there already."));
+}

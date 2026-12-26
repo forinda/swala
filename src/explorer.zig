@@ -378,13 +378,24 @@ pub const Explorer = struct {
         const res = try ws.textInput(f, naming_src, fr.control, gpa, &n.text, .{});
         try fr.end();
         if (res.changed) n.why = null;
+        // The focus gone elsewhere (#501, as VS Code): empty cancels, a
+        // name is taken as Enter takes it; a refusal keeps the field.
+        const has = if (f.input) |in| in.focused == field_id else false;
+        const left = n.held and !has and !n.focus and !escape;
+        n.held = has;
+        const empty = std.mem.trim(u8, n.text.items, " \t").len == 0;
+        if (left and empty) {
+            e.cancelNew(gpa);
+            return h + 2 * pad;
+        }
+        const submitted = res.submitted or (left and n.why == null);
         if (escape) {
             e.cancelNew(gpa);
             e.focus_list = true;
-        } else if (res.submitted and n.renaming) {
+        } else if (submitted and n.renaming) {
             n.why = @import("file_ops.zig").refusal(n.text.items);
             if (n.why == null) e.rename_wanted = .{ .from = n.parent.items, .name = n.text.items };
-        } else if (res.submitted) {
+        } else if (submitted) {
             n.why = refusal(n.text.items);
             if (n.why == null) if (io) |io_| {
                 const kind = n.kind;
@@ -393,7 +404,9 @@ pub const Explorer = struct {
                     e.cancelNew(gpa);
                     try e.refresh(gpa, io_, root);
                     try e.revealPath(gpa, path);
-                    if (kind == .file) made.* = .{ .path = try f.arena.dupe(u8, path), .pin = true } else e.focus_list = true;
+                    if (kind == .file) made.* = .{ .path = try f.arena.dupe(u8, path), .pin = true } else if (!left) {
+                        e.focus_list = true;
+                    }
                 } else |err| n.why = switch (err) {
                     error.Exists => "Something by that name is there already.",
                     error.Link => "A folder on the way is a link: make it where the link points.",
@@ -493,6 +506,8 @@ pub const Explorer = struct {
         why: ?[]const u8 = null,
         /// The field takes the keys in its first frame.
         focus: bool = true,
+        /// It had the keys last frame: losing them ends it (#501).
+        held: bool = false,
         /// Rename (#531): `parent` is the path renamed, `text` its new
         /// name.
         renaming: bool = false,
