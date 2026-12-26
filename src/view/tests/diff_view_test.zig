@@ -359,6 +359,46 @@ test "diff view (#416): each change a card under its @@ header, its Roll back an
     try std.testing.expect(@import("../stage.zig").stagedOf(&h.view) == .all);
 }
 
+test "diff view: a card's Roll back and Stage read as buttons unhovered: an edge 3:1 on the card's header, in dark, light and high contrast" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const names = [_][]const u8{ "dark", "light", "dark_high_contrast" };
+    for ([_]zui.Theme{ zui.Theme.dark, zui.Theme.light, zui.Theme.dark.highContrast() }, 0..) |theme, ti| {
+        var h: Harness = undefined;
+        try h.init("");
+        defer h.deinit();
+        h.ui.theme = theme;
+        h.ui.follow_system = false;
+        var p: harness.ProjectFixture = undefined;
+        var tmp = std.testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        try setUp(&h, &p, &tmp, &path_buf);
+        defer p.deinit();
+        defer h.view.show(&h.editor, null, null) catch {};
+        try h.w.resize(900, 500, 1);
+        try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+        try h.frame();
+        try h.frame();
+        for ([_][]const u8{ "Stage change 1", "Roll back change 1" }) |name| {
+            const b = (nodeOf(&h.ui, .button, name) orelse return error.TestNoButton).bounds;
+            // Along its left side, its edge.
+            var best: f32 = 1;
+            const y: i32 = @intFromFloat(b.y + b.h / 2);
+            for (0..4) |dx| {
+                const px = h.w.bitmap().get(@as(i32, @intFromFloat(b.x)) + @as(i32, @intCast(dx)), y);
+                best = @max(best, zui.Theme.contrast(.hex(@truncate(px)), theme.colors.surface));
+            }
+            try std.testing.expect(best >= 3);
+        }
+        const head = for (h.ui.semantics) |n| {
+            if (n.role == .list_item and std.mem.startsWith(u8, n.label, "Change 1 of 1")) break n.bounds;
+        } else return error.TestNoHeader;
+        const view = h.w.bitmap().view(@intFromFloat(head.x), @intFromFloat(head.y), @intFromFloat(head.x + head.w), @intFromFloat(head.y + head.h));
+        var name_buf: [96]u8 = undefined;
+        try zui.testing.golden.expectMatchesFile(view, try std.fmt.bufPrint(&name_buf, "src/testdata/golden/diff_card_{s}.png", .{names[ti]}));
+    }
+}
+
 test "diff view (#417): Shift selects lines in a change; the card stages or rolls back only those" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var h: Harness = undefined;

@@ -1173,6 +1173,7 @@ const App = struct {
     fn apply(app: *App) !void {
         var o = app.config.options;
         o.tab_width = app.config.tabWidthFor(app.language);
+        o.line_height = app.config.lineHeightFor(app.language);
         try app.view.setOptions(o);
     }
 

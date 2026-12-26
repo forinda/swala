@@ -74,7 +74,10 @@ fn paletteSrc() std.builtin.SourceLocation {
 pub const blink_timeout_ms = 10_000;
 
 /// A frame's text measures, from the primary font at the window's scale.
-pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32 };
+/// `lead`: the room `line_height` adds above a line's text (#502), half
+/// of what it adds; the text's baseline is `lead + m.ascent` below its
+/// line's top.
+pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
 pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe, launch };
@@ -1514,13 +1517,15 @@ pub const View = struct {
         // positions stay arithmetic; a taller fallback glyph (emoji, CJK)
         // may reach into the next line, as in other code editors.
         const m = zui.text.lineMetrics(v.faces[0].font, size);
-        const line_h = @ceil(m.height);
+        // `line_height` (#502): the extra split above and below the text.
+        const line_h = @ceil(m.height * v.options.line_height);
+        const lead = @round((line_h - @ceil(m.height)) / 2);
         const digit = zui.text.width(v.faces, "0", size);
         const pad = @round(4 * s);
 
         // Keys and typed text first: they may change the line count, and
         // with it the gutter.
-        const metrics: Metrics = .{ .s = s, .size = size, .m = m, .line_h = line_h, .digit = digit, .pad = pad };
+        const metrics: Metrics = .{ .s = s, .size = size, .m = m, .line_h = line_h, .digit = digit, .pad = pad, .lead = lead };
         // The text's click region. A press on it is taken here, in order
         // with keys and text (a click then typing types at the click), and
         // placed with last frame's geometry: what was drawn under the
@@ -1875,6 +1880,7 @@ pub const View = struct {
         const tab_changed = o.tab_width != lines.tabWidth();
         if (o.window_zoom != v.options.window_zoom) v.window_zoom = o.window_zoom;
         v.options = o;
+        v.terminals.line_height = o.terminal_line_height orelse o.line_height;
         lines.setTabWidth(o.tab_width);
         // Columns of tabbed lines moved: measure again (as `init`).
         const text = &v.editor.buffer.text;
