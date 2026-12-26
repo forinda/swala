@@ -254,13 +254,11 @@ pub fn valueSpan(gpa: std.mem.Allocator, text: []const u8, key: []const u8) Erro
 /// it isn't there. Owned by `gpa`.
 pub fn removeKey(gpa: std.mem.Allocator, text: []const u8, key: []const u8) Error![]u8 {
     var out = try gpa.dupe(u8, text);
+    errdefer gpa.free(out); // #556 review: out of memory frees it too
     while (true) {
         const plain = try blank(gpa, out);
         defer gpa.free(plain);
-        const obj = (try members(gpa, plain)) orelse {
-            gpa.free(out);
-            return error.SyntaxError;
-        };
+        const obj = (try members(gpa, plain)) orelse return error.SyntaxError;
         defer gpa.free(obj.list);
         const at = for (obj.list, 0..) |m, n| {
             if (std.mem.eql(u8, m.key, key)) break n;
@@ -402,4 +400,14 @@ test "setKey and removeKey: what they write parses, with the key set or gone" {
     }
     try std.testing.expectError(error.SyntaxError, setKey(gpa, "[1]", "a", "1"));
     try std.testing.expectError(error.SyntaxError, removeKey(gpa, "{ \"a\" 1 }", "a"));
+}
+
+test "removeKey (#556 review): out of memory at any allocation leaks nothing" {
+    const T = struct {
+        fn run(a: std.mem.Allocator) !void {
+            const got = try removeKey(a, "{ // c\n  \"a\": 1,\n  \"b\": 2,\n  \"a\": 3\n}", "a");
+            a.free(got);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, T.run, .{});
 }

@@ -195,3 +195,71 @@ test "explorer menu (#531 review): a folder renamed takes its closed files' brea
     try std.testing.expectEqual(@as(usize, 1), h.view.breakpoints.files.items.len);
     try std.testing.expect(std.mem.endsWith(u8, h.view.breakpoints.files.items[0].path, "/lib/b.zig"));
 }
+
+test "explorer menu (#556 review): what was cut is dropped with its folder; a replace over an open file refused" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const fm = @import("../file_menu.zig");
+    // src/a.txt there and open: a replace over it refused, its text kept.
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/a.txt", .data = "old" });
+    var b2: [192]u8 = undefined;
+    _ = try p.files.?.open(try std.fmt.bufPrint(&b2, "{s}/src/a.txt", .{h.view.project.root}));
+    try std.testing.expect((try fm.paste(&h.view, "a.txt", false, "src", .replace)) != null);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("old", try p.tmp.dir.readFile(std.testing.io, "src/a.txt", &buf));
+    // Cut, then another folder: nothing to paste there.
+    h.view.file_menu.clip = try std.testing.allocator.dupe(u8, "a.txt");
+    h.view.file_menu.clip_cut = true;
+    try p.tmp.dir.createDirPath(std.testing.io, "other");
+    var b3: [192]u8 = undefined;
+    try h.view.setProject(null, try std.fmt.bufPrint(&b3, "{s}/other", .{h.view.project.root}));
+    try std.testing.expectEqual(null, h.view.file_menu.clip);
+}
+
+test "explorer menu (#556 review): Delete answered after the file was edited keeps it; a file deleted closes in every group" {
+    if (!@import("../../file_ops.zig").Trash.here) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var trash_buf: [192]u8 = undefined;
+    try p.tmp.dir.createDirPath(std.testing.io, ".trash-home");
+    h.view.file_menu.trash_home = try std.fmt.bufPrint(&trash_buf, "{s}/.trash-home", .{h.view.project.root});
+    rightClickNode(&h, .treeitem, "a.txt");
+    try frames(&h, 2);
+    h.clickNode(.menuitem, "Delete");
+    try frames(&h, 3);
+    _ = nodeOf(&h.ui, .dialog, "Delete?") orelse return error.TestExpectedDialog;
+    try h.view.editor.run(@import("../../Buffer.zig").local, .{ .insert = .{ .text = "!" } });
+    h.clickNode(.button, "Move to Trash");
+    try frames(&h, 3);
+    _ = try p.tmp.dir.statFile(std.testing.io, "a.txt", .{});
+    try h.view.editor.run(@import("../../Buffer.zig").local, .undo);
+    try frames(&h, 1);
+    // a.txt moved alone into a second group, the first active again:
+    // deleted, its tab there closes too.
+    try h.w.resize(900, 500, 1);
+    try harness.runJsonForTest(&h.view, "{\"move_to_group\": {\"group\": 0}}");
+    try frames(&h, 2);
+    const groups = @import("../groups.zig");
+    groups.activate(&h.view, 0);
+    try frames(&h, 2);
+    rightClickNode(&h, .treeitem, "a.txt");
+    try frames(&h, 2);
+    h.clickNode(.menuitem, "Delete");
+    try frames(&h, 3);
+    h.clickNode(.button, "Move to Trash");
+    try frames(&h, 3);
+    try std.testing.expectError(error.FileNotFound, p.tmp.dir.statFile(std.testing.io, "a.txt", .{}));
+    try std.testing.expect(nodeOf(&h.ui, .tab, "a.txt") == null);
+}

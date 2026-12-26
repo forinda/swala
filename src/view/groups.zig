@@ -97,6 +97,11 @@ pub fn scopeOf(v: *const View, k: usize) zui.Id {
 }
 
 /// The groups there are; one when none was split.
+/// The active group's key; 0 before there are groups.
+pub fn keyOf(v: *const View) u32 {
+    return if (v.group < v.groups.items.len) v.groups.items[v.group].key else 0;
+}
+
 pub fn count(v: *const View) usize {
     return @max(1, v.groups.items.len);
 }

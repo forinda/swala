@@ -316,6 +316,7 @@ pub fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !v
 /// folder without one doesn't take the last folder's).
 pub fn reset(v: *View) void {
     dock.reset(v);
+    v.dock.width = std.math.nan(f32);
     v.secondary.shown = false;
     v.secondary.width = std.math.nan(f32);
 }

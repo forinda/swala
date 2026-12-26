@@ -40,7 +40,7 @@ pub const native_tsc = "node_modules/@typescript/typescript-" ++ switch (@import
     .x86_64 => "x64",
     .aarch64 => "arm64",
     else => |a| @tagName(a),
-} ++ "/lib/tsc";
+} ++ "/lib/tsc" ++ if (@import("builtin").os.tag == .windows) ".exe" else "";
 
 /// Largest `node_modules/typescript/package.json` read.
 pub const max_package = 64 * 1024;
@@ -202,8 +202,10 @@ pub fn choose(v: *View, kind: Kind) !void {
     var edits: [languages.len]settings_window.Edit = undefined;
     for (languages, &edits) |l, *e| {
         const value: ?[]const u8 = switch (kind) {
-            .project => null,
-            .swala => "{ \"settings\": { \"tsserver\": { \"path\": \"${download:typescript}/lib/tsserver.js\" } } }",
+            // Named, not taken out (#556 review): a pick of TypeScript 7
+            // in the user's settings would come through otherwise.
+            .project => try std.fmt.allocPrint(a, "\"typescript:typescript-language-server{s}\"", .{l.suffix}),
+            .swala => try std.fmt.allocPrint(a, "{{ \"server\": \"typescript:typescript-language-server{s}\", \"settings\": {{ \"tsserver\": {{ \"path\": \"${{download:typescript}}/lib/tsserver.js\" }} }} }}", .{l.suffix}),
             .typescript_7 => try std.fmt.allocPrint(a, "\"typescript:typescript-7{s}\"", .{l.suffix}),
             .project_7 => try std.fmt.allocPrint(a, "{{ \"command\": [\"tsc\", \"--lsp\", \"--stdio\"], \"file_types\": {s}, \"binary\": {{ \"path\": \"${{workspaceFolder}}/" ++ native_tsc ++ "\" }} }}", .{l.file_types}),
         };

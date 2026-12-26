@@ -169,7 +169,13 @@ pub const Heard = union(enum) {
 
 /// A `textDocument/documentSymbol` or `workspace/symbol` reply: the
 /// request's `id` and its symbols (in the reply's arena).
-pub const Symbols = struct { id: u64, list: []const Symbol = &.{} };
+pub const Symbols = struct {
+    id: u64,
+    list: []const Symbol = &.{},
+    /// The server answered with an error (#556 review): none listed, not
+    /// a list that's empty.
+    failed: bool = false,
+};
 
 /// A symbol a reply names: in a document (`uri` empty) or a workspace.
 pub const Symbol = struct {
@@ -1053,8 +1059,8 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .resolve => try out.append(arena, .{ .resolved = .{ .id = k, .refused = why } }),
             .execute => try out.append(arena, .{ .executed = .{ .id = k, .refused = why } }),
             .signature => try out.append(arena, .{ .signature = .{ .id = k } }),
-            .document_symbol => try out.append(arena, .{ .symbols = .{ .id = k } }),
-            .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = k } }),
+            .document_symbol => try out.append(arena, .{ .symbols = .{ .id = k, .failed = true } }),
+            .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = k, .failed = true } }),
             .inlay_hint => try out.append(arena, .{ .inlay_hints = .{ .id = k } }),
             .formatting, .range_formatting => try out.append(arena, .{ .formatted = .{ .id = k, .refused = why } }),
             .initialize, .shutdown => {},

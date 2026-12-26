@@ -13,6 +13,7 @@
 // forinda/z-ui#923, then Go to Line from the bar too.
 
 const std = @import("std");
+const groups = @import("groups.zig");
 const zui = @import("zui");
 const View = @import("../view.zig").View;
 const Editor = @import("../Editor.zig");
@@ -87,9 +88,13 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !bool {
     const items = [_]zui.widgets.PaletteItem{.{ .label = if (q.len == 0) "Line" else q, .detail = detail }};
     const chosen = try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, opts) orelse {
         // Shown while typed (drawText scrolls to it, and back after).
-        if (v.palette_open) if (place) |p| {
+        if (v.palette_open) if (place) |p| peek: {
+            const key = groups.keyOf(v);
+            // Already shown in another group: its scroll is that one's.
+            if (v.peek_from != null and v.peek_group != key) break :peek;
             v.peek_line = @min(p.line, lines) - 1;
             v.peek_doc = v.document;
+            v.peek_group = key;
         };
         return false;
     };

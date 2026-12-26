@@ -237,3 +237,28 @@ test "golden (#499): a PNG with transparency, fitted" {
     try h.frame();
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/image_dark.png");
 }
+
+test "image viewer (#556 review): a damaged file's decode taken in by image_info between frames is still said" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "src/testdata/image/cut.png", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(bytes);
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cut.png", .data = bytes });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/cut.png", .{h.view.project.root})));
+    try h.w.resize(800, 600, 1);
+    try h.frame(); // the decode started
+    iv.wait(&h.view);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try iv.info(&h.view, arena.allocator());
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "It's damaged") != null);
+}

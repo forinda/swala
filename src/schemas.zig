@@ -116,26 +116,29 @@ fn field(s: *std.json.Stringify, name: []const u8, value: []const u8) !void {
     try s.write(value);
 }
 
-/// The names a keymap.json binding takes: the keymap's actions (but its
-/// own `command` and `option`) and the editor's commands, once each.
-const bindable: []const []const u8 = blk: {
+/// The names a keymap.json binding takes as a string: the keymap's
+/// actions without a value (not its own `command` and `option`).
+const as_string: []const []const u8 = blk: {
     @setEvalBranchQuota(400_000);
-    const actions = std.meta.fieldNames(keymap.Action);
-    const editor = std.meta.fieldNames(Editor.Command);
-    var names: [actions.len + editor.len + 1][]const u8 = undefined;
+    const u = @typeInfo(keymap.Action).@"union";
+    var names: [u.field_names.len][]const u8 = undefined;
     var n = 0;
-    // `option` is written `set_option` in keymap.json.
-    for (actions ++ editor ++ [_][:0]const u8{"set_option"}) |name| {
-        if (std.mem.eql(u8, name, "command") or std.mem.eql(u8, name, "option")) continue;
-        const seen = for (names[0..n]) |x| {
-            if (std.mem.eql(u8, x, name)) break true;
-        } else false;
-        if (!seen) {
-            names[n] = name;
-            n += 1;
-        }
-    }
+    for (u.field_names, u.field_types) |name, T| if (T == void) {
+        names[n] = name;
+        n += 1;
+    };
     const done = names[0..n].*;
+    break :blk &done;
+};
+
+/// The names an object binding takes (#556 review): the editor's
+/// commands, with their arguments, and `set_option`.
+const as_object: []const []const u8 = blk: {
+    const editor = std.meta.fieldNames(Editor.Command);
+    var names: [editor.len + 1][]const u8 = undefined;
+    for (editor, 0..) |name, i| names[i] = name;
+    names[editor.len] = "set_option";
+    const done = names;
     break :blk &done;
 };
 
@@ -156,7 +159,6 @@ pub fn keymapSchema(gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
 }
 
 fn writeKeymap(s: *std.json.Stringify) !void {
-    const names = bindable;
     try s.beginObject();
     try field(s, "$schema", "http://json-schema.org/draft-07/schema#");
     try field(s, "title", "swala keymap.json");
@@ -179,10 +181,10 @@ fn writeKeymap(s: *std.json.Stringify) !void {
     {
         try s.beginObject();
         try s.objectField("enum");
-        try s.write(names);
+        try s.write(as_string);
         try s.objectField("enumDescriptions");
         try s.beginArray();
-        for (names) |n| try s.write(describe(n));
+        for (as_string) |n| try s.write(describe(n));
         try s.endArray();
         try s.endObject();
     }
@@ -197,7 +199,7 @@ fn writeKeymap(s: *std.json.Stringify) !void {
         try s.objectField("propertyNames");
         try s.beginObject();
         try s.objectField("enum");
-        try s.write(names);
+        try s.write(as_object);
         try s.endObject();
         try s.endObject();
     }
@@ -230,7 +232,7 @@ test "the config schema (#505) names every setting, each with a description and 
     try testing.expectEqualStrings(props.get("ui_font").?.object.get("description").?.string, props.get("ui_font_size").?.object.get("description").?.string);
 }
 
-test "the keymap schema (#505): every action and editor command by name, null, or one command with arguments" {
+test "the keymap schema (#505): every action by name, null, or one editor command with arguments" {
     const t = try text(testing.allocator, .keymap);
     defer testing.allocator.free(t);
     const v = try std.json.parseFromSlice(std.json.Value, testing.allocator, t, .{});
@@ -239,11 +241,38 @@ test "the keymap schema (#505): every action and editor command by name, null, o
     const names = any[1].object.get("enum").?.array.items;
     var found: usize = 0;
     for (names) |n| {
-        if (std.mem.eql(u8, n.string, "save") or std.mem.eql(u8, n.string, "add_cursor") or std.mem.eql(u8, n.string, "set_option")) found += 1;
+        if (std.mem.eql(u8, n.string, "save") or std.mem.eql(u8, n.string, "toggle_panel")) found += 1;
         try testing.expect(!std.mem.eql(u8, n.string, "command"));
+        try testing.expect(!std.mem.eql(u8, n.string, "set_option"));
     }
-    try testing.expectEqual(3, found);
+    try testing.expectEqual(2, found);
     try testing.expectEqual(names.len, any[1].object.get("enumDescriptions").?.array.items.len);
+}
+
+test "the keymap schema (#556 review): each name its string form offers binds as a string; its object form names an editor command or set_option" {
+    const t = try text(testing.allocator, .keymap);
+    defer testing.allocator.free(t);
+    const v = try std.json.parseFromSlice(std.json.Value, testing.allocator, t, .{});
+    defer v.deinit();
+    const any = v.value.object.get("additionalProperties").?.object.get("anyOf").?.array.items;
+    for (any[1].object.get("enum").?.array.items) |n| {
+        _ = keymap.Keymap.actionOf(testing.allocator, n) catch |e| {
+            std.debug.print("{s}: {t}\n", .{ n.string, e });
+            return e;
+        };
+    }
+    var set_option = false;
+    for (any[2].object.get("propertyNames").?.object.get("enum").?.array.items) |n| {
+        if (std.mem.eql(u8, n.string, "set_option")) {
+            set_option = true;
+            continue;
+        }
+        const known = for (std.meta.fieldNames(Editor.Command)) |f| {
+            if (std.mem.eql(u8, f, n.string)) break true;
+        } else false;
+        try testing.expect(known);
+    }
+    try testing.expect(set_option);
 }
 
 test "every own schema (#505) is JSON" {

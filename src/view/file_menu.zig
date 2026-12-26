@@ -411,8 +411,10 @@ pub fn run(v: *View, item: Item, t: Target) !?[]const u8 {
         },
         .mention => try @import("composer.zig").mentionPath(v, t.rel),
         .cut, .copy => {
-            if (v.file_menu.clip) |c| gpa.free(c);
-            v.file_menu.clip = try gpa.dupe(u8, t.rel);
+            // The new one first: out of memory keeps the old (#556 review).
+            const c = try gpa.dupe(u8, t.rel);
+            if (v.file_menu.clip) |old| gpa.free(old);
+            v.file_menu.clip = c;
             v.file_menu.clip_cut = item == .cut;
         },
         .paste => {
@@ -447,6 +449,17 @@ fn unsavedUnder(v: *View, rel: []const u8) !?[]const u8 {
     return null;
 }
 
+/// An open file at or under `rel`: its name.
+fn openUnder(v: *View, rel: []const u8) ?[]const u8 {
+    const fs = v.files orelse return null;
+    for (fs.list.items) |o| {
+        if (o.doc.isUntitled() or o.stand_in) continue;
+        const r = relOf(v, o.doc.target) orelse continue;
+        if (under(r, rel)) return std.fs.path.basename(o.doc.path);
+    }
+    return null;
+}
+
 fn under(path: []const u8, dir: []const u8) bool {
     return sameSep(path, dir) or dir.len == 0 or (path.len > dir.len and sameSep(path[0..dir.len], dir) and std.fs.path.isSep(path[dir.len]));
 }
@@ -461,6 +474,16 @@ pub fn paste(v: *View, clip_in: []const u8, cut: bool, into: []const u8, taken: 
     const io = ioOf(v) orelse return "no folder open";
     var root = rootDir(v) orelse return "no folder open";
     defer root.close(io);
+    // A replace over files open here (#556 review): their tabs would
+    // show the old text, and saving them would fail.
+    if (taken == .replace) {
+        var dest_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const dest = if (into.len == 0) std.fs.path.basename(clip) else std.fmt.bufPrint(&dest_buf, "{s}/{s}", .{ into, std.fs.path.basename(clip) }) catch return "the path is too long";
+        if (openUnder(v, dest)) |name| {
+            v.say(.warning, "Not replaced: {s} is open. Close it first.", .{name});
+            return "a file it'd replace is open";
+        }
+    }
     var tbuf: [std.fs.max_path_bytes]u8 = undefined;
     const trash = trashOf(v, &tbuf, io);
     const to = (if (cut) file_ops.move(gpa, io, root, trash, clip, into, taken) else file_ops.copy(gpa, io, root, trash, clip, into, taken)) catch |e| {
@@ -500,11 +523,14 @@ pub fn follow(v: *View, from: []const u8, to: []const u8) !void {
         defer gpa.free(now);
         const old = try gpa.dupe(u8, o.doc.target);
         defer gpa.free(old);
-        if (v.servers) |sv| sv.forget(&o.doc);
+        // The tab moved first (#556 review): failing, it's said, and its
+        // server keeps the file it knows.
         o.doc.movedTo(now) catch |e| {
             log.warn("{f}: its tab not moved with the file: {t}", .{ std.unicode.fmtUtf8(now), e });
+            v.say(.warning, "{s} moved, but its tab still names the old place (out of memory): Save As to keep its edits.", .{std.fs.path.basename(now)});
             continue;
         };
+        if (v.servers) |sv| sv.forget(&o.doc);
         v.breakpoints.rename(old, o.doc.target) catch {};
     }
     // Closed files' breakpoints too: collected first, a rename may
@@ -638,6 +664,11 @@ fn deleteNow(v: *View, rel: []const u8) !void {
     const io = ioOf(v) orelse return;
     var root = rootDir(v) orelse return;
     defer root.close(io);
+    // Edited while it was asked (an agent's, #556 review): kept.
+    if (try unsavedUnder(v, rel)) |name| {
+        v.say(.warning, "Not deleted: {s} has unsaved edits made since. Save or close it first.", .{name});
+        return;
+    }
     var tbuf: [std.fs.max_path_bytes]u8 = undefined;
     const trash = trashOf(v, &tbuf, io) orelse {
         v.say(.warning, "Not deleted: no trash folder (HOME isn't set).", .{});
@@ -655,7 +686,7 @@ fn deleteNow(v: *View, rel: []const u8) !void {
             const o = fs.list.items[i];
             if (o.doc.isUntitled()) continue;
             const r = relOf(v, o.doc.target) orelse continue;
-            if (under(r, rel)) try @import("tabs.zig").closeTabNow(v, o);
+            if (under(r, rel)) try @import("tabs.zig").closeEverywhere(v, o);
         }
     }
     if (v.file_menu.clip) |c| if (under(c, rel)) {

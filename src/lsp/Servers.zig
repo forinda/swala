@@ -205,6 +205,9 @@ pub const Symbols = struct {
     serial: u64 = 0,
     /// `doc`'s op count when asked: places move with edits since.
     ops: usize = 0,
+    /// The answer was an error (#556 review): asked again when the list
+    /// is opened again.
+    failed: bool = false,
 
     fn free(y: *Symbols) void {
         if (y.arena) |*a| a.deinit();
@@ -1729,6 +1732,8 @@ const SchemaWait = struct {
     /// Where a redirect sent it (null: `uri`), and how many it followed.
     at: ?[]u8 = null,
     hops: u8 = 0,
+    /// When the whole fetch, redirects and all, is given up (frame time).
+    deadline_ms: i64,
 
     fn idValue(w: *const SchemaWait) std.json.Value {
         return switch (w.id) {
@@ -1795,8 +1800,7 @@ fn schemaContent(s: *Servers, sv: *Server, f: *zui.Ui.Frame, id: std.json.Value,
         .web => {
             // A file from outside the folder rides on no trust of its own:
             // the request doesn't say which file asked.
-            for (sv.docs.items) |e| if (!recent.inside(ctx.root orelse "", e.target))
-                return sv.client.refuseContent(id, "A file from outside this folder is open: remote schemas aren't fetched while it is");
+            if (outsideOpen(sv, ctx.root)) return sv.client.refuseContent(id, outside_why);
             const cache: schemas.Cache = .{ .dir = s.schema_cache };
             const now_s: i64 = @intCast(@divFloor(std.Io.Clock.real.now(s.files.io).nanoseconds, std.time.ns_per_s));
             const got = try cache.read(s.gpa, s.files.io, uri, now_s);
@@ -1810,19 +1814,22 @@ fn schemaContent(s: *Servers, sv: *Server, f: *zui.Ui.Frame, id: std.json.Value,
             if (s.schema_waits.items.len >= max_schema_waits)
                 return if (stale) |t| sv.client.answerContent(id, t) else sv.client.refuseContent(id, "Too many schemas are being fetched; it's asked again later");
             // Room and copies first: a fetch started is always waited for.
+            // Freed by hand, no errdefer (#556 review): a reply failing
+            // after the frees below mustn't free them again.
             try s.schema_waits.ensureUnusedCapacity(s.gpa, 1);
             const owned_uri = try s.gpa.dupe(u8, uri);
-            errdefer s.gpa.free(owned_uri);
-            const wid: @FieldType(SchemaWait, "id") = if (id == .integer) .{ .int = id.integer } else .{ .text = try s.gpa.dupe(u8, id.string) };
-            errdefer if (wid == .text) s.gpa.free(wid.text);
-            const fid = s.startFetch(f, uri) catch |e| {
+            const wid: @FieldType(SchemaWait, "id") = if (id == .integer) .{ .int = id.integer } else .{ .text = s.gpa.dupe(u8, id.string) catch |e| {
+                s.gpa.free(owned_uri);
+                return e;
+            } };
+            const fid = s.startFetch(f, uri, schema_total_ms) catch |e| {
                 s.gpa.free(owned_uri);
                 if (wid == .text) s.gpa.free(wid.text);
                 if (stale) |t| return sv.client.answerContent(id, t);
                 var why: [160]u8 = undefined;
                 return sv.client.refuseContent(id, std.fmt.bufPrint(&why, "The schema can't be fetched: {t}", .{e}) catch "The schema can't be fetched");
             };
-            s.schema_waits.appendAssumeCapacity(.{ .sv = sv, .pid = sv.client.pid, .id = wid, .uri = owned_uri, .fetch = fid, .stale = stale });
+            s.schema_waits.appendAssumeCapacity(.{ .sv = sv, .pid = sv.client.pid, .id = wid, .uri = owned_uri, .fetch = fid, .stale = stale, .deadline_ms = f.time_ms + schema_total_ms });
             stale = null;
         },
     }
@@ -1832,13 +1839,26 @@ fn schemaContent(s: *Servers, sv: *Server, f: *zui.Ui.Frame, id: std.json.Value,
 /// or refused saying why.
 /// A schema fetched from `url`: redirects not followed by Net, so each
 /// hop is checked here (`fetchedSchema`).
-fn startFetch(s: *Servers, f: *zui.Ui.Frame, url: []const u8) zui.net.FetchError!u32 {
+/// A schema's whole fetch, redirects and all (#556 review: one deadline).
+const schema_total_ms = 60_000;
+
+const outside_why = "A file from outside this folder is open: remote schemas aren't fetched while it is";
+
+/// A file open on `sv` outside the folder `root` (real paths): the web's
+/// schemas ride on the folder's trust, and the request doesn't say which
+/// file asked.
+fn outsideOpen(sv: *const Server, root: ?[]const u8) bool {
+    for (sv.docs.items) |e| if (!recent.inside(root orelse "", e.target)) return true;
+    return false;
+}
+
+fn startFetch(s: *Servers, f: *zui.Ui.Frame, url: []const u8, total_ms: u32) zui.net.FetchError!u32 {
     const fetch = s.fetcher orelse frameFetch;
     const headers = [_]zui.net.Header{.{ .name = "Accept", .value = "application/schema+json, application/json" }};
     return fetch(f, .{
         .url = url,
         .headers = &headers,
-        .timeouts = .{ .connect_ms = 15_000, .idle_ms = 30_000, .total_ms = 60_000 },
+        .timeouts = .{ .connect_ms = @min(15_000, total_ms), .idle_ms = @min(30_000, total_ms), .total_ms = total_ms },
         .limits = .{ .body_bytes = schemas.max_schema, .redirects = 0 },
     });
 }
@@ -1857,10 +1877,22 @@ fn fetchedSchema(s: *Servers, f: *zui.Ui.Frame, w: *SchemaWait, result: zui.net.
         try w.sv.client.refuseContent(w.idValue(), "Remote schemas are fetched only in a trusted folder: trust this folder to have swala fetch it");
         return false;
     }
+    // Checked again (#556 review): one may have opened while it waited.
+    {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const ctx = try s.schemaCtx(arena.allocator());
+        if (outsideOpen(w.sv, ctx.root)) {
+            try w.sv.client.refuseContent(w.idValue(), outside_why);
+            return false;
+        }
+    }
     var why_buf: [200]u8 = undefined;
     const why: []const u8 = if (result) |res| blk: {
         if (res.status >= 300 and res.status < 400) if (res.header("location")) |loc| {
             if (w.hops == max_schema_hops) break :blk "The schema's address redirected too many times";
+            const left = w.deadline_ms - f.time_ms;
+            if (left <= 0) break :blk "The schema took too long to fetch";
             const from = w.at orelse w.uri;
             const next = http.resolveLocation(s.gpa, from, loc) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -1872,7 +1904,7 @@ fn fetchedSchema(s: *Servers, f: *zui.Ui.Frame, w: *SchemaWait, result: zui.net.
                 s.gpa.free(next);
                 break :blk "The schema's https address redirected to http; not taken";
             }
-            const fid = s.startFetch(f, next) catch |e| {
+            const fid = s.startFetch(f, next, @intCast(@min(left, schema_total_ms))) catch |e| {
                 s.gpa.free(next);
                 break :blk std.fmt.bufPrint(&why_buf, "Fetching the schema failed: {t}", .{e}) catch "Fetching the schema failed";
             };
@@ -2237,6 +2269,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             s.symbols.workspace = workspace;
             s.symbols.doc = asked.doc;
             s.symbols.ops = asked.ops;
+            s.symbols.failed = sy.failed;
             s.symbols.serial +%= 1;
         },
         .inlay_hints => |ih| {
@@ -4119,6 +4152,72 @@ test "JSON schemas (#505): handledSchemaProtocols [] whatever its settings; vali
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":47,\"method\":\"vscode/content\",\"params\":[\"https://example.com/other.json\"]}}", .{});
     try testing.expect(std.mem.indexOf(u8, (try r.answerTo(47)).object.get("error").?.object.get("message").?.string, "outside") != null);
     try testing.expectEqual(4, Fetches.asked);
+}
+
+test "JSON schemas (#556 review): a relative Location followed; one deadline across redirects; a file from outside the folder opened while one waits stops it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "json", .command = &.{ "vscode-json-language-server", "--stdio" }, .file_types = &.{".json"}, .plugin = "json", .json_schemas = true },
+    };
+    r.config.language_servers = &servers;
+    try r.tmp.dir.createDirPath(testing.io, "cache");
+    var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
+    r.s.schema_cache = try std.fmt.bufPrint(&cache_buf, "{s}/cache", .{r.s.root});
+    const Fetches = struct {
+        var asked: usize = 0;
+        var url: [128]u8 = undefined;
+        var url_len: usize = 0;
+        var total_ms: u32 = 0;
+        fn fetch(_: *zui.Ui.Frame, req: zui.net.Request) zui.net.FetchError!u32 {
+            asked += 1;
+            @memcpy(url[0..req.url.len], req.url);
+            url_len = req.url.len;
+            total_ms = req.timeouts.total_ms orelse 0;
+            return 80 + @as(u32, @intCast(asked));
+        }
+    };
+    Fetches.asked = 0;
+    r.s.fetcher = Fetches.fetch;
+    r.s.trusted = true;
+    _ = try r.open("a.json", "{}");
+    try r.answerInit(caps);
+    // Relative to where it was: the same folder's next.json.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"vscode/content\",\"params\":[\"https://example.com/v1/s.json?x=1\"]}}", .{});
+    try testing.expectEqual(1, Fetches.asked);
+    try testing.expectEqual(60_000, Fetches.total_ms);
+    const rel = [_]zui.net.Header{.{ .name = "location", .value = "next.json" }};
+    r.fetched = &.{.{ .id = 81, .result = .{ .status = 302, .headers = &rel, .body = "", .url = "https://example.com/v1/s.json?x=1" } }};
+    try r.frame(20_000);
+    try testing.expectEqual(2, Fetches.asked);
+    try testing.expectEqualStrings("https://example.com/v1/next.json", Fetches.url[0..Fetches.url_len]);
+    // What's left of the minute, not a fresh one.
+    try testing.expect(Fetches.total_ms <= 40_000);
+    // Past the minute: given up, no third fetch.
+    const again = [_]zui.net.Header{.{ .name = "location", .value = "/third.json" }};
+    r.fetched = &.{.{ .id = 82, .result = .{ .status = 302, .headers = &again, .body = "", .url = "https://example.com/v1/next.json" } }};
+    try r.frame(41_000);
+    try r.frame(0);
+    try testing.expectEqual(2, Fetches.asked);
+    try testing.expect(std.mem.indexOf(u8, (try r.answerTo(50)).object.get("error").?.object.get("message").?.string, "long") != null);
+    // A file from outside the folder opened while one waits: its
+    // redirect not followed, its answer not given.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"vscode/content\",\"params\":[\"https://example.com/o.json\"]}}", .{});
+    try testing.expectEqual(3, Fetches.asked);
+    const sv = r.s.servers.items[0];
+    const was = sv.docs.items[0].target;
+    sv.docs.items[0].target = "/elsewhere/x.json";
+    defer sv.docs.items[0].target = was;
+    r.fetched = &.{.{ .id = 83, .result = .{ .status = 302, .headers = &again, .body = "", .url = "https://example.com/o.json" } }};
+    try r.frame(0);
+    try r.frame(0);
+    try testing.expectEqual(3, Fetches.asked);
+    try testing.expect(std.mem.indexOf(u8, (try r.answerTo(51)).object.get("error").?.object.get("message").?.string, "outside") != null);
 }
 
 test "a server's packages (#359): ${download:<name>} in its settings is that package's folder beside its program" {

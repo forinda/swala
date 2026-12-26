@@ -257,3 +257,32 @@ test "#347 review: the files list's name says the prefixes (the placeholder isn'
     };
     try testing.expect(found);
 }
+
+test "#347 (#556 review): Go to Line's line shown in its own group only: another group made active while it's typed keeps its scroll" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    var text: [200 * 6]u8 = undefined;
+    for (0..200) |i| @memcpy(text[i * 6 ..][0..6], "line.\n");
+    try p.tmp.dir.writeFile(testing.io, .{ .sub_path = "long.txt", .data = &text });
+    var buf: [256]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/long.txt", .{h.view.project.root})));
+    try h.w.resize(900, 400, 1);
+    try h.frame();
+    const groups = @import("../groups.zig");
+    try testing.expect(try groups.split(&h.view));
+    try h.frame();
+    h.key(.g, .{ .ctrl = true });
+    try h.frame();
+    try typeIn(&h, "150");
+    try testing.expect(h.view.top_line > 120);
+    groups.activate(&h.view, 0);
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(0, h.view.top_line);
+}

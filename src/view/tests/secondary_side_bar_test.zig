@@ -151,7 +151,9 @@ test "#496 review: a folder opened with no session of its own starts with the ba
     defer h.deinit();
     h.view.secondary.shown = true;
     h.view.secondary.width = 0.3;
+    h.view.dock.width = 0.4; // #556 review: the side panel's width too
     @import("../../session.zig").reset(&h.view);
     try testing.expect(!h.view.secondary.shown);
     try testing.expect(std.math.isNan(h.view.secondary.width));
+    try testing.expect(std.math.isNan(h.view.dock.width));
 }

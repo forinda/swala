@@ -49,6 +49,7 @@ test "select TypeScript version (#537): an untrusted folder is refused, nothing 
         const t = try folderConfig(&p, &buf);
         try std.testing.expect(std.mem.indexOf(u8, t, "typescript-7") == null);
         try std.testing.expectEqual(4, std.mem.count(u8, t, "${download:typescript}/lib/tsserver.js"));
+        try std.testing.expect(std.mem.indexOf(u8, t, "\"server\": \"typescript:typescript-language-server-tsx\"") != null);
     }
     try ts_version.choose(&h.view, .project_7);
     {
@@ -56,11 +57,14 @@ test "select TypeScript version (#537): an untrusted folder is refused, nothing 
         try std.testing.expectEqual(4, std.mem.count(u8, t, "${workspaceFolder}/" ++ ts_version.native_tsc));
         try std.testing.expect(std.mem.indexOf(u8, t, "[\".tsx\"]") != null);
     }
-    // The project's own tsserver: the keys taken out, the server's default.
+    // The project's own tsserver: the plugin's server named (#556 review:
+    // not taken out, so a pick in the user's settings doesn't come through).
     try ts_version.choose(&h.view, .project);
     {
         const t = try folderConfig(&p, &buf);
-        for (ts_version.languages) |l| try std.testing.expect(std.mem.indexOf(u8, t, l.name) == null);
+        try std.testing.expect(std.mem.indexOf(u8, t, "\"typescript\": \"typescript:typescript-language-server\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, t, "\"javascriptreact\": \"typescript:typescript-language-server-jsx\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, t, "tsserver") == null);
     }
     try std.testing.expect(std.mem.startsWith(u8, h.view.notice.text(), "TypeScript: the project's version"));
 }

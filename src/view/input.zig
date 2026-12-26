@@ -655,6 +655,7 @@ pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
         try v.palette_query.appendSlice(v.editor.gpa, prefix.of(mode).prefix);
         v.palette_mode = mode;
         v.palette_open = true;
+        v.symbols_fresh = mode == .symbols;
         try walkOnce(v);
         return;
     }
@@ -1189,6 +1190,12 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
         return e;
     };
     v.project.stop(gpa);
+    // What was cut or copied names a path in the old folder (#556
+    // review): pasted in this one it'd be another file.
+    if (v.file_menu.clip) |c| {
+        gpa.free(c);
+        v.file_menu.clip = null;
+    }
     // A session is the old folder's: ended, so another folder's
     // breakpoints never go to its program (#325 review).
     if (v.debugging) |d| {
@@ -1415,6 +1422,7 @@ fn boxFrame(v: *View, f: *zui.Ui.Frame) !void {
     const now = prefix.modeOf(v.palette_query.items);
     if (now != v.palette_mode) {
         v.palette_mode = now;
+        v.symbols_fresh = now == .symbols;
         if (now == .workspace_symbols) v.ws_query_hash = null;
         try walkOnce(v);
     }

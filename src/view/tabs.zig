@@ -382,6 +382,30 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
     fs.close(o);
 }
 
+/// `o`'s tab closed in every editor group holding it (#556 review: a
+/// file deleted), the active group active again when it's still there.
+pub fn closeEverywhere(v: *View, o: *Files.Open) !void {
+    _ = try groups.active(v);
+    const start = v.groups.items[v.group].key;
+    var k: usize = 0;
+    var closed: usize = 0;
+    while (k < v.groups.items.len and closed <= groups.max) {
+        const tabs = if (k == v.group) v.tabs.items else if (v.groups.items[k].saved) |sv| sv.tabs.items else &.{};
+        if (std.mem.indexOfScalar(*Files.Open, tabs, o) == null) {
+            k += 1;
+            continue;
+        }
+        if (k != v.group) groups.activate(v, k);
+        try closeTabNow(v, o);
+        closed += 1;
+        k = 0; // a group may have gone
+    }
+    for (v.groups.items, 0..) |g, i| if (g.key == start) {
+        if (i != v.group) groups.activate(v, i);
+        break;
+    };
+}
+
 /// Closes the active group's tabs in `which` but those of unsaved
 /// files, asked about one at a time (the dialog asks about the first;
 /// the rest wait for the command again).
@@ -673,8 +697,19 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
 /// Why a tab item can't act on `o` (at `i` of `n`); null when it can.
 fn tabOff(v: *View, x: TabItem, o: *Files.Open, i: usize, n: usize, t: ?file_menu.Target) ?[]const u8 {
     return switch (x) {
-        .close_others => if (n == 1) "no other tab" else null,
-        .close_right => if (i + 1 == n) "no tab to its right" else null,
+        // Only what they'd close (#556 review): pinned tabs stay.
+        .close_others => for (v.tabs.items) |y| {
+            if (y != o and !y.pinned) break null;
+        } else "no other tab it may close",
+        .close_right => if (i + 1 >= n) "no tab to its right" else for (v.tabs.items[@min(i + 1, v.tabs.items.len)..]) |y| {
+            if (!y.pinned) break null;
+        } else "every tab to its right is pinned",
+        .close_saved => for (v.tabs.items) |y| {
+            if (!y.pinned and !y.stand_in and !y.doc.modified()) break null;
+        } else "no saved tab it may close",
+        .close_all => for (v.tabs.items) |y| {
+            if (!y.pinned) break null;
+        } else "every tab is pinned",
         .keep_open => if (v.preview != o) "not the preview tab" else null,
         .split_right => if (groups.count(v) >= groups.max) "at most 4 editor groups" else null,
         .reveal_in_explorer => if (t == null) "not inside the folder open" else null,
@@ -794,6 +829,8 @@ pub fn pollCrumbs(v: *View) !void {
     v.file_menu.crumbs = null;
     const o = shownOpen(v) orelse return;
     if (o.serial != c.serial or sv.symbols.doc != &o.doc or sv.symbols.workspace) return v.say(.info, "Copy Breadcrumbs Path: the file shown changed first; nothing copied.", .{});
+    // Asked before an edit (#556 review): its ranges are another text's.
+    if (sv.symbols.ops != o.doc.editor.buffer.log.items.len) return v.say(.info, "Copy Breadcrumbs Path: the text changed while the symbols were asked; nothing copied.", .{});
     const gpa = v.editor.gpa;
     const sels = try v.editor.selectionsOf(@import("../Buffer.zig").local);
     if (sels.list.items.len == 0) return;
@@ -851,6 +888,7 @@ pub fn revealShownInExplorer(v: *View) !void {
 
 pub fn moveShownToGroup(v: *View, g: usize) !?[]const u8 {
     const o = shownOpen(v) orelse return "no file shown";
+    if (g == v.group + 1) return "already in that group";
     if (g == 0 and groups.count(v) >= groups.max) return "at most 4 editor groups";
     return if (try moveToGroup(v, o, g)) null else if (g == 0) "the editor can't split now" else "no such editor group";
 }

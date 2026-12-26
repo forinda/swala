@@ -211,3 +211,19 @@ test "#495 review: the Output tab's controls on a side panel, on a row under the
     const clear = nodeOf(&h.ui, .button, "Clear") orelse return error.TestNoClear;
     try testing.expect(clear.bounds.x >= panel(&h).?.bounds.x);
 }
+
+test "move_panel (#556 review): from a key, what's typed in the same frame goes to the position list" {
+    var h: Harness = undefined;
+    try h.init("x\n");
+    defer h.deinit();
+    try h.view.keymap.bind("ctrl+alt+p", .move_panel);
+    h.key(.p, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("ri") });
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.view.palette_open);
+    try testing.expectEqualStrings("ri", h.view.palette_query.items);
+    const t = try h.contents();
+    defer testing.allocator.free(t);
+    try testing.expectEqualStrings("x\n", t);
+}

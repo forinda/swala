@@ -977,3 +977,35 @@ test "tabs (#532 review): a page tab has no menu" {
     try h.frame();
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Saved") == null);
 }
+
+test "tabs (#556 review): a bulk close with nothing it may close is off; Move to Group into the group it's in says so" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(600, 1200, 1);
+    t.open[1].pinned = true;
+    t.open[2].pinned = true;
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "a.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Others").?.state.disabled);
+    try std.testing.expect(!nodeOf(&h.ui, .menuitem, "Close All").?.state.disabled);
+    try std.testing.expect(!nodeOf(&h.ui, .menuitem, "Close Saved").?.state.disabled);
+    h.key(.escape, .{});
+    try h.frame();
+    t.open[0].pinned = true;
+    try h.frame();
+    rightClickNode(&h, .tab, "a.txt");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close All").?.state.disabled);
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Saved").?.state.disabled);
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close to the Right").?.state.disabled);
+    const why = (try @import("../tabs.zig").moveShownToGroup(&h.view, 1)) orelse return error.TestExpectedRefusal;
+    try std.testing.expect(std.mem.indexOf(u8, why, "already") != null);
+}

@@ -513,7 +513,9 @@ pub const Terminals = struct {
             try argv.appendSlice(gpa, x.args);
         } else try argv.append(gpa, pty_mod.shell(&env));
         const sh = argv.items[0];
-        const cwd = (if (prof) |x| x.cwd else null) orelse asked_cwd orelse p.root orelse env.get("HOME");
+        // The folder asked for first (#556 review): Open in Terminal's
+        // is the point of it; a run's comes in its own profile.
+        const cwd = asked_cwd orelse (if (prof) |x| x.cwd else null) orelse p.root orelse env.get("HOME");
         const colors = p.colors orelse @import("../terminal/colors.zig").forUi(&zui.Theme.dark);
         const screen = try vt.Screen.create(gpa, io, rows, cols, colors);
         errdefer screen.destroy();

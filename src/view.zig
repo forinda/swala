@@ -137,8 +137,14 @@ pub const View = struct {
     peek_from: ?f64 = null,
     /// The document `peek_line` is in (the text shown when it was set).
     peek_doc: ?*Document = null,
+    /// The editor group's key it was typed in (#556 review): another
+    /// group showing the same file isn't scrolled by it.
+    peek_group: u32 = 0,
     /// The folder's files walked since the box opened (#347).
     palette_walked: bool = false,
+    /// The palette just came to the file's symbols (#556 review): one
+    /// that failed is asked again.
+    symbols_fresh: bool = false,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,

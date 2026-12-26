@@ -953,7 +953,10 @@ pub const Config = struct {
         const laid = try a.dupe(LanguageServer, over);
         for (laid) |*o| if (o.command == null and o.pick == null and (o.binary != null or o.settings != null)) for (below) |old| {
             if (!std.mem.eql(u8, old.language, o.language)) continue;
-            if (old.command != null or old.pick != null or old.binary != null) {
+            // Turned off below (null): settings alone don't turn it on.
+            if (old.command == null and old.pick == null and old.binary == null and old.settings == null) {
+                o.* = old;
+            } else if (old.command != null or old.pick != null or old.binary != null) {
                 const b = o.binary;
                 const v = o.settings;
                 o.* = old;
@@ -1088,14 +1091,34 @@ pub const Config = struct {
                             continue;
                         },
                     };
+                } else if (std.mem.eql(u8, k, "server")) {
+                    // A plugin's server picked, with settings or a binary
+                    // laid on it (#556 review): as the string form.
+                    const x = f.value_ptr.*;
+                    if (x != .string or x.string.len == 0 or x.string.len > 2 * plugin.max_id + 1) {
+                        log.warn("{s}: language_servers.{s}.server: not a plugin's server; left out", .{ file, name });
+                        bad = true;
+                        continue;
+                    }
+                    ls.pick = x.string;
                 } else if (std.mem.eql(u8, k, "settings")) {
                     if (deeperThan(f.value_ptr.*, max_settings_depth)) {
                         log.warn("{s}: language_servers.{s}.settings: nested over {d} deep; left out", .{ file, name, max_settings_depth });
                     } else ls.settings = f.value_ptr.*;
                 } else log.warn("{s}: language_servers.{s}.{s}: not a setting; left out", .{ file, name, k });
             }
+            if (!bad and ls.pick != null and ls.command != null) {
+                log.warn("{s}: language_servers.{s}: both a command and a server; left out", .{ file, name });
+                continue;
+            }
             const cmd = ls.command orelse &.{};
-            if (bad or (cmd.len == 0 or cmd[0].len == 0) and ls.binary == null and ls.settings == null) {
+            // A program named empty is wrong whatever else is set (#537
+            // review): it'd replace the one below with nothing to run.
+            if (!bad and cmd.len > 0 and cmd[0].len == 0 and ls.binary == null) {
+                log.warn("{s}: language_servers.{s}.command: an empty program; left out", .{ file, name });
+                continue;
+            }
+            if (bad or cmd.len == 0 and ls.pick == null and ls.binary == null and ls.settings == null) {
                 if (!bad) log.warn("{s}: language_servers.{s}: no command; left out", .{ file, name });
                 continue;
             }
@@ -2325,6 +2348,34 @@ test "a pick with settings laid over it (#537 review): the picked server gets th
     try testing.expectEqual(3, s.settings.?.object.get("z").?.integer);
 }
 
+test "a pick in the object form (#556 review): `server` names the plugin's server, its settings laid on it, over a pick below; a command beside it left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{
+        .{ "a-rust", "{ \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"a\"], \"settings\": { \"y\": 1 } } ] }" },
+        .{ "b-rust", "{ \"language_servers\": [ { \"name\": \"ra2\", \"language\": \"rust\", \"command\": [\"b\"] } ] }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "u");
+    try tmp.dir.createDirPath(testing.io, "p");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "u/config.json", .data = "{ \"language_servers\": { \"rust\": \"b-rust:ra2\" } }" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p/config.json", .data = "{ \"language_servers\": { \"rust\": { \"server\": \"a-rust:ra\", \"settings\": { \"z\": 3 } }, \"go\": { \"server\": \"x:y\", \"command\": [\"g\"] } } }" });
+    var u = try tmp.dir.openDir(testing.io, "u", .{});
+    defer u.close(testing.io);
+    var pd = try tmp.dir.openDir(testing.io, "p", .{});
+    defer pd.close(testing.io);
+    var c = try Config.loadWith(testing.allocator, testing.io, &.{ .{ .dir = u, .path = "u", .kind = .user }, .{ .dir = pd, .path = "p", .kind = .project } }, &set);
+    defer c.deinit();
+    const s = serverFor(&c, "rust").?;
+    try testing.expectEqualStrings("a", s.command.?[0]);
+    try testing.expectEqual(1, s.settings.?.object.get("y").?.integer);
+    try testing.expectEqual(3, s.settings.?.object.get("z").?.integer);
+    try testing.expect(serverFor(&c, "go") == null);
+}
+
 test "a pick naming no server keeps what it replaced: a server turned off stays off" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -2516,6 +2567,29 @@ test "language_servers (#537): a layer's settings alone laid over the server bel
         \\{ "language_servers": { "typescript": { "settings": { "tsserver": { "path": "/b" } } } } }
     , "project");
     try testing.expectEqual(null, u.language_servers[0].settings.?.object.get("tsserver").?.object.get("path"));
+}
+
+test "language_servers (#537 review): settings alone over a server turned off keep it off; an empty program with settings left out, the one below kept" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "zig": null, "typescript": { "command": ["tls"] } } }
+    , "user");
+    defer c.deinit();
+    c.kind = .project;
+    try c.apply(testing.allocator,
+        \\{ "language_servers": { "zig": { "settings": { "a": 1 } }, "typescript": { "command": [""], "settings": { "b": 2 } } } }
+    , "project");
+    try testing.expectEqual(2, c.language_servers.len);
+    for (c.language_servers) |ls| {
+        if (std.mem.eql(u8, ls.language, "zig")) {
+            try testing.expectEqual(null, ls.command);
+            try testing.expectEqual(null, ls.pick);
+            try testing.expectEqual(null, ls.binary);
+            try testing.expectEqual(null, ls.settings);
+        } else try testing.expectEqualStrings("tls", ls.command.?[0]);
+    }
 }
 
 test "font_size (#88): logical pixels from 6 to 72, whole or not; others left out" {

@@ -102,6 +102,7 @@ pub const commands = [_]Spec{
         .description = "Put the panel (Problems, Output, Terminal…) at `position`: bottom, left or right of the editor, written as `panel.position` in the user's config.json; with none, the palette lists the three (the person's window only: an agent or remote client names one).",
         .args = spec.schema(struct { position: ?@import("../config.zig").PanelPosition = null }),
         .run = movePanel,
+        .opens_palette = true,
         .in_fields = true,
         .over_terminal = true,
     },

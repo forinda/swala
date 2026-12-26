@@ -177,7 +177,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             if (try sv.askSymbols(doc, true, q)) v.ws_query_hash = h;
             sv.notice = null; // no server here is said by the empty list
         }
-    } else if ((sv.symbols.workspace or sv.symbols.doc != doc or sv.symbols.ops != doc.editor.buffer.log.items.len) and sv.symbols.asked == null) {
+    } else if (asksFile(v, sv, doc)) {
         // The file's: asked once its list isn't this file's as it is.
         _ = try sv.askSymbols(doc, false, "");
         sv.notice = null;
@@ -356,4 +356,16 @@ pub fn focusBack(v: *View) !void {
 fn absolute(a: std.mem.Allocator, v: *View, rel: []const u8) ![]const u8 {
     const sv = v.servers.?;
     return std.fs.path.join(a, &.{ sv.root, rel });
+}
+
+/// Whether the file's symbols are asked for now: its list isn't this
+/// file's as it is (or the last answer failed and the list just opened),
+/// and no question for them waits; one for the workspace's is replaced
+/// (#556 review).
+fn asksFile(v: *View, sv: *Servers, doc: *const @import("../Document.zig")) bool {
+    const fresh = v.symbols_fresh;
+    v.symbols_fresh = false;
+    if (sv.symbols.asked) |a| if (a.at == 0) return false;
+    const y = &sv.symbols;
+    return y.workspace or y.doc != doc or y.ops != doc.editor.buffer.log.items.len or (y.failed and fresh);
 }

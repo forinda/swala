@@ -835,7 +835,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // once it's left without going there.
     // The active group's text only, and only the file it was typed in:
     // another shown since drops it.
-    if (v.drawing_other) {} else if (v.peek_doc != v.document) {
+    if (v.drawing_other or v.peek_group != @import("groups.zig").keyOf(v)) {} else if (v.peek_doc != v.document) {
         v.peek_from = null;
         v.peek_line = null;
     } else if (v.peek_line) |pl| {

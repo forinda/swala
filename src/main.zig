@@ -959,6 +959,9 @@ const App = struct {
         const trust_changed = v.trust_changed;
         v.trust_changed = false;
         if (!same) {
+            // Another folder: its panel position in force whatever was
+            // moved in the last (#556 review).
+            app.panel_seen = null;
             app.project.deinit(app.io, app.gpa);
             if (now) |r| {
                 app.project.root = try app.gpa.dupe(u8, r);
@@ -2295,6 +2298,48 @@ test "move_panel (#495): the position written to the user's config.json and in f
     var buf: [256]u8 = undefined;
     const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"panel.position\": \"left\"") != null);
+}
+
+test "move_panel (#556 review): a move in a folder that sets its own position doesn't follow into another folder setting the same" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "a", "b" }) |d| {
+        var pb: [32]u8 = undefined;
+        const sub = try std.fmt.bufPrint(&pb, "{s}/.swala", .{d});
+        try tmp.dir.createDirPath(io, sub);
+        const file = try std.fmt.bufPrint(&pb, "{s}/.swala/config.json", .{d});
+        try tmp.dir.writeFile(io, .{ .sub_path = file, .data = "{ \"panel.position\": \"right\" }" });
+    }
+    try tmp.dir.createDirPath(io, "user");
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    const user = ub[0..try tmp.dir.realPathFile(io, "user", &ub)];
+    var ab: [std.fs.max_path_bytes]u8 = undefined;
+    const a = ab[0..try tmp.dir.realPathFile(io, "a", &ab)];
+    var bb: [std.fs.max_path_bytes]u8 = undefined;
+    const b = bb[0..try tmp.dir.realPathFile(io, "b", &bb)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    defer app.project.deinit(io, gpa);
+    try view.setProject(null, a);
+    try app.followProject();
+    try std.testing.expectEqual(configMod.PanelPosition.right, view.dock.position);
+    view.movePanel(.left);
+    app.savePanelPosition();
+    try app.apply();
+    try std.testing.expectEqual(configMod.PanelPosition.left, view.dock.position);
+    try view.setProject(null, b);
+    try app.followProject();
+    try std.testing.expectEqual(configMod.PanelPosition.right, view.dock.position);
 }
 
 test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {

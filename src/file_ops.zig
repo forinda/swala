@@ -99,6 +99,24 @@ pub fn parentOf(rel: []const u8) []const u8 {
     return std.fs.path.dirname(rel) orelse "";
 }
 
+/// `into` is the folder `rel` or under it: by name, or by the folders
+/// themselves (#556 review: a disk that ignores case spells `src` as
+/// `SRC`).
+// ponytail: inodes alone, not the device too (std's Stat has none); a
+// folder in the project on another disk with the same inode would count.
+fn intoItself(io: Io, root: Io.Dir, rel: []const u8, into: []const u8) bool {
+    if (std.mem.eql(u8, into, rel) or (std.mem.startsWith(u8, into, rel) and into.len > rel.len and into[rel.len] == '/')) return true;
+    const from = root.statFile(io, rel, .{ .follow_symlinks = false }) catch return false;
+    if (from.kind != .directory) return false;
+    var at = into;
+    while (true) {
+        const st = root.statFile(io, if (at.len == 0) "." else at, .{ .follow_symlinks = false }) catch return false;
+        if (st.inode == from.inode) return true;
+        if (at.len == 0) return false;
+        at = parentOf(at);
+    }
+}
+
 /// Renames `rel` to `name` in its folder; the new path, owned by `gpa`.
 pub fn rename(gpa: std.mem.Allocator, io: Io, root: Io.Dir, rel: []const u8, name: []const u8) Error![]u8 {
     if (refusal(name) != null) return error.BadName;
@@ -143,7 +161,7 @@ pub fn wouldGo(gpa: std.mem.Allocator, io: Io, root: Io.Dir, rel: []const u8, in
 pub fn move(gpa: std.mem.Allocator, io: Io, root: Io.Dir, trash_dir: ?Trash, rel: []const u8, into: []const u8, taken: Taken) Error![]u8 {
     try check(io, root, rel);
     try checkFolder(io, root, into);
-    if (std.mem.eql(u8, into, rel) or (std.mem.startsWith(u8, into, rel) and into[rel.len] == '/')) return error.IntoItself;
+    if (intoItself(io, root, rel, into)) return error.IntoItself;
     if (std.mem.eql(u8, parentOf(rel), into)) return gpa.dupe(u8, rel);
     const to = try place(gpa, io, root, trash_dir, rel, into, taken);
     errdefer gpa.free(to);
@@ -162,7 +180,7 @@ pub fn move(gpa: std.mem.Allocator, io: Io, root: Io.Dir, trash_dir: ?Trash, rel
 pub fn copy(gpa: std.mem.Allocator, io: Io, root: Io.Dir, trash_dir: ?Trash, rel: []const u8, into: []const u8, taken_in: Taken) Error![]u8 {
     try check(io, root, rel);
     try checkFolder(io, root, into);
-    if (std.mem.eql(u8, into, rel) or (std.mem.startsWith(u8, into, rel) and into[rel.len] == '/')) return error.IntoItself;
+    if (intoItself(io, root, rel, into)) return error.IntoItself;
     const taken: Taken = if (std.mem.eql(u8, parentOf(rel), into)) .keep_both else taken_in;
     const to = try place(gpa, io, root, trash_dir, rel, into, taken);
     errdefer gpa.free(to);
