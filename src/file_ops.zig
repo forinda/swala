@@ -45,7 +45,7 @@ pub fn refusal(name: []const u8) ?[]const u8 {
     if (name.len == 0) return "Type a name.";
     if (std.mem.indexOfAny(u8, name, "/\\\x00") != null) return "A name can't have a slash, a backslash or a NUL.";
     if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return "A name can't be . or ..";
-    if (std.mem.eql(u8, name, ".git")) return "A name can't be .git.";
+    if (@import("acp/fs.zig").guarded(name) != null) return "A name can't be .git or .swala (in any case).";
     return null;
 }
 
@@ -57,7 +57,8 @@ pub fn check(io: Io, root: Io.Dir, rel: []const u8) Error!void {
     var it = std.mem.splitScalar(u8, rel, '/');
     while (it.next()) |part| {
         if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, "..")) return error.Outside;
-        if (std.mem.eql(u8, part, ".git")) return error.Git;
+        // swala's own folders, in any spelling a disk may fold to them.
+        if (@import("acp/fs.zig").guarded(part) != null) return error.Git;
     }
     var end: usize = 0;
     while (std.mem.indexOfScalarPos(u8, rel, end, '/')) |slash| : (end = slash + 1) {
@@ -105,8 +106,13 @@ pub fn rename(gpa: std.mem.Allocator, io: Io, root: Io.Dir, rel: []const u8, nam
     const to = try join(gpa, parentOf(rel), name);
     errdefer gpa.free(to);
     if (std.mem.eql(u8, to, rel)) return to;
-    // Only its case changed: the same file on a disk that folds case.
-    if (!std.ascii.eqlIgnoreCase(to, rel) and try exists(io, root, to)) return error.Exists;
+    // Only its case changed on a disk that folds case: the same file,
+    // by inode. Two files on one that doesn't: taken.
+    if (try exists(io, root, to)) {
+        const a = root.statFile(io, rel, .{ .follow_symlinks = false }) catch return error.Failed;
+        const b = root.statFile(io, to, .{ .follow_symlinks = false }) catch return error.Failed;
+        if (!std.ascii.eqlIgnoreCase(to, rel) or a.inode != b.inode) return error.Exists;
+    }
     Io.Dir.rename(root, rel, root, to, io) catch |e| return switch (e) {
         error.FileNotFound => error.NotFound,
         else => error.Failed,
@@ -401,6 +407,28 @@ test "file ops (#531): rename in its folder; a name taken, a bad name refused" {
     try testing.expectError(error.BadName, rename(gpa, io, x.root, "src/main.zig", "a/b"));
     try testing.expectError(error.BadName, rename(gpa, io, x.root, "src/main.zig", ".git"));
     try testing.expectError(error.Git, rename(gpa, io, x.root, ".git/HEAD", "x"));
+}
+
+test "file ops (#531 review): .git and .swala in any spelling a disk may fold to them refused; a case-only rename onto another file refused" {
+    var x = try Fixture.init();
+    defer x.deinit();
+    const gpa = testing.allocator;
+    const io = testing.io;
+    for ([_][]const u8{ ".GIT", ".git.", ".git ", "git~1", ".swala", ".SWALA", "swala~1" }) |bad| try testing.expect(refusal(bad) != null);
+    try x.root.createDirPath(io, ".swala");
+    try x.root.writeFile(io, .{ .sub_path = ".swala/config.json", .data = "{}" });
+    try x.root.createDirPath(io, ".Git");
+    try x.root.writeFile(io, .{ .sub_path = ".Git/HEAD", .data = "x" });
+    try testing.expectError(error.Git, check(io, x.root, ".swala/config.json"));
+    try testing.expectError(error.Git, check(io, x.root, ".swala"));
+    try testing.expectError(error.Git, check(io, x.root, ".Git/HEAD"));
+    try testing.expectError(error.Git, move(gpa, io, x.root, null, "src/a.zig", ".swala", .refuse));
+    // a.zig and A.zig both there (a disk that keeps case apart): refused.
+    try x.root.writeFile(io, .{ .sub_path = "src/A.zig", .data = "big A" });
+    try testing.expectError(error.Exists, rename(gpa, io, x.root, "src/a.zig", "A.zig"));
+    const got = try x.read("src/A.zig");
+    defer gpa.free(got);
+    try testing.expectEqualStrings("big A", got);
 }
 
 test "file ops (#531): move into a folder; into itself refused; a name taken refused, replaced (the old one trashed) or kept both" {
