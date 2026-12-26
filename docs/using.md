@@ -91,7 +91,7 @@ swala --info --color never    # plain; also when piped or NO_COLOR is set; --col
 swala --info --json           # the same facts as JSON, for scripts and bug templates
 ```
 
-The rows go below the art when the terminal is too narrow for both. Help › About swala (`show_about`) shows the same
+The rows go below the art when the terminal is too narrow for both, and a row longer than the room it has (twenty plugins) ends in "…" there; `--json` has it whole. Help › About swala (`show_about`) shows the same
 in the window, with the window's size (Display) too, and a **Copy** button that puts the plain text on the clipboard.
 
 ## Editing

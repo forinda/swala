@@ -340,7 +340,7 @@ fn columnLen(rows: []const Row, color: Color) usize {
     return 2 + rows.len + @as(usize, if (color == .none) 0 else 3);
 }
 
-fn columnLine(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Color, i: usize) !void {
+fn columnLine(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Color, i: usize, room: usize) !void {
     if (i == 0) {
         if (color != .none) try w.writeAll("\x1b[1m");
         try fg(w, color, amber);
@@ -358,7 +358,7 @@ fn columnLine(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Co
         try w.writeByte(':');
         try reset(w, color);
         try w.writeByte(' ');
-        return clean(w, r.value);
+        return cleanCut(w, r.value, room -| (r.label.len + 2));
     }
     const k = i - 2 - rows.len;
     if (k == 0) return;
@@ -376,8 +376,18 @@ fn columnLine(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Co
 /// server's): an escape among them would move the cursor, retitle the
 /// window or worse.
 fn clean(w: *std.Io.Writer, text: []const u8) !void {
+    return cleanCut(w, text, std.math.maxInt(usize));
+}
+
+/// `clean`, at most `room` characters: one more cut, its last an
+/// ellipsis. (A character a column: a wide one counts one.)
+fn cleanCut(w: *std.Io.Writer, text: []const u8, room: usize) !void {
+    if (room == 0) return;
+    const whole = chars(text) <= room;
+    var left = if (whole) room else room - 1;
     var i: usize = 0;
-    while (i < text.len) {
+    while (i < text.len) : (left -= 1) {
+        if (left == 0) return w.writeAll("\u{2026}");
         const len = std.unicode.utf8ByteSequenceLength(text[i]) catch {
             try w.writeByte('?');
             i += 1;
@@ -394,11 +404,29 @@ fn clean(w: *std.Io.Writer, text: []const u8) !void {
     }
 }
 
-/// Its widest line, in columns (labels and values as code points).
+/// How many characters `clean` writes for `text`.
+fn chars(text: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (n += 1) {
+        const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        const ok = i + len <= text.len and if (std.unicode.utf8Decode(text[i .. i + len])) |_| true else |_| false;
+        i += if (ok) len else 1;
+    }
+    return n;
+}
+
+/// The most columns a row is given beside the art: past it, the art goes
+/// above only when the terminal can't hold this much; a longer row is
+/// cut ("20 (typescript, emmet, …").
+const max_column = 60;
+
+/// Its widest line, in columns (labels and values as code points), at
+/// most `max_column`.
 fn columnWidth(title: []const u8, rows: []const Row) usize {
     var most = std.unicode.utf8CountCodepoints(title) catch title.len;
-    for (rows) |r| most = @max(most, r.label.len + 2 + (std.unicode.utf8CountCodepoints(r.value) catch r.value.len));
-    return @max(most, 8 * 4 - 1);
+    for (rows) |r| most = @max(most, r.label.len + 2 + chars(r.value));
+    return @min(@max(most, 8 * 4 - 1), @max(max_column, 8 * 4 - 1));
 }
 
 /// The art and `rows` under `title`, side by side when `width` columns
@@ -410,7 +438,7 @@ pub fn render(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Co
             if (i < art.len) try artLine(w, color, i) else try w.splatByteAll(' ', art_width);
             if (i < n) {
                 try w.splatByteAll(' ', gap);
-                try columnLine(w, title, rows, color, i);
+                try columnLine(w, title, rows, color, i, width - art_width - gap);
             }
             try trimmedEnd(w);
             try w.writeByte('\n');
@@ -424,7 +452,7 @@ pub fn render(w: *std.Io.Writer, title: []const u8, rows: []const Row, color: Co
     }
     try w.writeByte('\n');
     for (0..n) |i| {
-        try columnLine(w, title, rows, color, i);
+        try columnLine(w, title, rows, color, i, width);
         try w.writeByte('\n');
     }
 }
@@ -784,6 +812,35 @@ test "info (#317): plain, narrow: the art above the rows, nothing beside it" {
     try testing.expectEqualStrings("swala 0.5.0", lines.next().?);
     try testing.expectEqualStrings("-----------", lines.next().?);
     try testing.expectEqualStrings("Build: 0.5.0 (a1b2c3d), ReleaseSafe", lines.next().?);
+}
+
+test "info: a long row (20 plugins) cut to the terminal's width with an ellipsis, the art still beside the rest; whole in the JSON" {
+    var names: [20][]const u8 = undefined;
+    for (&names, 0..) |*n, i| n.* = ([_][]const u8{ "typescript", "emmet", "zig", "claude", "markdown" })[i % 5];
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var rows: std.ArrayList(Row) = .empty;
+    try rows.appendSlice(arena.allocator(), &sample);
+    try runningRows(arena.allocator(), &rows, .{ .files = 1, .plugins = &names });
+    for ([_]usize{ 120, 60 }) |width| {
+        var buf: [8192]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        try render(&w, "swala 0.5.0", rows.items, .none, width);
+        const out = w.buffered();
+        var cut = false;
+        var lines = std.mem.splitScalar(u8, out, '\n');
+        while (lines.next()) |l| {
+            try testing.expect(try std.unicode.utf8CountCodepoints(l) <= width);
+            if (std.mem.indexOf(u8, l, "Plugins: 20 (typescript, emmet") != null) cut = std.mem.endsWith(u8, l, "\u{2026}");
+        }
+        try testing.expect(cut);
+        // Wide, the art beside the rows all the same.
+        if (width == 120) try testing.expect(std.mem.startsWith(u8, out, art[0] ++ "   swala 0.5.0"));
+    }
+    var buf: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try json(&w, "swala 0.5.0", rows.items);
+    try testing.expect(std.mem.indexOf(u8, w.buffered(), "markdown, typescript, emmet, zig, claude, markdown)\"") != null);
 }
 
 test "info (#317): in color, the labels and title in amber (24-bit or its nearest of 16), the art by its mask, two rows of swatches" {
