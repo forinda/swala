@@ -87,6 +87,8 @@ test "explorer menu (#531): a right click on a row opens its menu; Copy Relative
 }
 
 test "explorer menu (#531): Ctrl+C and Ctrl+V on the tree copy into a folder; Delete asks, then the trash takes it and its tab closes" {
+    // Delete is off where the trash isn't FreeDesktop's.
+    if (!@import("../../file_ops.zig").Trash.here) return error.SkipZigTest;
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();

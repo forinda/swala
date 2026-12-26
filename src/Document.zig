@@ -414,7 +414,7 @@ test "movedTo (#531): the file renamed under it, its path and target follow; sav
     try tmp.dir.rename("a.txt", tmp.dir, "sub/b.txt", testing.io);
     try d.movedTo("sub/b.txt");
     try testing.expectEqualStrings("sub/b.txt", d.path);
-    try testing.expect(std.mem.endsWith(u8, d.target, "/sub/b.txt"));
+    try testing.expect(std.mem.endsWith(u8, d.target, "sub" ++ std.fs.path.sep_str ++ "b.txt"));
     try d.editor.run(Buffer.local, .{ .insert = .{ .text = "zero " } });
     try d.save(); // not refused as changed on disk: the same file
     var buf: [64]u8 = undefined;

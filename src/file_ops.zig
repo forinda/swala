@@ -255,6 +255,14 @@ pub const Trash = struct {
     now_s: i64,
     zone_min: i16 = 0,
 
+    /// Whether this system's trash is FreeDesktop's (Linux and the BSDs'
+    /// desktops). Elsewhere Delete is off.
+    // ponytail: no Recycle Bin (Windows) or ~/.Trash (macOS) yet.
+    pub const here = switch (@import("builtin").os.tag) {
+        .linux, .freebsd, .openbsd, .netbsd, .dragonfly => true,
+        else => false,
+    };
+
     /// From an environment; null when no absolute data folder is known.
     pub fn of(buf: []u8, env: *const std.process.Environ.Map, now_s: i64, zone_min: i16) ?Trash {
         if (env.get("XDG_DATA_HOME")) |d| if (std.fs.path.isAbsolute(d)) return .{ .data_home = d, .now_s = now_s, .zone_min = zone_min };
@@ -424,6 +432,9 @@ test "file ops (#531 review): .git and .swala in any spelling a disk may fold to
     try testing.expectError(error.Git, check(io, x.root, ".Git/HEAD"));
     try testing.expectError(error.Git, move(gpa, io, x.root, null, "src/a.zig", ".swala", .refuse));
     // a.zig and A.zig both there (a disk that keeps case apart): refused.
+    // On one that folds case (Windows, macOS) they're one file: skipped.
+    const folds = if (x.root.access(io, "src/A.zig", .{})) |_| true else |_| false;
+    if (folds) return;
     try x.root.writeFile(io, .{ .sub_path = "src/A.zig", .data = "big A" });
     try testing.expectError(error.Exists, rename(gpa, io, x.root, "src/a.zig", "A.zig"));
     const got = try x.read("src/A.zig");
@@ -477,7 +488,9 @@ test "file ops (#531): copy a folder with everything under it, a link as a link;
     defer gpa.free(a);
     try testing.expectEqualStrings("other a", a);
     var lb: [64]u8 = undefined;
-    try testing.expectEqualStrings("../src", lb[0..try x.root.readLink(io, "src/docs/via", &lb)]);
+    const link = lb[0..try x.root.readLink(io, "src/docs/via", &lb)];
+    std.mem.replaceScalar(u8, link, '\\', '/'); // Windows gives `..\\src`
+    try testing.expectEqualStrings("../src", link);
     const twin = try copy(gpa, io, x.root, null, "src/a.zig", "src", .refuse);
     defer gpa.free(twin);
     try testing.expectEqualStrings("src/a copy.zig", twin);
@@ -493,6 +506,7 @@ test "file ops (#531): copy a folder with everything under it, a link as a link;
 }
 
 test "file ops (#531): the trash: a .trashinfo with the path encoded and the local time, the item in files/; a second of the same name numbered" {
+    if (!Trash.here) return error.SkipZigTest;
     var x = try Fixture.init();
     defer x.deinit();
     const gpa = testing.allocator;

@@ -177,9 +177,17 @@ pub fn relOf(v: *View, path: []const u8) ?[]const u8 {
 }
 
 fn under_root(path: []const u8, root: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, path, root)) return "";
-    if (std.mem.startsWith(u8, path, root) and path.len > root.len and path[root.len] == '/') return path[root.len + 1 ..];
+    if (sameSep(path, root)) return "";
+    if (path.len > root.len and sameSep(path[0..root.len], root) and std.fs.path.isSep(path[root.len])) return path[root.len + 1 ..];
     return null;
+}
+
+/// Equal paths, `\` and `/` the same (Windows' real paths have `\`,
+/// the explorer's `/`).
+fn sameSep(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x != y and !(std.fs.path.isSep(x) and std.fs.path.isSep(y))) return false;
+    return true;
 }
 
 /// The folder open's real path (documents' `target`s are real), kept
@@ -240,7 +248,8 @@ pub fn offWhy(v: *View, item: Item, t: Target, where: Where) ?[]const u8 {
         .new_file, .new_folder => if (where != .explorer) "only in the explorer" else null,
         .open_changes => if (t.folder) "a folder has no diff" else if (v.scm.status == null) "not in a git repository" else null,
         .mention => if (!@import("composer.zig").available(v)) "no composer is on" else null,
-        .cut, .rename, .delete => if (root) "the folder open itself" else if (where != .explorer and item == .cut) "only in the explorer" else null,
+        .delete => if (root) "the folder open itself" else if (!file_ops.Trash.here) "no trash on this system yet" else null,
+        .cut, .rename => if (root) "the folder open itself" else if (where != .explorer and item == .cut) "only in the explorer" else null,
         .copy => if (root) "the folder open itself" else null,
         .paste => if (v.file_menu.clip == null) "nothing cut or copied" else if (where != .explorer) "only in the explorer" else null,
         .copy_relative_path => if (root) "the folder open itself" else null,
@@ -430,7 +439,7 @@ fn unsavedUnder(v: *View, rel: []const u8) !?[]const u8 {
 }
 
 fn under(path: []const u8, dir: []const u8) bool {
-    return std.mem.eql(u8, path, dir) or dir.len == 0 or (std.mem.startsWith(u8, path, dir) and path.len > dir.len and path[dir.len] == '/');
+    return sameSep(path, dir) or dir.len == 0 or (path.len > dir.len and sameSep(path[0..dir.len], dir) and std.fs.path.isSep(path[dir.len]));
 }
 
 /// Moves (`cut`) or copies `clip` into `into`; a name taken asks.
@@ -516,6 +525,7 @@ fn whyOf(e: anyerror) []const u8 {
 
 /// The user's home trash, from swala's own environment.
 fn trashOf(v: *View, buf: []u8, io: std.Io) ?file_ops.Trash {
+    if (!file_ops.Trash.here) return null;
     if (v.file_menu.trash_home) |home| return .{ .data_home = home, .now_s = nowS(io), .zone_min = zoneOf(io) };
     const fs = v.files orelse return null;
     const env = fs.env orelse return null;
