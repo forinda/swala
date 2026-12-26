@@ -88,6 +88,22 @@ test "golden (#357): a theme coloring the title bar, activity bar, side bar, pan
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/regions_dark.png");
 }
 
+test "golden (#495): the panel on the right of the editor, its whole height, Problems shown" {
+    var h: Harness = undefined;
+    try h.init(source);
+    defer h.deinit();
+    h.ui.theme = zui.Theme.dark;
+    h.ui.follow_system = false;
+    h.view.status_bar_shown = true;
+    h.view.activity_bar_shown = true;
+    h.view.dock.position = .right;
+    h.view.problems.open = true;
+    try h.w.resize(800, 360, 1);
+    try h.frame();
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/dock_right_dark.png");
+}
+
 test "golden (#488): Search in the side bar, its results a tree, narrow" {
     var h: Harness = undefined;
     try h.init("x\n");
