@@ -1383,10 +1383,18 @@ pub const View = struct {
         }
         const s = f.scale;
         const margin = @round(f.theme.spacing.xl * s);
-        const w = @min(@round(440 * s), @max(0, f.client.w - 2 * margin));
-        const base = (if (bottom.h > 0) bottom.y else f.client.y + f.client.h) - margin;
+        // Clear of the dock (#506): above it when it's below the text,
+        // left of it when it's on the right, so its controls take clicks.
+        const d = v.dock.rect;
+        const docked = d.w > 0 and d.h > 0;
+        var floor = if (bottom.h > 0) bottom.y else f.client.y + f.client.h;
+        var right = f.client.x + f.client.w;
+        if (docked and v.dock.below) floor = @min(floor, d.y - v.bottom_line);
+        if (docked and !v.dock.below and d.x > f.client.x + f.client.w / 2) right = @min(right, d.x);
+        const w = @min(@round(440 * s), @max(0, right - f.client.x - 2 * margin));
+        const base = floor - margin;
         const y = @max(f.client.y, base - n.card_h);
-        const rect: zui.DrawList.Rect = .{ .x = f.client.x + f.client.w - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
+        const rect: zui.DrawList.Rect = .{ .x = right - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
         try f.pushLayer(.popup);
         defer f.popLayer() catch {};
         if (n.card_h > 0) {
