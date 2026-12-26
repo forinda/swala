@@ -130,7 +130,7 @@ pub const State = struct {
     tab: ?u64 = null,
     /// Copy Breadcrumbs Path waiting for the symbols (#532): the file's
     /// serial and the symbols' serial when asked.
-    crumbs: ?struct { serial: u64, symbols: u64 } = null,
+    crumbs: ?struct { serial: u64, symbols: u64, id: u64 } = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         if (s.target) |t| gpa.free(t);

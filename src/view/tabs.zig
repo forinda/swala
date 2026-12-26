@@ -159,7 +159,9 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
             defer k += 1;
             if (k < off or k - off >= list.len) continue;
             const o = list[k - off];
-            if (o.pinned) n.description = "Pinned" else if (v.preview == o) n.description = "Preview";
+            // Added to zui's "Modified", not over it (#532 review).
+            const mod = o.doc.modified();
+            if (o.pinned) n.description = if (mod) "Pinned, Modified" else "Pinned" else if (v.preview == o) n.description = if (mod) "Preview, Modified" else "Preview";
         };
     }
     // A plugin's details not kept yet: a preview too (#348).
@@ -298,6 +300,9 @@ pub fn closeShownTab(v: *View) !void {
     const i = shownIndex(v) orelse return;
     // Nothing open (#411): nothing to close.
     if (v.tabs.items[i].stand_in) return;
+    // A pinned tab stays (#532, as VS Code's preventPinnedEditorClose):
+    // its menu's Close, or Unpin first.
+    if (v.tabs.items[i].pinned) return v.say(.info, "{s} is pinned: unpin it (Ctrl+K Shift+Enter) or close it from its tab's menu.", .{std.fs.path.basename(v.tabs.items[i].doc.path)});
     _ = try v.closeTab(v.tabs.items[i]);
 }
 
@@ -564,6 +569,9 @@ fn inRect(r: zui.DrawList.Rect, x: f32, y: f32) bool {
 fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *Files.Open, off: usize, first_node: usize) !bool {
     const fm = &v.file_menu;
     const shown_at = if (shownIndex(v)) |i| @min(i, list.len - 1) else 0;
+    // A page tab (Welcome, About, Settings, a plugin's) has no menu: this
+    // frame's press or key on one leaves it closed (#532 review).
+    var page = false;
     for (f.events) |e| if (e == .pointer_button and e.pointer_button.button == .right and e.pointer_button.pressed) {
         const b = e.pointer_button;
         if (!inRect(rect, b.x, b.y)) continue;
@@ -571,11 +579,14 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
         var k: usize = 0;
         for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab) {
             defer k += 1;
-            if (k >= off and k - off < list.len and inRect(n.bounds, b.x, b.y)) fm.tab = list[k - off].serial;
+            if (!inRect(n.bounds, b.x, b.y)) continue;
+            if (k < off) page = true else if (k - off < list.len) fm.tab = list[k - off].serial;
         };
     } else if (e == .key and e.key.pressed and ((e.key.sym == .menu and !e.key.mods.shift) or (e.key.sym == .f10 and e.key.mods.shift))) {
         fm.tab = list[shown_at].serial;
+        if (v.pageShown()) page = true;
     };
+    if (page) return false;
     const i = for (list, 0..) |o, k| {
         if (fm.tab != null and o.serial == fm.tab.?) break k;
     } else shown_at;
@@ -625,7 +636,7 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
             },
         };
     }
-    const pick = try zui.widgets.contextMenu(f, @src(), rect, &items, .{ .label = "Tab", .keys = true }) orelse return false;
+    const pick = try zui.widgets.contextMenu(f, @src(), rect, &items, .{ .label = std.fs.path.basename(if (o.doc.isUntitled()) "Untitled" else o.doc.path), .keys = true }) orelse return false;
     switch (menu_rows[pick.item]) {
         .sep => return false,
         .file => |x| {
@@ -690,6 +701,8 @@ fn shownOpen(v: *View) ?*Files.Open {
 /// Pins `o` (#532), or unpins it: it moves after the pinned tabs.
 pub fn togglePin(v: *View, o: *Files.Open) void {
     o.pinned = !o.pinned;
+    // A pinned preview is a tab for good: the next preview would close it.
+    if (o.pinned) keepOpen(v, o);
     const i = std.mem.indexOfScalar(*Files.Open, v.tabs.items, o) orelse return;
     _ = v.tabs.orderedRemove(i);
     var at: usize = 0;
@@ -721,6 +734,7 @@ fn groupAt(v: *View, key: u32) usize {
 /// with its last tab. False when there's no such group.
 pub fn moveToGroup(v: *View, o: *Files.Open, g: usize) !bool {
     if (g > groups.count(v) or g == v.group + 1) return false;
+    if (g == 0 and groups.count(v) >= groups.max) return false;
     _ = try groups.active(v);
     const from = v.groups.items[v.group].key;
     if (g == 0) {
@@ -762,7 +776,7 @@ pub fn copyBreadcrumbs(v: *View) !?[]const u8 {
     }
     const sv = v.servers.?;
     if (!try sv.askSymbols(&o.doc, false, "")) return "its language server doesn't list symbols";
-    v.file_menu.crumbs = .{ .serial = o.serial, .symbols = sv.symbols.serial };
+    v.file_menu.crumbs = .{ .serial = o.serial, .symbols = sv.symbols.serial, .id = if (sv.symbols.asked) |a| a.id else 0 };
     return null;
 }
 
@@ -770,10 +784,16 @@ pub fn copyBreadcrumbs(v: *View) !?[]const u8 {
 pub fn pollCrumbs(v: *View) !void {
     const c = v.file_menu.crumbs orelse return;
     const sv = v.servers orelse return;
-    if (sv.symbols.serial == c.symbols) return;
+    if (sv.symbols.serial == c.symbols) {
+        // Still the question waiting: wait. Else (an error, a timeout,
+        // the server gone, a newer question) it won't come: said, dropped.
+        if (sv.symbols.asked) |a| if (a.id == c.id) return;
+        v.file_menu.crumbs = null;
+        return v.say(.info, "Copy Breadcrumbs Path: the language server gave no symbols.", .{});
+    }
     v.file_menu.crumbs = null;
     const o = shownOpen(v) orelse return;
-    if (o.serial != c.serial or sv.symbols.doc != &o.doc or sv.symbols.workspace) return;
+    if (o.serial != c.serial or sv.symbols.doc != &o.doc or sv.symbols.workspace) return v.say(.info, "Copy Breadcrumbs Path: the file shown changed first; nothing copied.", .{});
     const gpa = v.editor.gpa;
     const sels = try v.editor.selectionsOf(@import("../Buffer.zig").local);
     if (sels.list.items.len == 0) return;
@@ -831,5 +851,6 @@ pub fn revealShownInExplorer(v: *View) !void {
 
 pub fn moveShownToGroup(v: *View, g: usize) !?[]const u8 {
     const o = shownOpen(v) orelse return "no file shown";
-    return if (try moveToGroup(v, o, g)) null else "no such editor group";
+    if (g == 0 and groups.count(v) >= groups.max) return "at most 4 editor groups";
+    return if (try moveToGroup(v, o, g)) null else if (g == 0) "the editor can't split now" else "no such editor group";
 }

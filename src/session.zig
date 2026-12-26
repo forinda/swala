@@ -145,6 +145,7 @@ pub const Session = struct {
             }
             if (t.path.len == 0) {
                 if (t.backup) |b| try w.print("untitled {d}\n", .{b.n});
+                if (t.backup != null and t.pinned) try w.writeAll("pinned\n");
                 continue;
             }
             try w.print("file {s}\n", .{t.path});
@@ -505,4 +506,14 @@ test "session (#532): a pinned tab's line after its file, read back; one before 
     var w: std.Io.Writer = .fixed(&buf);
     try s.write(&w);
     try std.testing.expectEqualStrings("file /a\nfile /b\npinned\n", w.buffered());
+}
+
+test "session (#532 review): an untitled tab's pin written too" {
+    var s: Session = .{};
+    s.tabs[0] = .{ .path = "", .backup = .{ .n = 3 }, .pinned = true };
+    s.len = 1;
+    var buf: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try std.testing.expectEqualStrings("untitled 3\npinned\n", w.buffered());
 }

@@ -179,6 +179,7 @@ pub const Files = struct {
         o.background = null;
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.pinned = false;
         o.preview_only = false;
         o.notebook = null;
         o.conflicts_seen = .{};
@@ -211,6 +212,7 @@ pub const Files = struct {
         if (o.language) |l| if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer();
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.pinned = false;
         o.preview_only = false;
         o.notebook = null;
         o.conflicts_seen = .{};

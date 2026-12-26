@@ -937,3 +937,43 @@ test "tabs (#532): Reveal in Explorer shows the explorer with the file's row sel
     try std.testing.expect(h.view.explorer.shown);
     try std.testing.expectEqualStrings("c.txt", h.view.explorer.selectedPath().?);
 }
+
+test "tabs (#532 review): pinning the preview tab keeps it; Ctrl+W leaves a pinned tab; a pinned, modified tab reads both; the menu is named for its tab" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(600, 1200, 1);
+    h.view.preview = t.open[0];
+    try harness.runJsonForTest(&h.view, "{\"toggle_pin_tab\": {}}");
+    try std.testing.expectEqual(null, h.view.preview);
+    try h.view.closeShownTab();
+    try h.frame();
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    try h.view.editor.run(@import("../../Buffer.zig").local, .{ .insert = .{ .text = "x" } });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("Pinned, Modified", nodeOf(&h.ui, .tab, "a.txt").?.description);
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menu, "b.txt") orelse return error.TestMenuNotNamed;
+}
+
+test "tabs (#532 review): a page tab has no menu" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.view.showWelcome();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Welcome");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Saved") == null);
+}
