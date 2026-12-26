@@ -661,6 +661,13 @@ pub const Window = struct {
     /// (one near the end can't scroll to the top), and where it scrolled.
     pin: ?usize = null,
     pin_y: f64 = 0,
+    /// The General page's scroll, kept here as well as in the frame's
+    /// state, which is per window: moved between a tab and a window of
+    /// its own, the page opens where it was (#407).
+    scroll_y: f64 = 0,
+    /// Where the page was built last (`build`'s place), and this frame.
+    scroll_place: ?Place = null,
+    place_now: Place = .tab,
     /// The sidebar's Plugins row open, its plugins under it.
     plugins_open: bool = true,
     /// The sidebar's selected row.
@@ -929,6 +936,7 @@ pub const Window = struct {
         const ws = zui.widgets;
         const a = f.arena;
         var out: Outcome = .{};
+        w.place_now = place;
         const s = f.scale;
         const pad = @round(f.theme.spacing.xl * s);
         const gap = @round(f.theme.spacing.lg * s);
@@ -1081,6 +1089,10 @@ pub const Window = struct {
         const bounds: zui.Scroll.Bounds = .{ .hit = view, .view = view, .content_w = view.w, .content_h = w.general_h, .step = @round(48 * s), .bar = bar };
         // A section picked: scrolled to (once the page has drawn it).
         const jumped = w.go_section;
+        if (w.scroll_place != w.place_now) {
+            sc.y = w.scroll_y;
+            w.scroll_place = w.place_now;
+        }
         if (jumped) |k| if (w.section_y[k]) |sy| {
             sc.y = sy;
             w.go_section = null;
@@ -1090,6 +1102,7 @@ pub const Window = struct {
             w.pin = jumped;
             w.pin_y = sc.y;
         } else if (w.pin != null and sc.y != w.pin_y) w.pin = null;
+        w.scroll_y = sc.y;
         try sc.begin(f, view);
         const top = view.y - @as(f32, @floatCast(sc.y));
         var y = top;
