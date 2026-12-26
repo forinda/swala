@@ -44,6 +44,7 @@ manage_remotes
 markdown_preview
 markdown_preview_toggle
 mention_in_composer
+move_panel
 move_to_group
 new_composer_session
 new_file

@@ -56,6 +56,7 @@ manage_remotes	Git: Manage Remotes…
 markdown_preview	Open Markdown Preview to the Side
 markdown_preview_toggle	Toggle Markdown Preview
 mention_in_composer	Mention in Composer
+move_panel	Panel Position…
 new_composer_session	New Composer Session
 new_file	New File
 new_file_in_explorer	Explorer: New File

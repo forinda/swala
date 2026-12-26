@@ -742,6 +742,8 @@ const App = struct {
     families: ?[]const @import("settings_window.zig").Family = null,
     /// The document's language, for its tab width.
     language: ?[]const u8,
+    /// `panel.position` as `apply` last copied it into the view (#495).
+    panel_seen: ?configMod.PanelPosition = null,
     watch: ?*Watch = null,
     /// keymap.json's.
     watch_keys: ?*Watch = null,
@@ -1171,6 +1173,12 @@ const App = struct {
     }
 
     fn apply(app: *App) !void {
+        // The panel's place copied only when the config's changes (#495
+        // review): a move since, saved or not, outlives files shown.
+        if (app.panel_seen != app.config.options.panel_position) {
+            app.panel_seen = app.config.options.panel_position;
+            app.view.dock.position = app.config.options.panel_position;
+        }
         var o = app.config.options;
         o.tab_width = app.config.tabWidthFor(app.language);
         o.line_height = app.config.lineHeightFor(app.language);
@@ -1529,6 +1537,27 @@ const App = struct {
         if (app.view.aboutShownAnywhere()) try app.fillAbout(f);
         try app.view.build(f);
         app.saveDiffLayout();
+        app.savePanelPosition();
+    }
+
+    /// `move_panel` moved the panel (#495): kept as `panel.position` in
+    /// the user's config.json; in force now unless a folder sets its own.
+    fn savePanelPosition(app: *App) void {
+        if (!app.view.panel_moved) return;
+        app.view.panel_moved = false;
+        const p = app.view.dock.position;
+        var buf: [16]u8 = undefined;
+        const value = std.fmt.bufPrint(&buf, "\"{t}\"", .{p}) catch unreachable;
+        @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "panel.position", value) catch |e| {
+            std.log.scoped(.swala).warn("panel.position not written: {t}", .{e});
+            return app.view.say(.warning, "The panel moved, but config.json couldn't be written ({t}): it's back where it was next time.", .{e});
+        };
+        if (layoutAbove(app.config.from.panel_position)) {
+            app.view.say(.info, "This folder sets its own panel position: written for other folders.", .{});
+        } else {
+            app.config.options.panel_position = p;
+            app.panel_seen = p;
+        }
     }
 
     /// The diff view's layout switch moved (#418): kept as `diff.layout`
@@ -2226,6 +2255,31 @@ test "the diff layout picked is in force at once, before config.json is read aga
     app.saveDiffLayout();
     try std.testing.expectEqual(configMod.DiffLayout.guided, view.options.diff_layout);
     try std.testing.expectEqual(configMod.DiffLayout.guided, config.options.diff_layout);
+}
+
+test "move_panel (#495): the position written to the user's config.json and in force at once" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    view.movePanel(.left);
+    app.savePanelPosition();
+    // A file shown after: the move kept (the config's copied only when it changes).
+    try app.apply();
+    try std.testing.expectEqual(configMod.PanelPosition.left, view.dock.position);
+    try std.testing.expect(!view.panel_moved);
+    try std.testing.expectEqual(configMod.PanelPosition.left, config.options.panel_position);
+    var buf: [256]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"panel.position\": \"left\"") != null);
 }
 
 test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {

@@ -78,6 +78,7 @@ manage_remotes	fields=true terminal=false edits=false
 markdown_preview	fields=true terminal=false edits=false
 markdown_preview_toggle	fields=true terminal=false edits=false
 mention_in_composer	fields=true terminal=false edits=false
+move_panel	fields=true terminal=true edits=false
 move_to_group	fields=true terminal=false edits=false
 new_composer_session	fields=false terminal=false edits=false
 new_file	fields=true terminal=false edits=false

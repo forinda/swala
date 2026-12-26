@@ -150,6 +150,8 @@ pub fn find(comptime list: []const Spec, comptime name: []const u8) Spec {
 pub fn schema(comptime T: type) []const u8 {
     return switch (@typeInfo(T)) {
         .bool => "{\"type\":\"boolean\"}",
+        // Optional: left out (its default null); null itself isn't asked for.
+        .optional => |o| schema(o.child),
         .int => |i| if (i.signedness == .unsigned) "{\"type\":\"integer\",\"minimum\":0}" else "{\"type\":\"integer\"}",
         .@"enum" => "{\"enum\":" ++ enumList(std.meta.fieldNames(T)) ++ "}",
         .pointer => |p| if (T == []const u8) "{\"type\":\"string\"}" else if (p.size == .slice) "{\"type\":\"array\",\"items\":" ++ schema(p.child) ++ "}" else @compileError("no schema for " ++ @typeName(T)),

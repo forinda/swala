@@ -218,7 +218,9 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   deleted in the folder outside swala are told to the servers when the window gets the focus back.
  The bottom panel has a divider above it: drag it, or Tab to it and move it with the arrow keys (Home and End to the
 limits); its height and the explorer's width come back with the folder. `toggle_maximized_panel` (the strip's Maximize
-Panel Size) gives it the text's room, and back.
+Panel Size) gives it the text's room, and back. View › Panel Position… (`move_panel`) puts the panel left or right of
+the editor instead, its whole height, the divider beside it moved with Left and Right (its width kept apart from its
+height); the choice is written as `panel.position`.
 Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
 runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
 packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
