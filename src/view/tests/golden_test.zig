@@ -30,11 +30,15 @@ const source =
 test "golden (#89): the main window over a small Zig file, colored, its gutter, an error, the find bar" {
     // The default theme (#213), both variants.
     const Theme = @import("../../theme.zig").Theme;
-    try mainWindow(&Theme.vscode_dark, "src/testdata/golden/main_window_dark.png");
-    try mainWindow(&Theme.vscode_light, "src/testdata/golden/main_window_light.png");
+    try mainWindow(&Theme.vscode_dark, "src/testdata/golden/main_window_dark.png", 1);
+    try mainWindow(&Theme.vscode_light, "src/testdata/golden/main_window_light.png", 1);
 }
 
-fn mainWindow(theme: *const @import("../../theme.zig").Theme, golden: []const u8) !void {
+test "golden (#502): the main window at line height 1.5: the text, its numbers, the error, the selection and the caret centred in each line" {
+    try mainWindow(&@import("../../theme.zig").Theme.vscode_dark, "src/testdata/golden/line_height_dark.png", 1.5);
+}
+
+fn mainWindow(theme: *const @import("../../theme.zig").Theme, golden: []const u8, line_height: f32) !void {
     const gpa = std.testing.allocator;
     var h: Harness = undefined;
     try h.init(source);
@@ -50,6 +54,7 @@ fn mainWindow(theme: *const @import("../../theme.zig").Theme, golden: []const u8
     h.view.syntax = .{ .highlights = &highlights, .background = bg };
     try bg.waitIdle();
     h.view.status_bar_shown = true;
+    h.view.options.line_height = line_height;
     try h.w.resize(480, 240, 1);
     // An error under `answer` on line 4.
     const at = std.mem.indexOf(u8, source, "answer").?;

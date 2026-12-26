@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const zui = @import("zui");
+const builtin = @import("builtin");
 const harness = @import("../test_harness.zig");
 const Harness = harness.Harness;
 const ProjectFixture = harness.ProjectFixture;
@@ -441,6 +442,93 @@ test "explorer (#356): file and folder icons colored by kind, readable in dark, 
         try h.frame();
         try h.frame();
         // The tree alone: the header names the temporary folder.
+        const t = nodeOf(&h.ui, .tree, "Explorer").?.bounds;
+        const view = h.w.bitmap().view(@intFromFloat(t.x), @intFromFloat(t.y), @intFromFloat(t.x + t.w), @intFromFloat(t.y + t.h));
+        var path_buf: [96]u8 = undefined;
+        try zui.testing.golden.expectMatchesFile(view, try std.fmt.bufPrint(&path_buf, "src/testdata/golden/{s}.png", .{name}));
+    }
+}
+
+/// A repository's work tree (git/status.zig's fixture) as the folder
+/// open, its status read as the folder opens.
+fn gitSetUp(h: *Harness, tmp: *std.testing.TmpDir) !void {
+    try @import("../../git/status.zig").writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    h.view.scm.walk_options.global = .{};
+    h.view.scm_on_open = true;
+    try h.view.setProject(null, root);
+    try h.w.resize(600, 520, 1);
+    // Opening a folder shows the explorer.
+    try h.frame();
+    try settle(h);
+}
+
+/// Frames until Source Control's read is in.
+fn settle(h: *Harness) !void {
+    var n: usize = 0;
+    while (h.view.scm.busy() or h.view.scm.stale) : (n += 1) {
+        if (n > 5000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        try h.frame();
+    }
+    try h.frame();
+}
+
+test "explorer (#519): rows colored and lettered by git status, said in their description; a folder holding changes marked; off by its setting; another folder drops them" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // the fixture's links
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try gitSetUp(&h, &tmp);
+    try std.testing.expect(h.view.explorer.shown);
+    try std.testing.expectEqualStrings("Modified", description(&h, .treeitem, "modified.txt"));
+    try std.testing.expectEqualStrings("Added", description(&h, .treeitem, "added.txt"));
+    try std.testing.expectEqualStrings("Untracked", description(&h, .treeitem, "untracked.txt"));
+    try std.testing.expectEqualStrings("Contains changes", description(&h, .treeitem, "newdir/a"));
+    try std.testing.expectEqualStrings("", description(&h, .treeitem, "same.txt"));
+    try std.testing.expectEqualStrings("", description(&h, .treeitem, "dir/sub"));
+    // The letter drawn, not only the color.
+    try std.testing.expect(harness.nodeOf(&h.ui, .label, "M") != null);
+    h.view.options.explorer_git_status = false;
+    try h.frame();
+    try std.testing.expectEqualStrings("", description(&h, .treeitem, "modified.txt"));
+    try std.testing.expect(harness.nodeOf(&h.ui, .label, "M") == null);
+    h.view.options.explorer_git_status = true;
+    try h.frame();
+    try std.testing.expectEqualStrings("Modified", description(&h, .treeitem, "modified.txt"));
+    // Another folder (none of its files changed): none of the old marks.
+    var other: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.setProject(null, other[0..try p.tmp.dir.realPathFile(std.testing.io, ".", &other)]);
+    try h.frame();
+    try settle(&h);
+    for (h.ui.semantics) |n| if (n.role == .treeitem) try std.testing.expectEqualStrings("", n.description);
+}
+
+test "explorer (#519): git marks in dark, light and high contrast" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const names = [_][]const u8{ "explorer_git_dark", "explorer_git_light", "explorer_git_dark_high_contrast" };
+    const themes = [_]zui.Theme{ zui.Theme.dark, zui.Theme.light, zui.Theme.dark.highContrast() };
+    for (names, themes) |name, theme| {
+        var h: Harness = undefined;
+        try h.init("");
+        defer h.deinit();
+        var p: ProjectFixture = undefined;
+        try p.init(&h);
+        defer p.deinit();
+        h.ui.theme = theme;
+        h.ui.follow_system = false;
+        var tmp = std.testing.tmpDir(.{ .iterate = true });
+        defer tmp.cleanup();
+        try gitSetUp(&h, &tmp);
+        h.clickNode(.treeitem, "newdir/a");
+        try h.frame();
+        try h.frame();
         const t = nodeOf(&h.ui, .tree, "Explorer").?.bounds;
         const view = h.w.bitmap().view(@intFromFloat(t.x), @intFromFloat(t.y), @intFromFloat(t.x + t.w), @intFromFloat(t.y + t.h));
         var path_buf: [96]u8 = undefined;

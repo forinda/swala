@@ -158,6 +158,10 @@ pub const SourceControl = struct {
         operation: []const u8 = "",
         /// Files in conflict (unmerged in the index).
         conflicts: u32 = 0,
+        /// Each changed file's letter, and each folder holding one the
+        /// strongest of theirs (`stronger`), by its path from the folder
+        /// open, `/`-separated (#519): the explorer's marks.
+        marks: std.StringHashMapUnmanaged(u8) = .empty,
     };
 
     /// What the operation bar asks for (#428).
@@ -308,6 +312,7 @@ pub const SourceControl = struct {
             if (e.unstaged != .none or e.staged == .untracked) rest += 1;
         }
         out.changed = st.entries.len;
+        try readMarks(a, &out.marks, st.entries, repo.work_tree orelse abs, abs);
         // AA and DD too (both added, both deleted): `Entry.unmerged`.
         out.conflicts = @intCast(@min(merging, std.math.maxInt(u32)));
         if (try sequence.read(a, io, repo.git_dir)) |seq| {
@@ -1054,6 +1059,41 @@ fn object_hex(o: @import("git/object.zig").Oid) [40]u8 {
     return @import("git/object.zig").hex(o);
 }
 
+test "the status's marks (#519): each changed file's letter by its path from the folder open; its folders the strongest of theirs" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the fixture's links
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try git_status.writeWorkTree(tmp.dir);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    const opts: walk.Options = .{ .hidden = true, .git = true, .global = .{} };
+    var r = try SourceControl.read(std.testing.allocator, io, root, opts);
+    defer r.arena.deinit();
+    const want = [_]struct { []const u8, ?u8 }{
+        .{ "modified.txt", 'M' },  .{ "both.txt", 'M' }, .{ "added.txt", 'A' },         .{ "deleted.txt", 'D' },
+        .{ "untracked.txt", 'U' }, .{ "newdir", 'U' },   .{ "newdir/a", 'U' },          .{ "newdir/a/b.txt", 'U' },
+        .{ "same.txt", null },     .{ "dir", null },     .{ "dir/sub/deep.txt", null },
+    };
+    for (want) |w| try std.testing.expectEqual(w[1], r.marks.get(w[0]));
+    // A folder inside the repository: paths from it, nothing outside.
+    var sub_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const sub = try std.fmt.bufPrint(&sub_buf, "{s}/newdir", .{root});
+    var s = try SourceControl.read(std.testing.allocator, io, sub, opts);
+    defer s.arena.deinit();
+    try std.testing.expectEqual('U', s.marks.get("a/b.txt").?);
+    try std.testing.expectEqual('U', s.marks.get("a").?);
+    try std.testing.expectEqual(null, s.marks.get("untracked.txt"));
+    try std.testing.expectEqual(null, s.marks.get("newdir"));
+}
+
+test "a folder's mark is the strongest of its files' (#519): a conflict over a change over an addition" {
+    try std.testing.expectEqual('C', stronger('M', 'C'));
+    try std.testing.expectEqual('M', stronger('U', 'M'));
+    try std.testing.expectEqual('D', stronger('D', 'A'));
+    try std.testing.expectEqual('A', stronger('A', 'U'));
+}
+
 test "a stash's age never overflows: a time ahead of now, or far from it (#431 review)" {
     var ab: [32]u8 = undefined;
     try std.testing.expectEqualStrings("just now", @import("view/fetching.zig").ago(&ab, since(100, 200)));
@@ -1068,7 +1108,7 @@ fn since(now: i64, then: i64) i64 {
 
 /// A status letter's color (#420): modified yellow, added green, deleted
 /// red, untracked the accent; raised for contrast as the diff's colors.
-fn letterColor(t: *const zui.Theme, dc: @import("diff_colors.zig").Colors, code: u8) zui.Color {
+pub fn letterColor(t: *const zui.Theme, dc: @import("diff_colors.zig").Colors, code: u8) zui.Color {
     return switch (code) {
         'M', 'T', 'R' => @import("theme.zig").raised(dc.changed, t.colors.surface, if (t.level == .aaa) 7 else 4.5),
         'A' => dc.added_text,
@@ -1076,6 +1116,55 @@ fn letterColor(t: *const zui.Theme, dc: @import("diff_colors.zig").Colors, code:
         'U' => @import("theme.zig").raised(t.colors.accent, t.colors.surface, 4.5),
         else => t.colors.text_muted,
     };
+}
+
+/// Of two status letters, the one a folder holding both shows (#519).
+fn stronger(x: u8, y: u8) u8 {
+    const rank = struct {
+        fn of(c: u8) u8 {
+            return switch (c) {
+                'C' => 3,
+                'A', 'U' => 1,
+                else => 2,
+            };
+        }
+    }.of;
+    return if (rank(y) > rank(x)) y else x;
+}
+
+/// A status entry's letter in the explorer (#519): a conflict, else
+/// untracked, else the work tree's change, else the staged one.
+fn markOf(e: git_status.Entry) u8 {
+    if (e.unmerged()) return 'C';
+    if (e.staged == .untracked) return 'U';
+    return if (e.unstaged != .none) letter(e.unstaged) else letter(e.staged);
+}
+
+/// `Read.marks` from the entries (paths from the work tree `tree`), for
+/// the folder `abs`: its files and the folders holding them.
+fn readMarks(a: std.mem.Allocator, marks: *std.StringHashMapUnmanaged(u8), entries: []const git_status.Entry, tree: []const u8, abs: []const u8) error{OutOfMemory}!void {
+    // The folder open from the work tree's top: "" when it is the top.
+    const from: []const u8 = if (std.mem.eql(u8, tree, abs))
+        ""
+    else if (abs.len > tree.len and std.mem.startsWith(u8, abs, tree) and abs[tree.len] == '/')
+        abs[tree.len + 1 ..]
+    else
+        return;
+    for (entries) |e| {
+        var path: []const u8 = e.path;
+        if (from.len > 0) {
+            if (path.len <= from.len or !std.mem.startsWith(u8, path, from) or path[from.len] != '/') continue;
+            path = path[from.len + 1 ..];
+        }
+        const own = try a.dupe(u8, path);
+        const code = markOf(e);
+        try marks.put(a, own, code);
+        var end = own.len;
+        while (std.mem.lastIndexOfScalar(u8, own[0..end], '/')) |slash| : (end = slash) {
+            const got = try marks.getOrPut(a, own[0..slash]);
+            got.value_ptr.* = if (got.found_existing) stronger(got.value_ptr.*, code) else code;
+        }
+    }
 }
 
 /// A change's letter as shown: git's, but an unmerged path is C (a
@@ -1096,7 +1185,7 @@ fn mergeWord(xy: [2]u8) []const u8 {
 }
 
 /// A status letter in words, for screen readers.
-fn codeWord(code: u8) []const u8 {
+pub fn codeWord(code: u8) []const u8 {
     return switch (code) {
         'M' => "Modified",
         'A' => "Added",

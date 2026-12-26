@@ -149,7 +149,7 @@ pub fn draw(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: zui.Dra
     for (0..shown) |j| {
         const row: zui.DrawList.Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = metrics.line_h };
         try f.draw(.{ .rect = .{ .bounds = row, .color = removed_bg } });
-        const baseline = @round(y + metrics.m.ascent);
+        const baseline = @round(y + metrics.lead + metrics.m.ascent);
         // The sign in the margin left of the text, where the gutter ends.
         try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, "−", metrics.size, .ltr), rect.x + metrics.digit / 4, baseline, dc.removed);
         const text = try diff_view.drawOldLine(v, f, metrics, base, h.a + @as(u32, @intCast(j)), text_x, baseline, rect.x + metrics.digit, rect.x + rect.w);

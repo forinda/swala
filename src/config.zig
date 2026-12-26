@@ -70,6 +70,8 @@ pub const Options = struct {
     /// The integrated terminal's text size (`terminal.font_size`, #310);
     /// null: the text's.
     terminal_font_size: ?f32 = null,
+    /// The terminal's line height (#502); null: the editor's.
+    terminal_line_height: ?f32 = null,
     /// The interface's text size (`ui_font_size`, #366); null: the
     /// theme's (14).
     ui_font_size: ?f32 = null,
@@ -84,13 +86,33 @@ pub const Options = struct {
     /// Every remote fetched every 3 minutes while a repository's folder is
     /// open (`git.autofetch`, #451).
     git_autofetch: bool = false,
+    /// Explorer rows colored and lettered by their git status
+    /// (`explorer.git_status`, #519).
+    explorer_git_status: bool = true,
+    /// Each line's height, a multiple of the font's (`line_height`,
+    /// #502): 1 to 3.
+    line_height: f32 = 1,
 
     pub const SetError = error{ UnknownOption, BadValue };
 
     /// Sets option `name` to `value`.
-    pub fn set(o: *Options, name: []const u8, value: std.json.Value) SetError!void {
-        if (std.mem.eql(u8, name, "tab_width")) {
+    /// `name` is config.json's key or the field's name (`set_option`'s
+    /// schema lists the fields: `git_autofetch` for `git.autofetch`).
+    pub fn set(o: *Options, name_in: []const u8, value: std.json.Value) SetError!void {
+        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "diff_layout", "diff.layout" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" } };
+        var name = name_in;
+        for (dotted) |d| if (std.mem.eql(u8, name, d[0])) {
+            name = d[1];
+        };
+        if (std.mem.eql(u8, name, "terminal.font_size") or std.mem.eql(u8, name, "ui_font_size")) {
+            const x: ?f32 = if (value == .null) null else fontSize(value) orelse return error.BadValue;
+            if (name[0] == 't') o.terminal_font_size = x else o.ui_font_size = x;
+        } else if (std.mem.eql(u8, name, "tab_width")) {
             o.tab_width = tabWidth(value) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "line_height")) {
+            o.line_height = lineHeight(value) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "terminal.line_height")) {
+            o.terminal_line_height = if (value == .null) null else lineHeight(value) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "font_size")) {
             o.font_size = fontSize(value) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "window_zoom")) {
@@ -102,6 +124,8 @@ pub const Options = struct {
             o.inlay_hints = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "git.autofetch")) {
             o.git_autofetch = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "explorer.git_status")) {
+            o.explorer_git_status = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "diff.layout")) {
             if (value != .string) return error.BadValue;
             o.diff_layout = std.meta.stringToEnum(DiffLayout, value.string) orelse return error.BadValue;
@@ -123,6 +147,19 @@ pub const Options = struct {
     }
 
     pub const max_tab_width = 16;
+
+    /// `value` as a line height (a multiple of the font's), if it is one.
+    pub fn lineHeight(value: std.json.Value) ?f32 {
+        const x: f64 = switch (value) {
+            .integer => |i| @floatFromInt(i),
+            .float => |f| f,
+            else => return null,
+        };
+        if (!(x >= 1 and x <= max_line_height)) return null;
+        return @floatCast(x);
+    }
+
+    pub const max_line_height = 3;
 
     /// `value` as a font size, if it is one.
     fn fontSize(value: std.json.Value) ?f32 {
@@ -161,12 +198,14 @@ pub const From = struct {
     theme_high_contrast: ?layersMod.Kind = null,
     tab_width: ?layersMod.Kind = null,
     line_numbers: ?layersMod.Kind = null,
+    line_height: ?layersMod.Kind = null,
     font_size: ?layersMod.Kind = null,
     keymap_preset: ?layersMod.Kind = null,
     pipe: ?layersMod.Kind = null,
     icon_set: ?layersMod.Kind = null,
     terminal_font: ?layersMod.Kind = null,
     terminal_font_size: ?layersMod.Kind = null,
+    terminal_line_height: ?layersMod.Kind = null,
     ui_font: ?layersMod.Kind = null,
     ui_font_size: ?layersMod.Kind = null,
     terminal_default_profile: ?layersMod.Kind = null,
@@ -222,6 +261,8 @@ pub const Themes = struct { light: []const u8 = "default", dark: []const u8 = "d
 pub const Language = struct {
     name: []const u8,
     tab_width: ?u8 = null,
+    /// Its line height (#502), over `line_height`.
+    line_height: ?f32 = null,
     /// Formatted before each save (#101); off unless set.
     format_on_save: ?bool = null,
 };
@@ -543,7 +584,11 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "line_height")) {
+                if (c.options.set(key, v)) {
+                    c.from.line_height = c.kind;
+                } else |_| log.warn("{s}: line_height: not a number from 1 to {d}; left out", .{ file, Options.max_line_height });
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -558,6 +603,7 @@ pub const Config = struct {
                 // A setting left out or refused keeps the one below.
                 for (over) |*l| for (c.languages) |old| if (std.mem.eql(u8, old.name, l.name)) {
                     if (l.tab_width == null) l.tab_width = old.tab_width;
+                    if (l.line_height == null) l.line_height = old.line_height;
                     if (l.format_on_save == null) l.format_on_save = old.format_on_save;
                 };
                 c.languages = try merge(Language, "name", a, c.languages, over);
@@ -653,6 +699,14 @@ pub const Config = struct {
                     c.options.ui_font_size = x;
                     c.from.ui_font_size = c.kind;
                 } else log.warn("{s}: ui_font_size: not a size from {d} to {d}; left out", .{ file, Options.min_font_size, Options.max_font_size });
+            } else if (std.mem.eql(u8, key, "terminal.line_height")) {
+                if (v == .null) {
+                    c.options.terminal_line_height = null;
+                    c.from.terminal_line_height = c.kind;
+                } else if (Options.lineHeight(v)) |x| {
+                    c.options.terminal_line_height = x;
+                    c.from.terminal_line_height = c.kind;
+                } else log.warn("{s}: terminal.line_height: not a number from 1 to {d}; left out", .{ file, Options.max_line_height });
             } else if (std.mem.eql(u8, key, "terminal.font_size")) {
                 if (v == .null) {
                     c.options.terminal_font_size = null;
@@ -709,6 +763,11 @@ pub const Config = struct {
             while (fit.next()) |f| {
                 if (std.mem.eql(u8, f.key_ptr.*, "format_on_save")) {
                     if (f.value_ptr.* == .bool) l.format_on_save = f.value_ptr.bool else log.warn("{s}: languages.{s}.format_on_save: not true or false; left out", .{ file, name });
+                } else if (std.mem.eql(u8, f.key_ptr.*, "line_height")) {
+                    l.line_height = Options.lineHeight(f.value_ptr.*) orelse blk: {
+                        log.warn("{s}: languages.{s}.line_height: not a number from 1 to {d}; left out", .{ file, name, Options.max_line_height });
+                        break :blk null;
+                    };
                 } else if (std.mem.eql(u8, f.key_ptr.*, "tab_width")) {
                     l.tab_width = Options.tabWidth(f.value_ptr.*) orelse blk: {
                         log.warn("{s}: languages.{s}.tab_width: not a whole number from 1 to 16; left out", .{ file, name });
@@ -1358,6 +1417,13 @@ pub const Config = struct {
         return c.options.tab_width;
     }
 
+    /// The line height for files in `language` (#502).
+    pub fn lineHeightFor(c: *const Config, language: ?[]const u8) f32 {
+        const lang = languages.byName(language orelse return c.options.line_height) orelse return c.options.line_height;
+        for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) return l.line_height orelse c.options.line_height;
+        return c.options.line_height;
+    }
+
     /// Whether files in `language` are formatted before they're saved.
     pub fn formatOnSave(c: *const Config, language: ?[]const u8) bool {
         const lang = languages.byName(language orelse return false) orelse return false;
@@ -1447,7 +1513,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.profiles", "terminal.default_profile", "window_zoom", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "explorer.git_status", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1461,7 +1527,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "diff.layout", "git.autofetch" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "git.autofetch", "explorer.git_status" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2580,6 +2646,40 @@ test "git.autofetch (#451): a bool, off by default" {
     var d = try Config.parse(gpa, "{ \"git.autofetch\": 3 }", "config.json");
     defer d.deinit();
     try std.testing.expect(!d.options.git_autofetch);
+}
+
+test "set_option's names (its schema lists Options' fields): each one known to Options.set" {
+    for (std.meta.fieldNames(Options)) |name| {
+        var o: Options = .{};
+        o.set(name, .null) catch |e| try std.testing.expect(e != error.UnknownOption);
+    }
+}
+
+test "explorer.git_status (#519): a bool, on by default" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{}", "config.json");
+    defer c.deinit();
+    try std.testing.expect(c.options.explorer_git_status);
+    var d = try Config.parse(gpa, "{ \"explorer.git_status\": false }", "config.json");
+    defer d.deinit();
+    try std.testing.expect(!d.options.explorer_git_status);
+}
+
+test "line_height (#502): a multiple of the font's height from 1 to 3, per language too; anything else left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"line_height\": 1.5, \"languages\": { \"markdown\": { \"line_height\": 2 } } }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(1.5, c.options.line_height);
+    try std.testing.expectEqual(2, c.lineHeightFor("markdown"));
+    try std.testing.expectEqual(1.5, c.lineHeightFor("zig"));
+    try std.testing.expectEqual(1.5, c.lineHeightFor(null));
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
+    var d = try Config.parse(gpa, "{ \"line_height\": 4, \"languages\": { \"markdown\": { \"line_height\": 0.5 } } }", "config.json");
+    defer d.deinit();
+    try std.testing.expectEqual(1, d.options.line_height);
+    try std.testing.expectEqual(1, d.lineHeightFor("markdown"));
 }
 
 test "diff.layout (#418): unified, split or guided; anything else left out" {

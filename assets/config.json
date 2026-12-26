@@ -35,10 +35,16 @@
   // zoom it for the run.
   "font_size": 14,
 
+  // Each line's height, a multiple of the font's, 1 to 3: the extra room
+  // split above and below the text (#502).
+  "line_height": 1,
+
   // The integrated terminal's font and size, as font and font_size;
   // null: the editor's (#310).
   "terminal.font": null,
   "terminal.font_size": null,
+  // The terminal's line height, as line_height; null: the editor's.
+  "terminal.line_height": null,
 
   // Terminal profiles: programs a new terminal can run, by name, each a
   // "path" (absolute or found on PATH), "args", "env" (null unsets) and
@@ -95,9 +101,13 @@
   // Fetch every remote of a trusted folder's Git repository every 3 minutes
   // (the `fetch` command does it once).
   "git.autofetch": false,
+  // Explorer rows colored and lettered by their Git status (M, A, U, D, C),
+  // folders holding changes colored too.
+  "explorer.git_status": true,
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } };
-  // "format_on_save": true formats a file before it is saved.
+  // "line_height" too; "format_on_save": true formats a file before it
+  // is saved.
   "languages": {},
 
   // The formatter per language when plugins give several, by its name

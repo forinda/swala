@@ -892,3 +892,48 @@ fn bare(v: *View) void {
     v.activity_bar_shown = false;
     v.status_bar_shown = false;
 }
+
+/// The first row from `top` (for `h` rows) with a pixel in [x0, x1) unlike
+/// the row's pixel at `ref_x`: where the ink starts.
+fn inkTop(h: *Harness, x0: f32, x1: f32, ref_x: f32, top: f64, rows: f32) ?i32 {
+    const b = h.w.bitmap();
+    const y0: i32 = @intFromFloat(@round(top));
+    var y = y0;
+    while (y < y0 + @as(i32, @intFromFloat(rows))) : (y += 1) {
+        const bg = b.get(@intFromFloat(ref_x), y) & 0xffffff;
+        var x: i32 = @intFromFloat(x0);
+        while (x < @as(i32, @intFromFloat(x1))) : (x += 1) if (b.get(x, y) & 0xffffff != bg) return y - y0;
+    }
+    return null;
+}
+
+test "line height (#502): at 1.5 the lines are taller, the text and its line numbers centred in them, a click anywhere on a line lands on it" {
+    var h: Harness = undefined;
+    try h.init("one\ntwo\nthree\nfour\n");
+    defer h.deinit();
+    try h.w.resize(600, 300, 1);
+    try h.frame();
+    try h.frame();
+    const g1 = h.view.geometry;
+    const text1 = inkTop(&h, g1.text_x, g1.text_x + 5 * g1.column_w, g1.text_x + 12 * g1.column_w, g1.y(2), @floatCast(g1.line_h)).?;
+    const num1 = inkTop(&h, 8, g1.text_x - 10, 6, g1.y(2), @floatCast(g1.line_h)).?;
+    try runJsonForTest(&h.view, "{\"set_option\": {\"name\": \"line_height\", \"value\": 1.5}}");
+    try h.frame();
+    try h.frame();
+    const g = h.view.geometry;
+    try std.testing.expect(g.line_h >= g1.line_h * 1.4 and g.line_h <= g1.line_h * 1.6);
+    // The extra split above and below: the ink moved down by half of it.
+    const lead: i32 = @intFromFloat(@round((g.line_h - g1.line_h) / 2));
+    const text = inkTop(&h, g.text_x, g.text_x + 5 * g.column_w, g.text_x + 12 * g.column_w, g.y(2), @floatCast(g.line_h)).?;
+    const num = inkTop(&h, 8, g.text_x - 10, 6, g.y(2), @floatCast(g.line_h)).?;
+    try std.testing.expect(@abs(text - (text1 + lead)) <= 1);
+    try std.testing.expect(@abs(num - (num1 + lead)) <= 1);
+    // A click in the line's added room, above or below its text.
+    const x = g.text_x + 1 * g.column_w;
+    h.click(.{ .x = x, .y = @floatCast(g.y(2) + 0.06 * g.line_h) });
+    try h.frame();
+    try std.testing.expectEqual(.{ 9, 9 }, h.range(0));
+    h.click(.{ .x = x, .y = @floatCast(g.y(2) + 0.94 * g.line_h) });
+    try h.frame();
+    try std.testing.expectEqual(.{ 9, 9 }, h.range(0));
+}

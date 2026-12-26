@@ -878,7 +878,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     if (v.servers) |sv| if (sv.definition != null or (sv.hover.keyboard and sv.hover.id != null)) f.setBusy(click_id);
     // Baseline and top of line 0, f64 (far above in a big file); row
     // positions are made from them in f64, then drawn as f32.
-    const top = @round(text_view.y + pad + m.ascent - scroll.y);
+    const top = @round(text_view.y + pad + metrics.lead + m.ascent - scroll.y);
     const line0 = @round(text_view.y + pad - scroll.y);
     const text_x = v.geometry.text_x;
     // Line numbers: zui's gutter (clipped to itself: a row scrolled
