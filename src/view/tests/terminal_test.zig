@@ -1571,3 +1571,24 @@ test "terminal (#516): an agent's program: its output kept as plain text, its ex
     try std.testing.expectEqual(pty.Exit{ .signal = 1 }, t.captureOf(id4).?.exit.?);
     try std.testing.expect(!t.showCapture(id4));
 }
+
+test "terminal (#502): terminal.line_height makes each row taller, the editor's when unset" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    const plain = h.view.terminals.cell.h;
+    var o = h.view.options;
+    o.line_height = 1.5;
+    try h.view.setOptions(o);
+    try h.frame();
+    // ceil(height × 1.5), height the font's unrounded.
+    try std.testing.expect(h.view.terminals.cell.h >= @ceil((plain - 1) * 1.5) and h.view.terminals.cell.h <= @ceil(plain * 1.5));
+    o.terminal_line_height = 2;
+    try h.view.setOptions(o);
+    try h.frame();
+    try std.testing.expect(h.view.terminals.cell.h >= @ceil((plain - 1) * 2) and h.view.terminals.cell.h <= plain * 2);
+}

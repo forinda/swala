@@ -174,6 +174,9 @@ pub const Ran = struct { token: u64, pid: ?i32, why: []const u8, capture: ?u32 =
 /// The dock's terminals, owned: opened by `toggle` and `new_terminal`,
 /// pumped each frame, closed by `close` or `deinit`.
 pub const Terminals = struct {
+    /// Each row's height, a multiple of the font's (#502): the view's
+    /// `terminal.line_height`, else `line_height`.
+    line_height: f32 = 1,
     gpa: ?std.mem.Allocator = null,
     io: ?std.Io = null,
     list: std.ArrayList(*Term) = .empty,
@@ -964,7 +967,9 @@ pub const Terminals = struct {
         const c = f.theme.colors;
         const pad = @round(8 * s);
         const m = zui.text.lineMetrics(faces[0].font, size);
-        p.cell = .{ .w = @max(1, zui.text.width(faces, "0", size)), .h = @max(1, @ceil(m.height)) };
+        p.cell = .{ .w = @max(1, zui.text.width(faces, "0", size)), .h = @max(1, @ceil(m.height * p.line_height)) };
+        // The extra split above and below each row's text.
+        const lead = @round((p.cell.h - @ceil(m.height)) / 2);
         // Two or more: listed down the right side (#369), each with its
         // close button; the grid left of them.
         const list_w: f32 = if (p.list.items.len + @intFromBool(p.want_new) >= 2) @round(@min(rect.w * 0.25, 200 * s)) else 0;
@@ -1090,7 +1095,7 @@ pub const Terminals = struct {
         if (input or p.blink_from == null) p.blink_from = f.time_ms;
         const lit = !it.focused or !cur.blinking or @import("text_pane.zig").blinkOn(f, p.blink_from.?, false);
         const find_done = p.updateFind(f, t);
-        const shown = try draw(f, t, grid, p.cell.w, p.cell.h, m.ascent, faces, size, it.focused, lit, p.grid_id);
+        const shown = try draw(f, t, grid, p.cell.w, p.cell.h, lead + m.ascent, faces, size, it.focused, lit, p.grid_id);
         try p.buildFind(f, t, grid, find_done);
         // New output, politely (#95): the last lines, at most once per
         // `announce_ms`, each time a status node of its own.

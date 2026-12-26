@@ -109,6 +109,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "ui_font_size": null,                // null: 14
   "terminal.font": null,               // the terminal's; null: the editor's
   "terminal.font_size": null,
+  "terminal.line_height": null,        // null: the editor's
   "terminal.profiles": { "fish": { "path": "fish", "args": ["-l"] } },
   "terminal.default_profile": "fish",  // null: $SHELL
   "window_zoom": 100,                  // the whole window, 50 to 300%
@@ -116,6 +117,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "pipe": "off",                       // pipe_selections: off, user, or agents too
   "icon_set": "",                      // file icons: "" swala's, or a plugin's set
   "tab_width": 4,                      // 1 to 16
+  "line_height": 1,                    // a multiple of the font's height, 1 to 3
   "line_numbers": true,
   "hot_exit": true,
   "vim_mode": false,
@@ -125,7 +127,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "diff.layout": "unified",            // the diff view's: unified, split or guided (its switch writes it)
   "git.autofetch": false,              // true: fetch every remote every 3 minutes while a trusted repository folder is open
   "explorer.git_status": true,         // explorer rows colored and lettered by their Git status, folders holding changes colored
-  "languages": { "markdown": { "tab_width": 2 } },
+  "languages": { "markdown": { "tab_width": 2, "line_height": 1.6 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id
     "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
@@ -142,8 +144,10 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `ui_font_size` | `null` | The interface's text size, 6 to 72 (headings and small text in proportion); `null`, 14 |
 | `theme` | `"default"` | a theme, drawn light or dark as your desktop's color scheme says: `default` (swala's pair: `vscode`, VS Code's Dark Modern and Light Modern colors, raised where they don't read at 4.5:1; swala isn't VS Code), `zui` (the toolkit's own pair, the default before 0.3.0), `dark` or `light` (always that one of `zui`), or a theme's `<name>` (one may inherit `vscode-dark` or `vscode-light`); `{ "light": "<name>", "dark": "<name>" }` picks one for each |
 | `font_size` | `14` | The text's size in logical pixels, 6 to 72; Ctrl+= and Ctrl+- zoom it for the run |
+| `line_height` | `1` | Each line's height, a multiple of the font's, 1 to 3 (VS Code's `editor.lineHeight` as a multiple): the extra room split above and below the text, so carets, selections, underlines, line numbers and clicks stay with their line. A language's own in `languages`. The settings window has it under Font |
 | `terminal.font` | `null` | The integrated terminal's fonts, as `font`; `null` draws it in the editor's font, following it when that changes. A family that isn't installed: the editor's, warned of in the log |
 | `terminal.font_size` | `null` | The terminal's text size, 6 to 72; `null`, the editor's. Ctrl+= and Ctrl+- with the terminal's keys zoom it on its own |
+| `terminal.line_height` | `null` | The terminal's line height, as `line_height`; `null`, the editor's |
 | `terminal.profiles` | `{}` | Programs a terminal can run, by name: `path` (absolute, or a name found on `PATH`), `args`, `env` (a `null` value unsets), `cwd`. A higher layer's profile of the same name replaces one below; `null` takes it out. None set: the shells in `/etc/shells` that are installed. A folder's own apply once it's trusted |
 | `terminal.default_profile` | `null` | The profile Ctrl+\` and Ctrl+Shift+\` open; `null`, `$SHELL` (else `/bin/sh`). A folder's own applies once it's trusted |
 | `window_zoom` | `100` | The whole window's zoom in percent, 50 to 300; Ctrl+Shift+= and Ctrl+Shift+- zoom it for the run |
@@ -154,7 +158,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. They're backed up two seconds after you stop typing too, so a crash keeps them; a backup goes when its file is saved or its tab closed. `false` asks to save them instead, and keeps no backups |
 | `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](keys.md#vim-mode)) |
 | `completion` | `true` | Suggestions at the caret as you type ([Completion](using.md#completion)) |
-| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, and `format_on_save` (`false`) |
+| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, `line_height`, and `format_on_save` (`false`) |
 | `linters` | none | Plugins' linters per language: `false` runs none, a list of names (or `<plugin>:<name>`) only those |
 | `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
