@@ -47,7 +47,7 @@ test "go to line (#193): a number typed in the frame Ctrl+G came in goes to the 
     try h.frame();
     try h.frame();
     try std.testing.expect(h.view.palette_open);
-    try std.testing.expectEqualStrings("2", h.view.palette_query.items);
+    try std.testing.expectEqualStrings(":2", h.view.palette_query.items); // #347: after the box's prefix
     const t = try h.contents();
     defer std.testing.allocator.free(t);
     try std.testing.expectEqualStrings("one\ntwo\nthree", t);

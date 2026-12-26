@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Go to Line (#193): `go_to_line` (Ctrl+G) opens the palette on a
-//! field for `line` or `line:column`, as VS Code's. Lines and columns
+//! Go to Line (#193, #347): the palette's `:` list, `:line` or
+//! `:line:column`, as VS Code's; `go_to_line` (Ctrl+G) opens it. The line
+//! is shown while typed, the caret left where it was until Enter;
+//! Escape scrolls back. Lines and columns
 //! count from 1, a column in characters; past the end goes to the last
 //! line or the line's end. The palette's one row is the query as typed
 //! (it always matches itself), what it goes to as its detail.
@@ -17,9 +19,7 @@ const Editor = @import("../Editor.zig");
 
 /// `go_to_line`: the palette opened on the field.
 pub fn goToLine(v: *View) Editor.Error!void {
-    if (v.document == null and v.files != null) return v.say(.info, "No file is open.", .{});
     try v.openPalette(.line);
-    v.palette_query.clearRetainingCapacity();
 }
 
 /// Where a query goes: a line and a column, both from 1.
@@ -67,8 +67,16 @@ pub fn offsetOf(v: *View, p: Place) usize {
 
 /// The palette's row; Enter goes there.
 pub fn build(v: *View, f: *zui.Ui.Frame) !bool {
+    const opts = @import("palette_prefix.zig").options(v, .line);
+    if (v.document == null and v.files != null) {
+        const none = [_]zui.widgets.PaletteItem{.{ .label = "No file is shown" }};
+        var o = opts;
+        o.match_from = v.palette_query.items.len; // shown whatever's typed
+        if (try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &none, o) != null) v.say(.info, "No file is shown.", .{});
+        return false;
+    }
     const lines = @max(1, v.lines.count());
-    const q = v.palette_query.items;
+    const q = v.palette_query.items[@min(1, v.palette_query.items.len)..];
     const place = parse(q);
     const detail = if (q.len == 0)
         try std.fmt.allocPrint(f.arena, "Type a line number, 1 to {d}, and a column after a colon", .{lines})
@@ -77,13 +85,17 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !bool {
     else
         "Not a line number";
     const items = [_]zui.widgets.PaletteItem{.{ .label = if (q.len == 0) "Line" else q, .detail = detail }};
-    const chosen = try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, .{
-        .label = "Go to line",
-        .placeholder = "Line number, then :column",
-        .return_focus = v.palette_return,
-    }) orelse return false;
+    const chosen = try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, opts) orelse {
+        // Shown while typed (drawText scrolls to it, and back after).
+        if (v.palette_open) if (place) |p| {
+            v.peek_line = @min(p.line, lines) - 1;
+            v.peek_doc = v.document;
+        };
+        return false;
+    };
     _ = chosen;
     const p = place orelse return false;
+    v.peek_from = null; // gone to: the scroll stays
     const at = offsetOf(v, p);
     try v.runLocal(.{ .select = .{ .tail = at, .head = at } });
     v.reveal_editor = v.editor;

@@ -98,6 +98,9 @@
   // sides beside each other) or "guided" (beside each other, a band
   // joining each change); the layout switch writes it.
   "diff.layout": "unified",
+  // Where the panel (Problems, Output, Terminal…) is: "bottom", "left" or
+  // "right" of the editor; View › Panel Position… writes it.
+  "panel.position": "bottom",
   // Fetch every remote of a trusted folder's Git repository every 3 minutes
   // (the `fetch` command does it once).
   "git.autofetch": false,

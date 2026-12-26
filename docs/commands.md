@@ -38,8 +38,8 @@ with its description and a JSON Schema of its arguments.
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `peek_definition`, `show_hover` | Ask the language server; `peek_definition` shows the definition's lines in a panel below the caret's line |
 | `pipe_selections`, `pipe_result` | Each selection run through a program (`argv`, no shell: quotes group words, nothing expands) and replaced by its output, or with `filter` kept only where it exits 0; one undo step, a selection edited meanwhile skipped, at most 8 programs at once, 5 s each. Off unless config.json's `pipe` is `user` (the window) or `agents` (agents and remote clients too). Without `argv` the window asks for the command line. `pipe_result`: what the last run replaced, kept, dropped, skipped and why any failed |
-| `go_to_line` | The palette on a field for a line, and a column after a colon (`12:5`); Enter moves the caret there. Lines and columns count from 1, a column in characters; past the end goes to the last line or the line's end |
-| `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline` | The call's signature above the caret, the file's or the workspace's symbols in the palette, the Outline in the side bar |
+| `go_to_line` | The palette with `:` typed, for a line and a column after a colon (`:12:5`): the line shown as you type, Enter moves the caret there. Lines and columns count from 1, a column in characters; past the end goes to the last line or the line's end |
+| `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline` | The call's signature above the caret, the file's or the workspace's symbols in the palette (with `@` or `#` typed), the Outline in the side bar |
 | `select_typescript_version` | The TypeScript versions this folder can use, in the palette: swala's (typescript-language-server with the TypeScript it brings), the project's (`node_modules/typescript`: its tsserver through typescript-language-server for TypeScript 6 and older, its native `tsc --lsp` (npm's `@typescript/typescript-<system>` package, no Node.js) from 7) and TypeScript 7 (swala's native `tsc`), the one in force marked. One chosen is written into the folder's `.swala/config.json` (`language_servers` for TypeScript, TSX, JavaScript and JSX), only in a trusted folder (the person's alone: it picks a program), and the servers start again with it. TypeScript: Select TypeScript Version… in the palette; the status bar's TypeScript version opens it too |
 | `format_document`, `format_selection` | The file formatted by its language's formatter (a plugin's, else the server's), or the selection by its server, in one undo step of the author that asked |
 | `find_references`, `rename_symbol`, `code_actions` | Where what's at the caret is used (the References list), rename it across files (a prompt for the new name), the server's fixes and refactors there (a menu) |
@@ -54,6 +54,8 @@ with its description and a JSON Schema of its arguments.
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
 | `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
 | `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
+| `image_toggle_text` | The SVG image shown as its text (its source, colored), or as its picture again; other images have no text. In the palette as "Image: Open as Text" while an SVG shows; the image's Open as Text button |
+| `image_info` | The image shown, as JSON: its format, width and height, bytes, zoom, whether it's fitted or still decoding, and why it can't be shown; for agents, not in the palette |
 | `notebook_toggle_json` | The shown notebook (`.ipynb`) as its cells, or as its JSON text; in the palette as "Notebook: Show as JSON or Cells" |
 | `notebook_cells` | The shown notebook's cells as JSON: `kind`, `id`, `source`, `execution_count`, `run`, `outputs` (`kind`, stream `name`, `text`, `image` type), and `selected` and `editing` |
 | `notebook_select_cell`, `notebook_next_cell`, `notebook_previous_cell` | Select cell `index` (from 0), the next, the previous |
@@ -77,6 +79,7 @@ with its description and a JSON Schema of its arguments.
 | `window_zoom_in`, `window_zoom_out`, `window_zoom_reset` | The whole window a 10% step bigger or smaller (50% to 300%), or back to `window_zoom`; for this run, config.json unchanged |
 | `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown on the tab shown last, or hidden; the problems or the explorer shown and focused |
 | `toggle_maximized_panel` | The bottom panel given the text's room, or giving it back (shown on its last tab when hidden) |
+| `move_panel` | The panel at `position`: `bottom`, `left` or `right` of the editor, written as `panel.position` in your config.json; with none, the palette lists the three (View › Panel Position…; an agent or remote client names one) |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
@@ -138,7 +141,7 @@ with its description and a JSON Schema of its arguments.
 | `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`, `env`; and the folder's own shell environment) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
 | `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |
 | `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
-| `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
+| `quick_open` | The palette on the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab. A prefix typed first switches its list: `>` commands, `:` a line, `@` the file's symbols, `#` the workspace's, `?` the prefixes |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
 
 ## Driving it from outside

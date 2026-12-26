@@ -72,12 +72,14 @@ go_to_definition	fields=false terminal=false edits=true
 go_to_line	fields=true terminal=false edits=false
 go_to_symbol	fields=true terminal=false edits=false
 go_to_workspace_symbol	fields=true terminal=false edits=false
+image_toggle_text	fields=true terminal=false edits=false
 keep_open	fields=true terminal=false edits=false
 kill_terminal	fields=true terminal=true edits=false
 manage_remotes	fields=true terminal=false edits=false
 markdown_preview	fields=true terminal=false edits=false
 markdown_preview_toggle	fields=true terminal=false edits=false
 mention_in_composer	fields=true terminal=false edits=false
+move_panel	fields=true terminal=true edits=false
 move_to_group	fields=true terminal=false edits=false
 new_composer_session	fields=false terminal=false edits=false
 new_file	fields=true terminal=false edits=false

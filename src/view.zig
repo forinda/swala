@@ -80,7 +80,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -123,6 +123,22 @@ pub const View = struct {
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
     palette_mode: PaletteMode = .commands,
+    /// The box (#347) to open again next frame with this list's prefix
+    /// (a `?` row chosen; the palette closes on a choice).
+    palette_reopen: ?PaletteMode = null,
+    /// The box opened anew this frame (its query becomes the prefix):
+    /// a key for another of its lists while it's open.
+    palette_restart: bool = false,
+    /// Go to Line's line shown while typing (#347), from 0; set each
+    /// frame the box is on `:` with a line typed.
+    peek_line: ?usize = null,
+    /// The text's scroll before the peek: back to it unless the line
+    /// was gone to.
+    peek_from: ?f64 = null,
+    /// The document `peek_line` is in (the text shown when it was set).
+    peek_doc: ?*Document = null,
+    /// The folder's files walked since the box opened (#347).
+    palette_walked: bool = false,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -240,6 +256,8 @@ pub const View = struct {
         /// The keys were on its Close last frame.
         held: bool = false,
     } = .{},
+    /// `move_panel` moved it (#495): the app writes `panel.position`.
+    panel_moved: bool = false,
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
@@ -934,6 +952,10 @@ pub const View = struct {
             _ = try v.buildAbout(f, page);
             return;
         }
+        if (@import("view/image_view.zig").shown(v)) {
+            try @import("view/image_view.zig").build(v, f, v.pageRect(col, notice_h), null);
+            return;
+        }
         if (@import("view/binary_page.zig").shown(v)) {
             const page = v.pageRect(col, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
@@ -1150,6 +1172,7 @@ pub const View = struct {
     /// The dock's height as `layoutBottom` sized it this frame, with
     /// the divider above it (0 hidden).
     pub fn bottomHeight(v: *const View) f32 {
+        if (!v.dock.below) return 0;
         const r = v.dock.rect;
         return r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
     }
@@ -1177,8 +1200,27 @@ pub const View = struct {
     /// text in it); resized, its fraction in `dock.size`. Maximised, the
     /// text folds away; the divider dragged down opens it again.
     pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
-        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         v.bottom_line = @max(1, @round(f.scale));
+        // Beside the editor (#495): laid out by `layoutSide` already; one
+        // opened this frame gets its room the next.
+        v.dock.below = false;
+        if (v.dock.position != .bottom) {
+            if (!v.dock.open) {
+                v.dock.maximized = false;
+                v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+            } else if (v.dock.rect.w == 0) {
+                // Opened this frame, after the side was laid out: built
+                // now over the text's side of `rect` (what it focuses is
+                // there), laid out properly next frame.
+                const w_side = @min(rect.w, @max(min_side * f.scale, @round(rect.w * 0.35)));
+                const left = v.dock.position == .left;
+                v.dock.rect = .{ .x = if (left) rect.x else rect.x + rect.w - w_side, .y = rect.y, .w = w_side, .h = rect.h };
+                f.redrawIn(0);
+            }
+            return;
+        }
+        v.dock.below = true;
+        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         if (!v.dock.open) {
             v.dock.maximized = false;
             return;
@@ -1203,6 +1245,37 @@ pub const View = struct {
         v.secondary.shown = !v.secondary.shown;
         // The keys back on the text only when they were in it.
         if (!v.secondary.shown and v.secondary.held) v.group_focus = true;
+    }
+
+    /// The panel on the left or right of `main` (#495), its whole height:
+    /// zui's `splitN` along the row, the text keeping `min_text`, the panel
+    /// at least `min_side` wide; resized, its fraction in `dock.width`.
+    /// `main` less the panel; the panel's rect in `dock.rect`.
+    pub fn layoutSide(v: *View, f: *zui.Ui.Frame, main: zui.DrawList.Rect) !zui.DrawList.Rect {
+        if (v.dock.position == .bottom) return main;
+        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+        if (!v.dock.open) return main;
+        const own = @round(@min(main.w * 0.35, 420 * f.scale)) / @max(1, main.w);
+        const width = if (std.math.isNan(v.dock.width)) own else v.dock.width;
+        const left = v.dock.position == .left;
+        const text_part: zui.widgets.Pane = .{ .size = @max(0.01, 1 - width), .min = min_text, .collapsible = true, .collapsed = v.dock.maximized };
+        const dock_pane: zui.widgets.Pane = .{ .size = width, .min = min_side };
+        var panes = if (left) [2]zui.widgets.Pane{ dock_pane, text_part } else [2]zui.widgets.Pane{ text_part, dock_pane };
+        const rects = try zui.widgets.splitN(f, @src(), main, .row, &panes, .{ .label = "Resize Panel" });
+        const d: usize = if (left) 0 else 1;
+        v.dock.maximized = panes[1 - d].collapsed;
+        v.dock.rect = rects[d];
+        if (panes[d].size != width) v.dock.width = panes[d].size;
+        return rects[1 - d];
+    }
+
+    /// `move_panel` (#495): the panel at `position`, for the app to write
+    /// as `panel.position`.
+    pub fn movePanel(v: *View, position: @import("config.zig").PanelPosition) void {
+        if (v.dock.position == position) return;
+        v.dock.position = position;
+        v.panel_moved = true;
+        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
     }
 
     /// `reload_plugins` (#275): the app scans the plugins folders again,
@@ -1238,6 +1311,8 @@ pub const View = struct {
     pub const min_text = 64;
     /// The least the dock keeps: its strip and a line or two.
     pub const min_pane = 56;
+    /// A side panel's least width (#495): its tab strip stays readable.
+    pub const min_side = 240;
 
     /// A page (Welcome, Settings) is the tab shown, not a file.
     /// Whether the shown file's language conceals values (#220) and
@@ -1611,6 +1686,8 @@ pub const View = struct {
             side = parts[0];
             main = parts[1];
         }
+        // The panel beside the editor (#495), before its tab row is laid.
+        main = try v.layoutSide(f, main);
         const tabs_h = tabs.height(v, f);
         var area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
         defer v.frames_built +|= 1;
@@ -1814,6 +1891,8 @@ pub const View = struct {
                 v.menu_action = a;
                 f.redrawIn(0);
             }
+        } else if (@import("view/image_view.zig").shown(v) and !v.diff_view.shown) {
+            try @import("view/image_view.zig").build(v, f, v.pageRect(here, notice_h), here_id);
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
@@ -2092,6 +2171,8 @@ test {
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/go_to_line_test.zig");
+    _ = @import("view/tests/palette_prefix_test.zig");
+    _ = @import("view/palette_prefix.zig");
     _ = @import("view/tests/piping_test.zig");
     _ = @import("commands/snapshot_test.zig");
     _ = @import("view/tests/commands_test.zig");
@@ -2117,6 +2198,7 @@ test {
     _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/dock_test.zig");
     _ = @import("view/tests/secondary_side_bar_test.zig");
+    _ = @import("view/tests/panel_position_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");
@@ -2163,6 +2245,8 @@ test {
     _ = @import("view/tests/explorer_menu_test.zig");
     _ = @import("view/ts_version.zig");
     _ = @import("view/tests/ts_version_test.zig");
+    _ = @import("view/image_view.zig");
+    _ = @import("view/tests/image_test.zig");
     _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
 }

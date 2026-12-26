@@ -8,6 +8,7 @@
 const tabs = @import("tabs.zig");
 const binary_page = @import("binary_page.zig");
 const std = @import("std");
+const prefix = @import("palette_prefix.zig");
 const hot_exit = @import("../hot_exit.zig");
 const zui = @import("zui");
 const Editor = @import("../Editor.zig");
@@ -388,7 +389,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     continue;
                 }
                 // Vim's keys before the keymap's (#144).
-                if (k.pressed and v.options.vim_mode and !v.pageShown()) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
+                if (k.pressed and v.options.vim_mode and !textHidden(v)) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
                     const effect = try v.vim.feed(v.editor, Buffer.local, in);
                     if (effect != .pass) {
                         took = true;
@@ -641,6 +642,22 @@ pub fn walkProject(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
 /// Opens the palette listing `mode`'s items: from one list to the
 /// other, its own from an empty query.
 pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
+    // The box (#347): its query becomes the list's prefix, anew if it
+    // was open on another list (its caret at the end).
+    if (prefix.isBox(mode)) {
+        if (mode == .workspace_symbols) v.ws_query_hash = null;
+        if (!v.palette_open) v.palette_walked = false;
+        if (v.palette_open) {
+            if (prefix.isBox(v.palette_mode) and prefix.modeOf(v.palette_query.items) == mode) return;
+            v.palette_restart = true;
+        }
+        v.palette_query.clearRetainingCapacity();
+        try v.palette_query.appendSlice(v.editor.gpa, prefix.of(mode).prefix);
+        v.palette_mode = mode;
+        v.palette_open = true;
+        try walkOnce(v);
+        return;
+    }
     if (mode != v.palette_mode) v.palette_query.clearRetainingCapacity();
     v.palette_mode = mode;
     if (mode == .files) try v.listProjectFiles();
@@ -650,7 +667,6 @@ pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
 /// Quick open (the `quick_open` command): the palette of the project's
 /// files.
 pub fn quickOpen(v: *View) Editor.Error!void {
-    if (!v.hasProject()) return;
     v.openPalette(.files) catch return error.OutOfMemory;
 }
 
@@ -1137,7 +1153,7 @@ pub fn hasProject(v: *View) bool {
 /// No text shows to act on (a page, the empty group, a binary file's
 /// page): editing commands do nothing, from keys, menus or the palette.
 pub fn textHidden(v: *const View) bool {
-    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v);
+    return v.pageShown() or tabs.emptyShown(v) or binary_page.shown(v) or @import("notebook_view.zig").shown(v) or @import("image_view.zig").shown(v);
 }
 
 pub fn editsText(a: keymap.Action) bool {
@@ -1257,6 +1273,8 @@ fn nothing(folder: bool) []const u8 {
 }
 
 pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
+    // Go to Line's peek (#347): set again below while it's typed.
+    v.peek_line = null;
     if (!v.palette_open) {
         // Closed over a theme's preview some other way than Enter or
         // Escape (another bar opening): the theme before back.
@@ -1267,8 +1285,14 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         }
         // Built closed too: it gives the focus back when it closes.
         _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &.{}, .{});
+        // A `?` row chosen last frame: the box on its list.
+        if (v.palette_reopen) |m| {
+            v.palette_reopen = null;
+            try v.openPalette(m);
+        }
         return false;
     }
+    if (prefix.isBox(v.palette_mode)) try boxFrame(v, f);
     if (v.palette_mode == .themes) {
         try @import("theme_pick.zig").buildThemePalette(v, f);
         return false;
@@ -1282,6 +1306,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         .themes => unreachable, // above
         .commands => {},
         .line => return @import("go_to_line.zig").build(v, f),
+        .help => return @import("palette_prefix.zig").buildHelp(v, f),
         .pipe => return @import("piping.zig").build(v, f),
         .fonts => {
             try @import("font_pick.zig").build(v, f);
@@ -1294,6 +1319,17 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         },
         .typescript => {
             try @import("ts_version.zig").buildPalette(v, f);
+            return false;
+        },
+        .panel_position => {
+            const Position = @import("../config.zig").PanelPosition;
+            const names = [_][]const u8{ "Bottom", "Left", "Right" };
+            var items: [names.len]zui.widgets.PaletteItem = undefined;
+            const now = @backingInt(v.dock.position);
+            for (names, &items, 0..) |n, *it, i| it.* = .{ .label = n, .detail = if (i == now) "Current" else "" };
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, .{ .label = "Panel Position", .placeholder = "Select where the panel is", .return_focus = v.palette_return, .initial = now }) orelse return false;
+            v.movePanel(@as(Position, @fromBackingInt(@intCast(chosen))));
+            f.redrawIn(0); // this frame was laid out the old way
             return false;
         },
         .launch => {
@@ -1309,9 +1345,17 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             return false;
         },
         .files => {
+            var opts = prefix.options(v, .files);
+            opts.placeholder = prefix.placeholder;
+            if (!v.hasProject()) {
+                const none = [_]zui.widgets.PaletteItem{.{ .label = "Open a folder to search its files", .detail = "Then type : to go to a line, > for commands" }};
+                opts.match_from = v.palette_query.items.len; // shown whatever's typed
+                if (try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &none, opts) != null) v.say(.info, "No folder is open: open one to search its files.", .{});
+                return false;
+            }
             const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
             for (v.project_files, items) |p, *it| it.* = .{ .label = p };
-            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Go to a file", .return_focus = v.palette_return }) orelse return false;
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, opts) orelse return false;
             return try v.openProjectFile(f, v.project_files[chosen]);
         },
     }
@@ -1331,7 +1375,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         it.* = .{ .label = c.title, .detail = v.keymap.shortcut(buf, c.name) orelse "" };
     }
     for (panels, items[n_offered..]) |p, *it| it.* = .{ .label = try std.fmt.allocPrint(f.arena, "Show {s}", .{p.title}) };
-    const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .placeholder = "Run a command", .return_focus = v.palette_return }) orelse return false;
+    const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, prefix.options(v, .commands)) orelse return false;
     if (chosen >= n_offered) {
         v.plugin_panels.show(chosen - n_offered);
         return false;
@@ -1354,6 +1398,34 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         } else |_| {}
     };
     return true;
+}
+
+/// The box's frame (#347), before its list is built: opened anew when
+/// a key asked for another of its lists, its list the query's prefix's
+/// (switched as it's typed or deleted; the field's name, the list's, is
+/// what a screen reader hears change).
+fn boxFrame(v: *View, f: *zui.Ui.Frame) !void {
+    if (v.palette_restart) {
+        v.palette_restart = false;
+        // Closed and opened in the frame: its query the prefix, the caret
+        // at its end (the palette's opening does both).
+        var shut = false;
+        _ = try zui.widgets.palette(f, view_mod.palette_src, &shut, v.editor.gpa, &v.palette_query, &.{}, .{});
+    }
+    const now = prefix.modeOf(v.palette_query.items);
+    if (now != v.palette_mode) {
+        v.palette_mode = now;
+        if (now == .workspace_symbols) v.ws_query_hash = null;
+        try walkOnce(v);
+    }
+}
+
+/// The folder's files walked once while the box is open, when it first
+/// lists them (each switch back to them would walk again on the frame).
+fn walkOnce(v: *View) !void {
+    if (v.palette_mode != .files or v.palette_walked or !v.hasProject()) return;
+    v.palette_walked = true;
+    try v.listProjectFiles();
 }
 
 /// The bars, panels, palette, prompt and dialogs around the text,
@@ -1575,6 +1647,8 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
     var ids: [16]zui.Id = undefined;
     var n: usize = 0;
+    // The panel on the left (#495) comes before the editor, as drawn.
+    const dock_first = v.dock.position == .left;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
         n += 1;
@@ -1604,10 +1678,31 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.plugins_state.list_id;
         n += 1;
     }
+    if (dock_first) n = dockIds(v, &ids, n);
     // The editor: the diff's rows while it's in the text's place (#489).
     ids[n] = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
     n += 1;
-    // The bottom panel's tabs, then its panel (#369).
+    if (!dock_first) n = dockIds(v, &ids, n);
+    // The secondary side bar (#496): its Close button.
+    if (v.secondary.shown and v.secondary.close_id != .none) {
+        ids[n] = v.secondary.close_id;
+        n += 1;
+    }
+    if (v.status_bar_shown and v.status_id != .none) {
+        ids[n] = v.status_id;
+        n += 1;
+    }
+    if (n == 1) return null;
+    const editor = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
+    // Any of Search's controls is its region (#488 review).
+    const from = if (v.project.open and v.project.holds(at)) @import("../project_panel.zig").ProjectPanel.queryId(f) else at;
+    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], from) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
+    return ids[if (back) (here + n - 1) % n else (here + 1) % n];
+}
+
+/// The panel's stops (#369): its tabs, then the panel shown.
+fn dockIds(v: *View, ids: []zui.Id, start: usize) usize {
+    var n = start;
     if (v.dock.open and v.dock.strip_id != .none) {
         ids[n] = v.dock.strip_id;
         n += 1;
@@ -1624,21 +1719,7 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.terminals.grid_id;
         n += 1;
     }
-    // The secondary side bar (#496): its Close button.
-    if (v.secondary.shown and v.secondary.close_id != .none) {
-        ids[n] = v.secondary.close_id;
-        n += 1;
-    }
-    if (v.status_bar_shown and v.status_id != .none) {
-        ids[n] = v.status_id;
-        n += 1;
-    }
-    if (n == 1) return null;
-    const editor = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
-    // Any of Search's controls is its region (#488 review).
-    const from = if (v.project.open and v.project.holds(at)) @import("../project_panel.zig").ProjectPanel.queryId(f) else at;
-    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], from) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
-    return ids[if (back) (here + n - 1) % n else (here + 1) % n];
+    return n;
 }
 
 /// The keymap's actions that work over the terminal (#93), as VS Code's

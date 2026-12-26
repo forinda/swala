@@ -33,7 +33,7 @@ test "the README names every command" {
 
 test "the README names every config.json setting" {
     // The terminal's size is the dotted key `terminal.font_size` (#310).
-    for (std.meta.fieldNames(config.Options)) |name| try expectNamed(if (std.mem.eql(u8, name, "terminal_font_size")) "terminal.font_size" else if (std.mem.eql(u8, name, "terminal_line_height")) "terminal.line_height" else if (std.mem.eql(u8, name, "diff_layout")) "diff.layout" else if (std.mem.eql(u8, name, "git_autofetch")) "git.autofetch" else if (std.mem.eql(u8, name, "explorer_git_status")) "explorer.git_status" else name, "setting");
+    for (std.meta.fieldNames(config.Options)) |name| try expectNamed(if (std.mem.eql(u8, name, "terminal_font_size")) "terminal.font_size" else if (std.mem.eql(u8, name, "terminal_line_height")) "terminal.line_height" else if (std.mem.eql(u8, name, "diff_layout")) "diff.layout" else if (std.mem.eql(u8, name, "panel_position")) "panel.position" else if (std.mem.eql(u8, name, "git_autofetch")) "git.autofetch" else if (std.mem.eql(u8, name, "explorer_git_status")) "explorer.git_status" else name, "setting");
     for ([_][]const u8{ "font", "theme", "terminal.font", "terminal.profiles", "terminal.default_profile", "languages", "file_types", "language_servers" }) |name| try expectNamed(name, "setting");
 }
 
