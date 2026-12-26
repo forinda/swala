@@ -3297,13 +3297,17 @@ test "settings in its own window (#407): a click there hits the row under it; Mo
     defer s.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path };
     defer app.settings.deinit(gpa);
-    var w: zui.headless.Window = try .open(gpa, 900, 700, 2);
+    var w: zui.headless.Window = try .open(gpa, 1600, 1000, 2);
     defer w.close();
     const T = struct {
         fn center(nodes: anytype, comptime role: anytype, label: []const u8) !zui.Event.Point {
             for (nodes) |n| if (n.role == role and std.mem.eql(u8, n.label, label))
                 return .{ .x = n.bounds.x + n.bounds.w / 2, .y = n.bounds.y + n.bounds.h / 2 };
             return error.TestNoNode;
+        }
+        fn selected(nodes: anytype, label: []const u8) bool {
+            for (nodes) |n| if (n.role == .treeitem and std.mem.eql(u8, n.label, label)) return n.state.selected;
+            return false;
         }
         fn click(win: *zui.headless.Window, at: zui.Event.Point) void {
             win.inject(.{ .pointer_motion = at });
@@ -3320,11 +3324,23 @@ test "settings in its own window (#407): a click there hits the row under it; Mo
     w.inject(.{ .key = .{ .sym = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     try T.turn(&ui, io, &w, &app);
     try T.turn(&ui, io, &w, &app);
+    // A section picked, the page scrolled to it: kept through both moves.
+    T.click(&w, try T.center(ui.semantics, .treeitem, "Terminal"));
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
     T.click(&w, try T.center(ui.semantics, .button, "Move into New Window"));
     try T.turn(&ui, io, &w, &app);
     try T.turn(&ui, io, &w, &app);
     try std.testing.expectEqual(1, w.others.items.len);
     const sw = w.others.items[0];
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expect(T.selected(ui.windows.open.items[0].state.semantics, "Terminal"));
+    // Still scrolled to it: in view, where unscrolled it's far below.
+    const in_win = (try T.center(ui.windows.open.items[0].state.semantics, .spinbutton, "Terminal font size")).y;
+    try std.testing.expect(in_win > 0 and in_win < @as(f32, @floatFromInt(sw.bitmap().height)));
+    T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .treeitem, "Editor"));
+    try T.turn(&ui, io, &w, &app);
     try T.turn(&ui, io, &w, &app);
     // The row under the pointer reacts: Line numbers turned off.
     T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .@"switch", "Line numbers"));
@@ -3339,6 +3355,7 @@ test "settings in its own window (#407): a click there hits the row under it; Mo
     try T.turn(&ui, io, &w, &app);
     try std.testing.expect(s.view.settings_shown);
     _ = try T.center(ui.semantics, .button, "Move into New Window");
+    try std.testing.expect(T.selected(ui.semantics, "Editor"));
 }
 
 test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {
