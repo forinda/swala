@@ -62,19 +62,19 @@ pub const commands = [_]Spec{
     .{
         .name = "cut_file",
         .title = "Cut File",
-        .description = "Take the file or folder for Paste to move: `path` else the explorer's selected row while it has the keys, else the file shown. Ctrl+X in the explorer.",
+        .description = "Take the file or folder for Paste to move: `path` else the explorer's selected row while it has the keys, else the file shown. Ctrl+X in the explorer. An agent's only in a trusted folder.",
         .args = spec.schema(struct { path: []const u8 = "" }),
         .run = fileItem,
-        .who = .anyone,
+        .who = .trusted_folder,
         .in_fields = true,
     },
     .{
         .name = "copy_file",
         .title = "Copy File",
-        .description = "Take the file or folder for Paste to copy: `path` else the explorer's selected row while it has the keys, else the file shown. Ctrl+C in the explorer.",
+        .description = "Take the file or folder for Paste to copy: `path` else the explorer's selected row while it has the keys, else the file shown. Ctrl+C in the explorer. An agent's only in a trusted folder.",
         .args = spec.schema(struct { path: []const u8 = "" }),
         .run = fileItem,
-        .who = .anyone,
+        .who = .trusted_folder,
         .in_fields = true,
     },
     .{
@@ -247,7 +247,12 @@ fn fileItem(v: *View, c: Call) Error!?[]const u8 {
     const item: fm.Item = for (std.enums.values(fm.Item)) |i| {
         if (std.mem.eql(u8, i.command(), c.name)) break i;
     } else return error.UnknownCommand;
-    if (c.author != Buffer.local) keepKeys(v);
+    // An agent's leaves the keys where they are (`run` may move them).
+    defer if (c.author != Buffer.local) {
+        keepKeys(v);
+        v.project.focus_query = false;
+        v.terminals.focus_grid = false;
+    };
     const t = (try fm.targetOf(v, c.arena, path)) orelse {
         fm.ran(v);
         return try refused(c.arena, "no file or folder inside the folder open");

@@ -102,8 +102,8 @@ const Pending = union(enum) {
 pub const Ask = union(enum) {
     /// Delete: to the trash.
     delete: []u8,
-    /// A paste whose name is taken where it goes.
-    taken: struct { into: []u8 },
+    /// A paste whose name is taken where it goes: what, and how.
+    taken: struct { into: []u8, from: []u8, cut: bool },
 };
 
 /// The view's part: the menu's target, what's cut or copied, a question.
@@ -148,7 +148,10 @@ pub const State = struct {
     fn setAsk(s: *State, gpa: std.mem.Allocator, a: ?Ask) void {
         if (s.ask) |old| switch (old) {
             .delete => |x| gpa.free(x),
-            .taken => |t| gpa.free(t.into),
+            .taken => |t| {
+                gpa.free(t.into);
+                gpa.free(t.from);
+            },
         };
         s.ask = a;
         s.ask_open = a != null;
@@ -210,9 +213,12 @@ pub fn targetOf(v: *View, arena: std.mem.Allocator, path_arg: []const u8) !?Targ
         rel = relOf(v, doc.target) orelse return null;
     }
     rel = try arena.dupe(u8, rel);
-    const io = ioOf(v) orelse return .{ .rel = rel, .folder = rel.len == 0 };
+    const io = ioOf(v) orelse return null;
     var root = rootDir(v) orelse return null;
     defer root.close(io);
+    // Inside the folder, there, through no link and not in .git: an
+    // agent's path is untrusted.
+    if (rel.len > 0) file_ops.check(io, root, rel) catch return null;
     const folder = rel.len == 0 or if (root.statFile(io, rel, .{ .follow_symlinks = false })) |st| st.kind == .directory else |_| false;
     return .{ .rel = rel, .folder = folder };
 }
@@ -391,7 +397,10 @@ pub fn run(v: *View, item: Item, t: Target) !?[]const u8 {
             v.file_menu.clip = try gpa.dupe(u8, t.rel);
             v.file_menu.clip_cut = item == .cut;
         },
-        .paste => return paste(v, folderOf(t), .refuse),
+        .paste => {
+            const clip = v.file_menu.clip orelse return "nothing cut or copied";
+            return paste(v, clip, v.file_menu.clip_cut, folderOf(t), .refuse);
+        },
         .copy_path => v.file_menu.setPending(gpa, .{ .copy = try abs(v, gpa, t.rel) }),
         .copy_relative_path => v.file_menu.setPending(gpa, .{ .copy = try gpa.dupe(u8, t.rel) }),
         .rename => {
@@ -424,19 +433,23 @@ fn under(path: []const u8, dir: []const u8) bool {
     return std.mem.eql(u8, path, dir) or dir.len == 0 or (std.mem.startsWith(u8, path, dir) and path.len > dir.len and path[dir.len] == '/');
 }
 
-/// Pastes what was cut or copied into `into`; a name taken asks.
-pub fn paste(v: *View, into: []const u8, taken: file_ops.Taken) !?[]const u8 {
+/// Moves (`cut`) or copies `clip` into `into`; a name taken asks.
+fn paste(v: *View, clip_in: []const u8, cut: bool, into: []const u8, taken: file_ops.Taken) !?[]const u8 {
     const gpa = v.editor.gpa;
-    const clip = v.file_menu.clip orelse return "nothing cut or copied";
+    // Owned here: the clip may be dropped below, and the question may
+    // be what passed it.
+    const clip = try gpa.dupe(u8, clip_in);
+    defer gpa.free(clip);
     const io = ioOf(v) orelse return "no folder open";
     var root = rootDir(v) orelse return "no folder open";
     defer root.close(io);
     var tbuf: [std.fs.max_path_bytes]u8 = undefined;
     const trash = trashOf(v, &tbuf, io);
-    const cut = v.file_menu.clip_cut;
     const to = (if (cut) file_ops.move(gpa, io, root, trash, clip, into, taken) else file_ops.copy(gpa, io, root, trash, clip, into, taken)) catch |e| {
         if (e == error.Exists) {
-            v.file_menu.setAsk(gpa, .{ .taken = .{ .into = try gpa.dupe(u8, into) } });
+            const into_owned = try gpa.dupe(u8, into);
+            errdefer gpa.free(into_owned);
+            v.file_menu.setAsk(gpa, .{ .taken = .{ .into = into_owned, .from = try gpa.dupe(u8, clip), .cut = cut } });
             return "the name is taken there: asked";
         }
         const why = whyOf(e);
@@ -446,8 +459,11 @@ pub fn paste(v: *View, into: []const u8, taken: file_ops.Taken) !?[]const u8 {
     defer gpa.free(to);
     if (cut) {
         try follow(v, clip, to);
-        gpa.free(clip);
-        v.file_menu.clip = null;
+        // What was cut, moved: nothing left to paste.
+        if (v.file_menu.clip) |c| if (std.mem.eql(u8, c, clip)) {
+            gpa.free(c);
+            v.file_menu.clip = null;
+        };
     }
     try changed(v, to);
     return null;
@@ -585,15 +601,18 @@ pub fn frame(v: *View, f: *zui.Ui.Frame) !void {
             }
         },
         .taken => |t| {
-            const name = std.fs.path.basename(v.file_menu.clip orelse "");
+            const name = std.fs.path.basename(t.from);
             const msg = try std.fmt.allocPrint(f.arena, "{s} is there already in {s}.", .{ name, if (t.into.len == 0) "the folder's root" else t.into });
             const r = try dialog(v, f, "Replace It?", msg, &.{ "Cancel", "Keep Both", "Replace" }, 2);
             if (r) |k_| {
                 const k: usize = 2 - k_;
                 const into = try gpa.dupe(u8, t.into);
                 defer gpa.free(into);
+                const from = try gpa.dupe(u8, t.from);
+                defer gpa.free(from);
+                const cut = t.cut;
                 v.file_menu.setAsk(gpa, null);
-                if (k < 2) _ = try paste(v, into, if (k == 0) .replace else .keep_both);
+                if (k < 2) _ = try paste(v, from, cut, into, if (k == 0) .replace else .keep_both);
             }
         },
     }

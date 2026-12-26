@@ -145,3 +145,23 @@ test "explorer menu (#531): a right click below the rows is the folder's root: N
     try frames(&h, 3);
     _ = nodeOf(&h.ui, .text_input, "New file in the folder's root") orelse return error.TestExpectedField;
 }
+
+test "explorer menu (#531 review): a command's path outside the folder, through .git or missing is no target; an agent's Copy File needs trust" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const fm = @import("../file_menu.zig");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "../x", "src/../../x", ".git/config", "nope.txt", "src//b.zig" }) |bad| try std.testing.expectEqual(null, try fm.targetOf(&h.view, a, bad));
+    const t = (try fm.targetOf(&h.view, a, "src/b.zig")).?;
+    try std.testing.expectEqualStrings("src/b.zig", t.rel);
+    try std.testing.expect(!t.folder);
+    try std.testing.expectError(error.NotAllowed, @import("../../commands.zig").run(&h.view, a, 7, "copy_file", null));
+}
