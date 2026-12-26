@@ -128,7 +128,7 @@ test "Ctrl+Shift+P opens the command palette; typing filters, Enter runs the com
     h.w.inject(.{ .text = .init("selall") }); // right after the shortcut: the palette's
     try h.frame();
     try std.testing.expect(h.view.palette_open);
-    try std.testing.expectEqualStrings("selall", h.view.palette_query.items);
+    try std.testing.expectEqualStrings(">selall", h.view.palette_query.items); // #347: after its prefix
     try expectContents(&h, "cat dog");
     h.key(.enter, .{});
     try h.frame();
@@ -496,7 +496,7 @@ test "View › Command Palette opens the palette, and the click that chose it do
     // Typed next: the palette's query.
     h.w.inject(.{ .text = .init("save") });
     try h.frame();
-    try std.testing.expectEqualStrings("save", h.view.palette_query.items);
+    try std.testing.expectEqualStrings(">save", h.view.palette_query.items); // #347: after its prefix
 }
 
 test "Selection › the commands that ask for a pattern open its prompt" {
