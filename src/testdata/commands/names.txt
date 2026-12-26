@@ -38,6 +38,7 @@ go_to_definition
 go_to_line
 go_to_symbol
 go_to_workspace_symbol
+image_toggle_text
 keep_open
 kill_terminal
 manage_remotes

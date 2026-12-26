@@ -16,7 +16,7 @@ const Document = @import("../Document.zig");
 /// anyway, and no other page over it.
 pub fn shown(v: *const View) bool {
     const d = v.document orelse return false;
-    return d.binary() and !d.shown_anyway and !v.pageShown();
+    return d.binary() and !d.shown_anyway and !v.pageShown() and !@import("image_view.zig").shown(v);
 }
 
 /// The page over `rect`; Open Anyway shows the text (said, for a file

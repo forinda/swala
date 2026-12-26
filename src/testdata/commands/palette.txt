@@ -48,6 +48,7 @@ go_to_definition	Go to Definition
 go_to_line	Go to Line…
 go_to_symbol	Go to Symbol in File
 go_to_workspace_symbol	Go to Symbol in Workspace
+image_toggle_text	Image: Open as Text
 keep_matching	Keep Selections Matching
 keep_open	Keep Open
 kill_terminal	Terminal: Kill the Active Terminal

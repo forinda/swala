@@ -26,6 +26,9 @@ pub const Error = Editor.Error || error{
     /// An untitled document (`save`): not saved; the window asks
     /// where, in the save dialog.
     Untitled,
+    /// The file shown isn't an image (`image_info`, #499), or isn't an
+    /// SVG (`image_toggle_text`).
+    NotAnImage,
 };
 
 /// Who may run a command other than the person at swala's window.
