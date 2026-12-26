@@ -547,11 +547,16 @@ const RowName = struct { title: []const u8, key: []const u8 };
 
 /// The General page's sections (#344), in order, with their rows.
 const Section = struct { title: []const u8, rows: []const RowName };
+
+/// A line height as written: to a tenth, within its bounds (#502).
+fn tenths(x: f64) f64 {
+    return std.math.clamp(@round(x * 10) / 10, 1, config.Options.max_line_height);
+}
 const sections = [_]Section{
     .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" } } },
     .{ .title = "Appearance", .rows = &.{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } },
-    .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" } } },
-    .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
+    .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" }, .{ .title = "Line height", .key = "line_height" } } },
+    .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Terminal line height", .key = "terminal.line_height" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
 };
 
 /// Whether a row titled `title`, for `key`, shows while searching `q`:
@@ -1280,6 +1285,12 @@ pub const Window = struct {
                     out.wrote = w.write(ctx, "font", try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(try fontJoined(a, .{ parts[0], v, parts[2] }), .{})})) or out.wrote;
                 }
             }
+            // Line height (#502): a multiple of the font's, a tenth a step.
+            var lh: f64 = c.options.line_height;
+            if (hit(q, "Line height", "line_height") and try fg.spinRow(@src(), "Line height", &lh, .{ .min = 1, .max = config.Options.max_line_height, .step = 0.1, .decimals = 1 }, .{ .subtitle = try keyed(a, ctx, "line_height"), .disabled = locked }))
+                out.wrote = w.write(ctx, "line_height", try std.fmt.allocPrint(a, "{d}", .{tenths(lh)})) or out.wrote;
+            if (c.from.line_height == ctx.kind and !locked and hit(q, "Line height", "line_height") and try fg.buttonRow(@src(), "Reset line height", .{}))
+                out.wrote = w.write(ctx, "line_height", null) or out.wrote;
             if (c.from.font == ctx.kind and !locked and hit(q, "Editor font", "font") and try fg.buttonRow(@src(), "Reset font", .{})) {
                 out.wrote = w.write(ctx, "font", null) or out.wrote;
                 w.font_from = 0; // the font below shows in the fields
@@ -1317,6 +1328,12 @@ pub const Window = struct {
             const size_sub = try defaultOr(a, ctx, "terminal.font_size", c.options.terminal_font_size == null, same);
             if (hit(q, "Terminal font size", "terminal.font_size") and try tg.spinRow(@src(), "Terminal font size", &term_size, .{ .min = config.Options.min_font_size, .max = config.Options.max_font_size }, .{ .subtitle = size_sub, .disabled = locked }))
                 out.wrote = w.write(ctx, "terminal.font_size", try std.fmt.allocPrint(a, "{d}", .{std.math.clamp(@round(term_size), config.Options.min_font_size, config.Options.max_font_size)})) or out.wrote;
+            var term_lh: f64 = c.options.terminal_line_height orelse c.options.line_height;
+            const lh_sub = try defaultOr(a, ctx, "terminal.line_height", c.options.terminal_line_height == null, same);
+            if (hit(q, "Terminal line height", "terminal.line_height") and try tg.spinRow(@src(), "Terminal line height", &term_lh, .{ .min = 1, .max = config.Options.max_line_height, .step = 0.1, .decimals = 1 }, .{ .subtitle = lh_sub, .disabled = locked }))
+                out.wrote = w.write(ctx, "terminal.line_height", try std.fmt.allocPrint(a, "{d}", .{tenths(term_lh)})) or out.wrote;
+            if (c.from.terminal_line_height == ctx.kind and !locked and hit(q, "Terminal line height", "terminal.line_height") and try tg.buttonRow(@src(), "Reset terminal line height", .{}))
+                out.wrote = w.write(ctx, "terminal.line_height", null) or out.wrote;
             if (c.from.terminal_font == ctx.kind and !locked and hit(q, "Terminal font", "terminal.font") and try tg.buttonRow(@src(), "Reset terminal font", .{}))
                 out.wrote = w.write(ctx, "terminal.font", null) or out.wrote;
             if (c.from.terminal_font_size == ctx.kind and !locked and hit(q, "Terminal font size", "terminal.font_size") and try tg.buttonRow(@src(), "Reset terminal font size", .{}))
@@ -2379,6 +2396,34 @@ test "font picker (#399): opened on a family it doesn't list, every installed fa
     try testing.expectEqual(4, listItems(&h, &buf).len);
 }
 
+test "line height (#502): the Font section's row writes line_height a tenth a step; Reset takes it out; the terminal's is the editor's until set" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.fonts = &test_fonts;
+    try h.frame();
+    try testing.expectEqualStrings("1.0", h.node(.spinbutton, "Line height").?.value);
+    try testing.expectEqualStrings("Same as the editor", h.node(.spinbutton, "Terminal line height").?.description);
+    try h.click(.spinbutton, "Line height");
+    press(&h, .up, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(1.1, h.config.options.line_height);
+    try h.click(.button, "Reset line height");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(1, h.config.options.line_height);
+    try h.click(.spinbutton, "Terminal line height");
+    press(&h, .up, .{});
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(1.1, h.config.options.terminal_line_height.?);
+    try h.click(.button, "Reset terminal line height");
+    try h.frame();
+    try h.frame();
+    try testing.expectEqual(null, h.config.options.terminal_line_height);
+}
+
 test "terminal font (#310): Same as the editor by default; a family picked or a size set is written; Reset takes them out" {
     var h: Harness = undefined;
     try h.init("{ \"font_size\": 15 }", null);
@@ -2696,7 +2741,7 @@ test "General (#310 review): rows past the window's height, the terminal's and t
     }
     const now = h.node(.button, "Reset terminal font size").?.bounds;
     try testing.expect(now.y + now.h <= 300);
-    try testing.expect(h.node(.spinbutton, "Terminal font size").?.bounds.y >= 0);
+    try testing.expect(h.node(.spinbutton, "Terminal line height").?.bounds.y >= 0);
 }
 
 test "a plugin's settings page (#298 review): rows past the window's height scroll into view" {
