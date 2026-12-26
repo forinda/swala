@@ -161,7 +161,8 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         const row = [_]w.PaletteItem{.{ .label = t }};
         var o = opts;
         o.match_from = v.palette_query.items.len; // shown whatever's typed
-        _ = try w.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &row, o);
+        // Chosen: said, not silence.
+        if (try w.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &row, o) != null) v.say(.info, "{s}", .{t});
         return false;
     }
     const sv = v.servers.?;
@@ -176,8 +177,8 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             if (try sv.askSymbols(doc, true, q)) v.ws_query_hash = h;
             sv.notice = null; // no server here is said by the empty list
         }
-    } else if ((sv.symbols.workspace or sv.symbols.doc != doc) and sv.symbols.asked == null) {
-        // The file's: asked once its list isn't this file's.
+    } else if ((sv.symbols.workspace or sv.symbols.doc != doc or sv.symbols.ops != doc.editor.buffer.log.items.len) and sv.symbols.asked == null) {
+        // The file's: asked once its list isn't this file's as it is.
         _ = try sv.askSymbols(doc, false, "");
         sv.notice = null;
     }

@@ -190,6 +190,8 @@ pub const Symbols = struct {
     arena: ?std.heap.ArenaAllocator = null,
     list: []const Symbol = &.{},
     serial: u64 = 0,
+    /// `doc`'s op count when asked: places move with edits since.
+    ops: usize = 0,
 
     fn free(y: *Symbols) void {
         if (y.arena) |*a| a.deinit();
@@ -1945,6 +1947,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             s.symbols.list = list[0..n];
             s.symbols.workspace = workspace;
             s.symbols.doc = asked.doc;
+            s.symbols.ops = asked.ops;
             s.symbols.serial +%= 1;
         },
         .inlay_hints => |ih| {

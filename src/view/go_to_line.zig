@@ -72,7 +72,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !bool {
         const none = [_]zui.widgets.PaletteItem{.{ .label = "No file is shown" }};
         var o = opts;
         o.match_from = v.palette_query.items.len; // shown whatever's typed
-        _ = try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &none, o);
+        if (try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &none, o) != null) v.say(.info, "No file is shown.", .{});
         return false;
     }
     const lines = @max(1, v.lines.count());
@@ -89,6 +89,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame) !bool {
         // Shown while typed (drawText scrolls to it, and back after).
         if (v.palette_open) if (place) |p| {
             v.peek_line = @min(p.line, lines) - 1;
+            v.peek_doc = v.document;
         };
         return false;
     };

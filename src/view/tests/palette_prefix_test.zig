@@ -67,7 +67,11 @@ test "#347: typing and deleting a prefix switches the list at once, said as a st
     try testing.expectEqual(.commands, h.view.palette_mode);
     _ = nodeOf(&h.ui, .label, @import("../../commands.zig").palette[0].title) orelse return error.TestExpectedCommand;
     try testing.expectEqual(null, nodeOf(&h.ui, .label, "src/b.zig"));
-    _ = nodeOf(&h.ui, .status, "Commands") orelse return error.TestExpectedStatus;
+    var named = false; // the field's name is the list's
+    for (h.ui.semantics) |n| if (n.role == .text_input and std.mem.eql(u8, n.label, "Commands")) {
+        named = true;
+    };
+    try testing.expect(named);
     h.key(.backspace, .{});
     try h.frame();
     try h.frame();
@@ -75,8 +79,8 @@ test "#347: typing and deleting a prefix switches the list at once, said as a st
     _ = nodeOf(&h.ui, .label, "src/b.zig") orelse return error.TestExpectedFile;
     try typeIn(&h, "?");
     try testing.expectEqual(.help, h.view.palette_mode);
-    _ = nodeOf(&h.ui, .label, ">") orelse return error.TestExpectedHelp;
-    _ = nodeOf(&h.ui, .label, "#") orelse return error.TestExpectedHelp;
+    _ = nodeOf(&h.ui, .label, "> Commands") orelse return error.TestExpectedHelp;
+    _ = nodeOf(&h.ui, .label, "# Symbols in the workspace") orelse return error.TestExpectedHelp;
     try testing.expect(h.view.palette_open);
 }
 
@@ -185,4 +189,71 @@ test "#347: :150 on a 200-line file shows line 150 while typing, the caret where
     try h.frame();
     try testing.expect(!h.view.palette_open);
     try testing.expectEqual(0, h.view.top_line);
+}
+
+test "#347 review: Ctrl+Shift+P and text in one frame while the box lists files: the text after >" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.p, .{ .ctrl = true });
+    try h.frame();
+    try typeIn(&h, "b");
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    h.w.inject(.{ .text = .init("sa") });
+    try h.frame();
+    try h.frame();
+    try testing.expectEqualStrings(">sa", h.view.palette_query.items);
+    try testing.expect(!h.view.document.?.modified());
+}
+
+test "#347 review: what's typed right after a ? row is chosen goes to the box, not the text" {
+    var h: Harness = undefined;
+    try h.init("one\n");
+    defer h.deinit();
+    h.key(.p, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    h.key(.backspace, .{});
+    try h.frame();
+    try typeIn(&h, "?>");
+    h.key(.enter, .{});
+    try h.frame();
+    h.w.inject(.{ .text = .init("sel") });
+    try h.frame();
+    try h.frame();
+    try testing.expect(h.view.palette_open);
+    try testing.expectEqualStrings(">sel", h.view.palette_query.items);
+    const t = try h.contents();
+    defer testing.allocator.free(t);
+    try testing.expectEqualStrings("one\n", t);
+}
+
+test "#347 review: a row saying why, chosen, says it in a notice" {
+    var h: Harness = undefined;
+    try h.init("one\n");
+    defer h.deinit();
+    h.key(.o, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    h.key(.enter, .{});
+    try h.frame();
+    try testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "No language server") != null);
+}
+
+test "#347 review: the files list's name says the prefixes (the placeholder isn't read)" {
+    var h: Harness = undefined;
+    try h.init("one\n");
+    defer h.deinit();
+    h.key(.p, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    var found = false;
+    for (h.ui.semantics) |n| if (std.mem.indexOf(u8, n.label, "> for commands") != null) {
+        found = true;
+    };
+    try testing.expect(found);
 }

@@ -135,6 +135,10 @@ pub const View = struct {
     /// The text's scroll before the peek: back to it unless the line
     /// was gone to.
     peek_from: ?f64 = null,
+    /// The document `peek_line` is in (the text shown when it was set).
+    peek_doc: ?*Document = null,
+    /// The folder's files walked since the box opened (#347).
+    palette_walked: bool = false,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,

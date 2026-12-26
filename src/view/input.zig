@@ -646,6 +646,7 @@ pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
     // was open on another list (its caret at the end).
     if (prefix.isBox(mode)) {
         if (mode == .workspace_symbols) v.ws_query_hash = null;
+        if (!v.palette_open) v.palette_walked = false;
         if (v.palette_open) {
             if (prefix.isBox(v.palette_mode) and prefix.modeOf(v.palette_query.items) == mode) return;
             v.palette_restart = true;
@@ -653,8 +654,8 @@ pub fn openPalette(v: *View, mode: view_mod.PaletteMode) !void {
         v.palette_query.clearRetainingCapacity();
         try v.palette_query.appendSlice(v.editor.gpa, prefix.of(mode).prefix);
         v.palette_mode = mode;
-        if (mode == .files and v.hasProject()) try v.listProjectFiles();
         v.palette_open = true;
+        try walkOnce(v);
         return;
     }
     if (mode != v.palette_mode) v.palette_query.clearRetainingCapacity();
@@ -1338,7 +1339,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             if (!v.hasProject()) {
                 const none = [_]zui.widgets.PaletteItem{.{ .label = "Open a folder to search its files", .detail = "Then type : to go to a line, > for commands" }};
                 opts.match_from = v.palette_query.items.len; // shown whatever's typed
-                _ = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &none, opts);
+                if (try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &none, opts) != null) v.say(.info, "No folder is open: open one to search its files.", .{});
                 return false;
             }
             const items = try f.arena.alloc(zui.widgets.PaletteItem, v.project_files.len);
@@ -1390,7 +1391,8 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
 
 /// The box's frame (#347), before its list is built: opened anew when
 /// a key asked for another of its lists, its list the query's prefix's
-/// (switched as it's typed or deleted), and that list said as a status.
+/// (switched as it's typed or deleted; the field's name, the list's, is
+/// what a screen reader hears change).
 fn boxFrame(v: *View, f: *zui.Ui.Frame) !void {
     if (v.palette_restart) {
         v.palette_restart = false;
@@ -1402,10 +1404,17 @@ fn boxFrame(v: *View, f: *zui.Ui.Frame) !void {
     const now = prefix.modeOf(v.palette_query.items);
     if (now != v.palette_mode) {
         v.palette_mode = now;
-        if (now == .files and v.hasProject()) try v.listProjectFiles();
         if (now == .workspace_symbols) v.ws_query_hash = null;
+        try walkOnce(v);
     }
-    try f.describe(.{ .id = f.id(@src(), 0), .role = .status, .label = prefix.of(now).label, .bounds = .{ .x = 0, .y = 0, .w = 0, .h = 0 } });
+}
+
+/// The folder's files walked once while the box is open, when it first
+/// lists them (each switch back to them would walk again on the frame).
+fn walkOnce(v: *View) !void {
+    if (v.palette_mode != .files or v.palette_walked or !v.hasProject()) return;
+    v.palette_walked = true;
+    try v.listProjectFiles();
 }
 
 /// The bars, panels, palette, prompt and dialogs around the text,

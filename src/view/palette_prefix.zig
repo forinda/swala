@@ -57,7 +57,10 @@ pub fn of(mode: Mode) Entry {
 /// when it opens and left out of matching.
 pub fn options(v: *const View, mode: Mode) zui.widgets.PaletteOptions {
     const e = of(mode);
-    return .{ .label = e.label, .opening_text = e.prefix, .match_from = e.prefix.len, .return_focus = v.palette_return };
+    // The files' name says the prefixes: the field's placeholder isn't
+    // read when it has a name.
+    const label = if (mode == .files) "Files: type > for commands, : to go to a line, @ for symbols, ? for help" else e.label;
+    return .{ .label = label, .opening_text = e.prefix, .match_from = e.prefix.len, .return_focus = v.palette_return };
 }
 
 /// The `?` list: each prefix and what it does; one chosen opens the box
@@ -67,9 +70,14 @@ pub fn options(v: *const View, mode: Mode) zui.widgets.PaletteOptions {
 // keep it open would do it in place.
 pub fn buildHelp(v: *View, f: *zui.Ui.Frame) !bool {
     var items: [entries.len]zui.widgets.PaletteItem = undefined;
-    for (entries, &items) |e, *it| it.* = .{ .label = if (e.prefix.len == 0) "(none)" else e.prefix, .detail = e.help };
+    // Named in words with the prefix ("> Commands"): a bare symbol may
+    // not be read.
+    for (entries, &items) |e, *it| it.* = .{ .label = if (e.prefix.len == 0) "Files, no prefix" else try std.fmt.allocPrint(f.arena, "{s} {s}", .{ e.prefix, e.label }), .detail = e.help };
     const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, options(v, .help)) orelse return false;
     v.palette_reopen = entries[chosen].mode;
+    // The keys the field's till it opens again, and that frame at once.
+    f.focus(zui.widgets.paletteFieldId(f, view_mod.palette_src, 0));
+    f.redrawIn(0);
     return false;
 }
 

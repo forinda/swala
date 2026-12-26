@@ -833,7 +833,12 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     }
     // Go to Line's line shown while typed (#347), and the scroll back
     // once it's left without going there.
-    if (v.peek_line) |pl| {
+    // The active group's text only, and only the file it was typed in:
+    // another shown since drops it.
+    if (v.drawing_other) {} else if (v.peek_doc != v.document) {
+        v.peek_from = null;
+        v.peek_line = null;
+    } else if (v.peek_line) |pl| {
         if (v.peek_from == null) v.peek_from = scroll.y;
         const y = pad + v.geometry.below(pl);
         const h = bounds.view.h - bounds.bar;
