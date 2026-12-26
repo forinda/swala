@@ -10,6 +10,7 @@ cancel_composer	Stop Composer
 clear_debug_console	Clear Debug Console
 close_all_tabs	Close All Tabs
 close_other_tabs	Close Other Tabs
+close_saved_tabs	Close Saved Tabs
 close_tab	Close Tab
 close_tabs_to_right	Close Tabs to the Right
 code_actions	Code Actions
@@ -19,11 +20,18 @@ commit	Git: Commit
 compare_conflict	Merge Conflict: Compare Current and Incoming
 continue_debugging	Continue
 continue_operation	Git: Continue
+copy_breadcrumbs_path	Copy Breadcrumbs Path
+copy_file	Copy File
+copy_path	Copy Path
+copy_relative_path	Copy Relative Path
+cut_file	Cut File
 debug_evaluate	Evaluate in Debug Console…
 delete	Delete Left
+delete_file	Delete File
 drop_matching	Drop Selections Matching
 edit_breakpoint_here	Edit Breakpoint…
 fetch	Git: Fetch
+find_in_folder	Find in Folder…
 find_next	Find Next
 find_previous	Find Previous
 find_references	Find References
@@ -41,11 +49,13 @@ go_to_line	Go to Line…
 go_to_symbol	Go to Symbol in File
 go_to_workspace_symbol	Go to Symbol in Workspace
 keep_matching	Keep Selections Matching
+keep_open	Keep Open
 kill_terminal	Terminal: Kill the Active Terminal
 lower_case	Lower Case
 manage_remotes	Git: Manage Remotes…
 markdown_preview	Open Markdown Preview to the Side
 markdown_preview_toggle	Toggle Markdown Preview
+mention_in_composer	Mention in Composer
 new_composer_session	New Composer Session
 new_file	New File
 new_file_in_explorer	Explorer: New File
@@ -72,12 +82,15 @@ notebook_run_cell_and_select_below	Notebook: Run Cell and Select Below
 notebook_stop_editing	Notebook: Stop Editing Cell
 notebook_toggle_json	Notebook: Show as JSON or Cells
 number_selections	Number Selections
+open_changes	Open Changes
 open_diff	Open Changes
 open_file	Open File…
 open_file_from_diff	Open File from Changes
 open_folder	Open Folder…
+open_in_terminal	Open in Integrated Terminal
 open_launch_json	Open launch.json
 open_settings	Open Settings
+paste_file	Paste File
 pause_debugging	Pause
 peek_definition	Peek Definition
 pipe_selections	Selection: Pipe Through Command…
@@ -96,11 +109,14 @@ redo	Redo
 refresh_explorer	Explorer: Refresh
 reload_plugins	Developer: Reload Plugins
 remove_all_breakpoints	Remove All Breakpoints
+rename_file	Rename File…
 rename_symbol	Rename Symbol
 reopen_closed_tab	Reopen Closed Tab
 replace_in_selections	Replace in Selections
 restart_debugging	Restart Debugging
 restrict_folder	Restrict Folder
+reveal_in_explorer	Reveal in Explorer
+reveal_in_file_manager	Reveal in File Manager
 reverse_selections	Reverse Selections
 revert_change	Revert Change
 revert_file	Roll Back File
@@ -152,6 +168,7 @@ toggle_maximized_panel	Toggle Maximized Panel
 toggle_outline	Toggle Outline
 toggle_output	Toggle Output
 toggle_panel	Toggle Panel
+toggle_pin_tab	Pin or Unpin Tab
 toggle_problems	Toggle Problems
 toggle_run_and_debug	Toggle Run and Debug
 toggle_source_control	Toggle Source Control

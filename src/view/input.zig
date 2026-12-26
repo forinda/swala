@@ -700,7 +700,7 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
 /// Ctrl+Shift+E (#145): the explorer shown (in Source Control's place)
 /// and given the keys; shown already, only the keys.
 /// The explorer shown in the side bar (the views in its place hidden).
-fn showExplorer(v: *View) Editor.Error!bool {
+pub fn showExplorer(v: *View) Editor.Error!bool {
     if (!v.hasProject()) return false;
     v.scm.shown = false;
     v.outline_shown = false;
@@ -1530,6 +1530,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     }
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);
+    try @import("file_menu.zig").frame(v, f);
     try @import("stashes.zig").dialogs(v, f);
     try @import("edit_breakpoint.zig").dialog(v, f);
     try @import("worktrees.zig").frame(v, f);

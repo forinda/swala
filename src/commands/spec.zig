@@ -105,6 +105,8 @@ pub const Spec = struct {
 
 /// The keys moved back to the text after an agent's toggle or focus.
 pub fn keepKeys(v: *View) void {
+    // An editor group made or moved to by an agent doesn't take the keys.
+    v.group_focus = false;
     v.problems.focus_list = false;
     v.problems.give_back = false;
     v.explorer.focus_list = false;

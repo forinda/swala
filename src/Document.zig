@@ -180,6 +180,25 @@ pub fn saveAs(d: *Document, path: []const u8) SaveError!void {
     d.saved = mark;
 }
 
+/// The file moved or renamed to `path` by swala (#531): the same file,
+/// its path and real path from now on; the text and its saved state as
+/// they were. Nothing changes on error.
+pub fn movedTo(d: *Document, path: []const u8) error{OutOfMemory}!void {
+    const owned = try d.gpa.dupe(u8, path);
+    errdefer d.gpa.free(owned);
+    const target = if (d.dir.realPathFileAlloc(d.io, path, d.gpa)) |r| real: {
+        defer d.gpa.free(r); // with its sentinel
+        break :real try d.gpa.dupe(u8, r);
+    } else |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => try d.gpa.dupe(u8, path),
+    };
+    d.gpa.free(d.path);
+    d.gpa.free(d.target);
+    d.path = owned;
+    d.target = target;
+}
+
 pub fn deinit(d: *Document) void {
     d.editor.deinit();
     d.gpa.free(d.path);
@@ -383,6 +402,24 @@ test "saving writes exactly the buffer; modified follows edits and undo" {
     try d.editor.run(Buffer.local, .{ .undo = .{} });
     try testing.expect(!d.modified());
     try d.save(); // a second save after the first: the disk state was updated
+}
+
+test "movedTo (#531): the file renamed under it, its path and target follow; saving writes the new one" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "one" });
+    var d = try Document.open(testing.allocator, testing.io, tmp.dir, "a.txt");
+    defer d.deinit();
+    try tmp.dir.createDirPath(testing.io, "sub");
+    try tmp.dir.rename("a.txt", tmp.dir, "sub/b.txt", testing.io);
+    try d.movedTo("sub/b.txt");
+    try testing.expectEqualStrings("sub/b.txt", d.path);
+    try testing.expect(std.mem.endsWith(u8, d.target, "sub" ++ std.fs.path.sep_str ++ "b.txt"));
+    try d.editor.run(Buffer.local, .{ .insert = .{ .text = "zero " } });
+    try d.save(); // not refused as changed on disk: the same file
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("zero one", try tmp.dir.readFile(testing.io, "sub/b.txt", &buf));
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "a.txt", .{}));
 }
 
 test "a file changed on disk since it was read is not overwritten" {

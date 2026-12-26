@@ -290,6 +290,9 @@ pub const View = struct {
     toasts: zui.widgets.Toasts = .{},
     /// Project search, below the text (Ctrl+Shift+F).
     project: ProjectPanel = .{},
+    /// The file and folder menu's state (#531): its target, what's cut
+    /// or copied, a question asked.
+    file_menu: @import("view/file_menu.zig").State = .{},
     /// Syntax colors raised for high contrast (`contrasted`), for this
     /// background and theme.
     contrast_cache: std.AutoHashMapUnmanaged(@import("theme.zig").Style, zui.Color) = .empty,
@@ -1482,6 +1485,7 @@ pub const View = struct {
         v.sequencing.deinit();
         v.worktrees.deinit(v.editor.gpa);
         v.scm.deinit();
+        v.file_menu.deinit(v.editor.gpa);
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.branches.deinit(v.editor.gpa);
         v.remotes.deinit(v.editor.gpa);
@@ -1689,9 +1693,25 @@ pub const View = struct {
             if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
                 if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
             };
-        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
-            if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
-        };
+        } else if (side) |r| {
+            if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
+                if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
+            }
+            if (v.explorer.shown) {
+                const fm = @import("view/file_menu.zig");
+                try fm.explorer(v, f, r);
+                // Rename's field submitted (#531): done, or why not under it.
+                if (v.explorer.rename_wanted) |w| {
+                    v.explorer.rename_wanted = null;
+                    if (try fm.renamed(v, w.from, w.name)) |why| {
+                        if (v.explorer.naming) |*n| n.why = why;
+                    } else {
+                        v.explorer.cancelNew(v.editor.gpa);
+                        v.explorer.focus_list = true;
+                    }
+                }
+            }
+        }
         side_scope.end(f);
         v.settings_area = null;
         v.plugin_tab_area = null;
@@ -2097,6 +2117,7 @@ test {
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
+    _ = @import("view/tests/explorer_menu_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
 }
 

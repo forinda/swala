@@ -87,7 +87,13 @@ with its description and a JSON Schema of its arguments.
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `close_other_tabs` | Close every tab of the editor group but the one shown |
 | `close_tabs_to_right` | Close the tabs right of the one shown |
-| `close_all_tabs` | Close every tab of the editor group |
+| `close_all_tabs` | Close every tab of the editor group; pinned tabs stay |
+| `close_saved_tabs` | Close the editor group's tabs without unsaved edits; pinned tabs stay |
+| `keep_open` | Make the preview tab a tab for good |
+| `toggle_pin_tab` | Pin the shown tab, or unpin it: first in the row, no close button, left by the closes, kept in the session |
+| `reveal_in_explorer` | Show the explorer with the shown file's row selected |
+| `move_to_group` | Move the shown tab into editor group `group` (1 to 4), or 0 a new group to the right |
+| `copy_breadcrumbs_path` | Copy the shown file's path and the symbols around the caret, from its language server |
 | `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
 | `reopen_closed_tab` | Open again the file whose tab was closed last |
 | `new_file` | An untitled file in a new tab; saving it asks where |
@@ -96,6 +102,12 @@ with its description and a JSON Schema of its arguments.
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |
+| `reveal_in_file_manager`, `open_in_terminal`, `find_in_folder` | The file or folder in the desktop's file manager; a new terminal in the folder (or the file's folder); project search with its files field set to that folder. Each takes `path` (from the folder open, or absolute inside it), else the explorer's selected row while it has the keys, else the file shown |
+| `open_changes`, `mention_in_composer` | The file with its diff against HEAD; the file or folder as an @-mention in the composer's message (`path` as above) |
+| `cut_file`, `copy_file`, `paste_file` | Take a file or folder, then move or copy it into a folder (`path` as above, a file's folder for Paste); a name taken there asks Replace (what was there goes to the trash) or Keep Both ("name copy.txt"); a move carries its open tabs, breakpoints and language servers along. An agent's only in a trusted folder |
+| `copy_path`, `copy_relative_path` | Copy the absolute path, or the path from the folder open |
+| `rename_file` | Rename a file or folder to `name` (none: the explorer's name field asks); its open tabs, breakpoints and language servers follow. An agent's only in a trusted folder |
+| `delete_file` | Move a file or folder to the trash, asked first; its tabs close. Refused while an open file inside has unsaved edits, or when the trash is on another disk. An agent's only in a trusted folder |
 | `switch_branch` | Show Source Control's branch picker: switch to a branch (refused when your changes would be lost), make one from the current branch, rename, delete or fast-forward one |
 | `fetch` | Fetch every remote of the folder's Git repository in the background (HTTPS through git's credential helpers, SSH through your `ssh`): its branches updated under `refs/remotes/<remote>/` as its refspecs say, a branch that isn't a fast-forward only where the refspec has `+`; tags pointing at what's fetched come too (never moved once here), deleted branches are pruned when `fetch.prune` or `remote.<name>.prune` says so, and a remote on this machine (a path, `file://`) is reached through git's own `git-upload-pack`, only from a trusted folder (its hooks and config would run); the status bar says how it's going (pressed, it cancels) and a notice what moved. Git: Fetch in the palette, Fetch in Source Control; an agent or `--remote` client may run it only in a trusted folder |
 | `push` | Push the branch checked out to its upstream in the background (a pack written by swala, its objects delta-compressed as git's are, over HTTPS or SSH), refused in words when the remote's branch has commits yours doesn't (pull first), when a hook or a protected branch refuses it (its own message); a branch with no upstream is published: pushed under its name to its remote (origin) and made to track it. Where a branch with an upstream goes follows git's `push.default` (`simple`, git's default: to its upstream only when that has its name, else refused, saying so; `upstream`; `current`; `nothing` refuses; Sync's push follows it too), and git's `push.pushOption`s are sent when the remote takes push options; both read from your git config files and the repository's (its `push.pushOption` only once the folder is trusted). Git: Push in the palette, Push or Publish Branch in Source Control; an agent or `--remote` client may run it only in a trusted folder |

@@ -8,8 +8,10 @@ Ctrl+3	focus_group_3
 Ctrl+4	focus_group_4
 Ctrl+A	{"select_all":{}}
 Ctrl+Alt+A	stage_change
+Ctrl+Alt+C	copy_path
 Ctrl+Alt+Down	{"add_cursor":{"up":false}}
 Ctrl+Alt+I	toggle_composer
+Ctrl+Alt+R	reveal_in_file_manager
 Ctrl+Alt+Up	{"add_cursor":{"up":true}}
 Ctrl+Alt+Z	revert_change
 Ctrl+B	toggle_explorer
@@ -38,6 +40,7 @@ Ctrl+K Ctrl+I	show_hover
 Ctrl+K Ctrl+O	open_folder
 Ctrl+K Ctrl+T	select_theme
 Ctrl+K Ctrl+W	close_all_tabs
+Ctrl+K Enter	keep_open
 Ctrl+K I	{"accept_incoming":{}}
 Ctrl+K K	{"keep_matching":{"pattern":""}}
 Ctrl+K L	{"lower_case":{}}
@@ -47,6 +50,7 @@ Ctrl+K P	pipe_selections
 Ctrl+K R	{"replace_in_selections":{"pattern":"","with":"","preview":false}}
 Ctrl+K S	{"select_matches":{"pattern":""}}
 Ctrl+K Shift+Alt+A	unstage_file
+Ctrl+K Shift+Enter	toggle_pin_tab
 Ctrl+K Shift+K	{"drop_matching":{"pattern":""}}
 Ctrl+K Shift+N	{"previous_conflict":{}}
 Ctrl+K Shift+S	{"split_selections":{"pattern":""}}
@@ -69,6 +73,7 @@ Ctrl+Right	{"move":{"motion":"word_right","extend":false}}
 Ctrl+S	save
 Ctrl+Shift+0	window_zoom_reset
 Ctrl+Shift+Alt+A	unstage_change
+Ctrl+Shift+Alt+C	copy_relative_path
 Ctrl+Shift+D	toggle_run_and_debug
 Ctrl+Shift+E	focus_explorer
 Ctrl+Shift+End	{"move":{"motion":"doc_end","extend":true}}
@@ -118,6 +123,7 @@ Home	{"move":{"motion":"line_start","extend":false}}
 Left	{"move":{"motion":"left","extend":false}}
 Right	{"move":{"motion":"right","extend":false}}
 Shift+Alt+Down	{"add_cursor":{"up":false}}
+Shift+Alt+F	find_in_folder
 Shift+Alt+F1	show_accessibility_help
 Shift+Alt+F5	previous_change
 Shift+Alt+I	{"split_lines":{}}
@@ -151,9 +157,12 @@ shortcut code_actions	Ctrl+Period
 shortcut collapse	Escape
 shortcut continue_debugging	F5
 shortcut copy	Ctrl+C
+shortcut copy_path	Ctrl+Alt+C
+shortcut copy_relative_path	Ctrl+Shift+Alt+C
 shortcut cut	Ctrl+X
 shortcut delete	Backspace
 shortcut drop_matching	Ctrl+K Shift+K
+shortcut find_in_folder	Shift+Alt+F
 shortcut find_next	F3
 shortcut find_previous	Shift+F3
 shortcut find_references	Shift+F12
@@ -170,6 +179,7 @@ shortcut go_to_line	Ctrl+G
 shortcut go_to_symbol	Ctrl+Shift+O
 shortcut go_to_workspace_symbol	Ctrl+T
 shortcut keep_matching	Ctrl+K K
+shortcut keep_open	Ctrl+K Enter
 shortcut lower_case	Ctrl+K L
 shortcut markdown_preview	Ctrl+K V
 shortcut markdown_preview_toggle	Ctrl+Shift+V
@@ -200,6 +210,7 @@ shortcut rename_symbol	F2
 shortcut reopen_closed_tab	Ctrl+Shift+T
 shortcut replace_in_selections	Ctrl+K R
 shortcut restart_debugging	Ctrl+Shift+F5
+shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
@@ -229,6 +240,7 @@ shortcut toggle_debug_console	Ctrl+Shift+Y
 shortcut toggle_explorer	Ctrl+B
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J
+shortcut toggle_pin_tab	Ctrl+K Shift+Enter
 shortcut toggle_run_and_debug	Ctrl+Shift+D
 shortcut toggle_source_control	Ctrl+Shift+G
 shortcut toggle_tab_moves_focus	Ctrl+M

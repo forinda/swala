@@ -4,7 +4,8 @@
 //! and whether the explorer showed, kept in swala's state folder (never
 //! in the project) as `sessions/<hash of the folder's path>.txt`, one
 //! line each: `file /abs/path` (then `backup <n> <size> <mtime> <inode>`
-//! when its unsaved text is backed up, #141, #330), `untitled <n>`,
+//! when its unsaved text is backed up, #141, #330; then `pinned` when
+//! its tab is, #532), `untitled <n>`,
 //! `shown <index>`, `explorer`, `search` (#488: Search in the side bar;
 //! an older session's `panel search` read as it); editor groups (#188): `group` starts
 //! the next group's tabs, `shown` is within its group, `active <n>`
@@ -34,6 +35,8 @@ pub const Tab = struct {
     backup: ?Backup = null,
     /// Its editor group, from 0.
     group: u8 = 0,
+    /// Pinned (#532): first in its strip, left by the closes.
+    pinned: bool = false,
 };
 
 /// Most editor groups kept.
@@ -102,6 +105,9 @@ pub const Session = struct {
                 const mtime = std.fmt.parseInt(i96, f.next() orelse continue, 10) catch continue;
                 const inode = std.fmt.parseInt(std.Io.File.INode, f.next() orelse continue, 10) catch continue;
                 t.backup = .{ .n = n, .disk = .{ .size = size, .mtime = .{ .nanoseconds = mtime }, .inode = inode } };
+            } else if (std.mem.eql(u8, line, "pinned")) {
+                // The file just before (#532).
+                if (s.len > 0) s.tabs[s.len - 1].pinned = true;
             } else if (std.mem.startsWith(u8, line, "shown ")) {
                 shown[group] = std.fmt.parseInt(usize, line[6..], 10) catch null;
             } else if (std.mem.eql(u8, line, "group")) {
@@ -139,10 +145,12 @@ pub const Session = struct {
             }
             if (t.path.len == 0) {
                 if (t.backup) |b| try w.print("untitled {d}\n", .{b.n});
+                if (t.backup != null and t.pinned) try w.writeAll("pinned\n");
                 continue;
             }
             try w.print("file {s}\n", .{t.path});
             if (t.backup) |b| if (b.disk) |d| try w.print("backup {d} {d} {d} {d}\n", .{ b.n, d.size, d.mtime.nanoseconds, d.inode });
+            if (t.pinned) try w.writeAll("pinned\n");
         }
         if (s.shown[group]) |i| try w.print("shown {d}\n", .{i});
         if (s.active > 0) try w.print("active {d}\n", .{s.active});
@@ -221,6 +229,7 @@ pub fn current(v: *View, buf: *Session) bool {
             buf.tabs[buf.len] = .{
                 .path = if (untitled) "" else o.doc.path,
                 .group = g,
+                .pinned = o.pinned,
                 .backup = if (kept) |b| .{ .n = b.n, .disk = b.disk } else null,
             };
             buf.len += 1;
@@ -333,6 +342,9 @@ pub fn restore(v: *View) !bool {
         if (back) |x| if (x.doc.modified()) hot_exit.adopt(v, x, b.n);
         break :r back;
     } else fs.open(t.path) catch null; // gone since: left out
+    for (s.items(), opened[0..s.len]) |t, o| if (t.pinned) if (o) |x| {
+        x.pinned = true;
+    };
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
     // Search in the side bar (#488), its fields as they were, not focused.
     if (s.search) {
@@ -483,4 +495,25 @@ test "session (#188): editor groups round trip; an empty group, a shown past its
     try testing.expectEqual(0, odd.items()[0].group);
     try testing.expectEqual(null, odd.shown[1]);
     try testing.expectEqual(0, odd.active);
+}
+
+test "session (#532): a pinned tab's line after its file, read back; one before any file ignored" {
+    const s = Session.parse("pinned\nfile /a\nfile /b\npinned\n");
+    try std.testing.expectEqual(2, s.len);
+    try std.testing.expect(!s.tabs[0].pinned);
+    try std.testing.expect(s.tabs[1].pinned);
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try std.testing.expectEqualStrings("file /a\nfile /b\npinned\n", w.buffered());
+}
+
+test "session (#532 review): an untitled tab's pin written too" {
+    var s: Session = .{};
+    s.tabs[0] = .{ .path = "", .backup = .{ .n = 3 }, .pinned = true };
+    s.len = 1;
+    var buf: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try std.testing.expectEqualStrings("untitled 3\npinned\n", w.buffered());
 }
