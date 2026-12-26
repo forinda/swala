@@ -96,7 +96,7 @@ test "golden (#495): the panel on the right of the editor, its whole height, Pro
     h.ui.follow_system = false;
     h.view.status_bar_shown = true;
     h.view.activity_bar_shown = true;
-    h.view.options.panel_position = .right;
+    h.view.dock.position = .right;
     h.view.problems.open = true;
     try h.w.resize(800, 360, 1);
     try h.frame();

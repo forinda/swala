@@ -347,7 +347,9 @@ test "dock (#369 review): in a narrow panel the tabs stay and nothing is drawn o
     try h.frame();
     const strip = nodeOf(&h.ui, .tab_list, "Panels") orelse return error.TestNoStrip;
     try std.testing.expect(strip.bounds.w >= h.view.dock.rect.w / 2 - 1);
-    try std.testing.expect(nodeOf(&h.ui, .combobox, "Output channel") == null); // no room: the command's
+    // No room beside the tabs: on a row under them (#495 review).
+    const channel = nodeOf(&h.ui, .combobox, "Output channel") orelse return error.TestNoChannel;
+    try std.testing.expect(channel.bounds.y >= strip.bounds.y + strip.bounds.h - 0.5);
     for (h.ui.semantics) |n| if (n.bounds.y >= h.view.dock.rect.y and n.bounds.h > 0 and n.bounds.w > 0 and n.role != .region) {
         try std.testing.expect(n.bounds.x >= h.view.dock.rect.x - 0.5);
         try std.testing.expect(n.bounds.x + n.bounds.w <= h.view.dock.rect.x + h.view.dock.rect.w + 0.5);

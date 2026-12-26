@@ -1300,10 +1300,11 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             const Position = @import("../config.zig").PanelPosition;
             const names = [_][]const u8{ "Bottom", "Left", "Right" };
             var items: [names.len]zui.widgets.PaletteItem = undefined;
-            const now = @backingInt(v.options.panel_position);
+            const now = @backingInt(v.dock.position);
             for (names, &items, 0..) |n, *it, i| it.* = .{ .label = n, .detail = if (i == now) "Current" else "" };
-            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, .{ .label = "Panel position", .placeholder = "Select where the panel is", .return_focus = v.palette_return, .initial = now }) orelse return false;
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, .{ .label = "Panel Position", .placeholder = "Select where the panel is", .return_focus = v.palette_return, .initial = now }) orelse return false;
             v.movePanel(@as(Position, @fromBackingInt(@intCast(chosen))));
+            f.redrawIn(0); // this frame was laid out the old way
             return false;
         },
         .launch => {
@@ -1586,7 +1587,7 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     var ids: [16]zui.Id = undefined;
     var n: usize = 0;
     // The panel on the left (#495) comes before the editor, as drawn.
-    const dock_first = v.options.panel_position == .left;
+    const dock_first = v.dock.position == .left;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
         n += 1;

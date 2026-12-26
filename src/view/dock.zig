@@ -78,6 +78,11 @@ pub const Dock = struct {
     /// Its width on the left or right (#495) as a fraction of the
     /// editor's; NaN until resized.
     width: f32 = std.math.nan(f32),
+    /// Where it's laid out (#495): `panel.position` as the app last
+    /// copied it, or as `move_panel` moved it since.
+    position: @import("../config.zig").PanelPosition = .bottom,
+    /// `layoutBottom` laid it out below the text this frame.
+    below: bool = false,
     /// It takes the text's room too (`toggle_maximized_panel`).
     maximized: bool = false,
     /// Give the text the keys next frame (it just hid): the view's to do.
@@ -402,8 +407,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, problems: usiz
     // lays this out once swala moves to `beginDock`.
     const fixed_w = 2 * ch + pad;
     var own_w = ownWidth(v, f, ch);
-    if (own_w > 0 and rect.w - fixed_w - own_w < @min(rect.w / 2, @round(300 * s))) own_w = 0;
-    const tabs_room = @max(0, rect.w - fixed_w - own_w);
+    // Not beside the tabs: on a row of their own under them (#495
+    // review: a side panel is narrow), when there's room for both rows.
+    var below = false;
+    if (own_w > 0 and rect.w - fixed_w - own_w < @min(rect.w / 2, @round(300 * s))) {
+        below = rect.w >= @round(160 * s) and rect.h >= 3 * ch;
+        if (!below) own_w = 0;
+    }
+    const tabs_room = @max(0, rect.w - fixed_w - if (below) 0 else own_w);
     const strip: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y, .w = tabs_room, .h = ch };
     const strip_src = @src();
     v.dock.strip_id = if (strip.w > 0) f.id(strip_src, 0) else .none;
@@ -419,7 +430,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, problems: usiz
     // Left to right, as read: the panel's own, Maximize, Hide.
     const end_x = rect.x + rect.w - pad / 2;
     var x = end_x - 2 * ch;
-    const own: zui.DrawList.Rect = .{ .x = x - own_w, .y = rect.y, .w = @max(0, own_w - pad / 2), .h = ch };
+    const own: zui.DrawList.Rect = if (below)
+        .{ .x = rect.x + pad / 2, .y = rect.y + ch, .w = @max(0, rect.w - pad), .h = ch }
+    else
+        .{ .x = x - own_w, .y = rect.y, .w = @max(0, own_w - pad / 2), .h = ch };
     if (own_w > 0 and v.dock.open) switch (v.dock.tab) {
         .output => try v.problems.outputActions(f, own, v.output),
         .debug_console => try @import("debug_console.zig").actions(v, f, own),
@@ -430,7 +444,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, problems: usiz
     if (try w.iconButton(f, @src(), .{ .x = x, .y = rect.y, .w = ch, .h = ch }, if (v.dock.maximized) lucide.minimize_2 else lucide.maximize_2, max_label, .{ .variant = .flat })) v.dock.maximized = !v.dock.maximized;
     x += ch;
     if (try w.iconButton(f, @src(), .{ .x = x, .y = rect.y, .w = ch, .h = ch }, lucide.x, "Hide Panel", .{ .variant = .flat })) hide(v);
-    return .{ .body = .{ .x = rect.x, .y = rect.y + ch, .w = rect.w, .h = @max(0, rect.h - ch) }, .panel = panel_id };
+    const top = if (below) 2 * ch else ch;
+    return .{ .body = .{ .x = rect.x, .y = rect.y + top, .w = rect.w, .h = @max(0, rect.h - top) }, .panel = panel_id };
 }
 
 /// The room the shown panel's own actions take.

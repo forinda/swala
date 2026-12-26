@@ -77,7 +77,7 @@ with its description and a JSON Schema of its arguments.
 | `window_zoom_in`, `window_zoom_out`, `window_zoom_reset` | The whole window a 10% step bigger or smaller (50% to 300%), or back to `window_zoom`; for this run, config.json unchanged |
 | `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown on the tab shown last, or hidden; the problems or the explorer shown and focused |
 | `toggle_maximized_panel` | The bottom panel given the text's room, or giving it back (shown on its last tab when hidden) |
-| `move_panel` | The panel at `position`: `bottom`, `left` or `right` of the editor, written as `panel.position` in your config.json; with none, the palette lists the three (View › Panel Position…) |
+| `move_panel` | The panel at `position`: `bottom`, `left` or `right` of the editor, written as `panel.position` in your config.json; with none, the palette lists the three (View › Panel Position…; an agent or remote client names one) |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |

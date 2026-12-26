@@ -16,6 +16,7 @@ fn movePanel(v: *View, c: Call) Error!?[]const u8 {
     const p = c.args.get("position") orelse std.json.Value.null;
     if (c.args.count() > 1 or (c.args.count() == 1 and c.args.get("position") == null)) return error.BadArguments;
     if (p == .null) {
+        if (c.author != Buffer.local) return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = "Name a position: bottom, left or right." }, .{});
         v.openPalette(.panel_position) catch return error.OutOfMemory;
         return null;
     }
@@ -97,9 +98,9 @@ pub const commands = [_]Spec{
     },
     .{
         .name = "move_panel",
-        .title = "Move Panel…",
-        .description = "Put the panel (Problems, Output, Terminal…) at `position`: bottom, left or right of the editor, written as `panel.position` in the user's config.json; with none, the palette lists the three.",
-        .args = spec.schema(struct { position: @import("../config.zig").PanelPosition = .bottom }),
+        .title = "Panel Position…",
+        .description = "Put the panel (Problems, Output, Terminal…) at `position`: bottom, left or right of the editor, written as `panel.position` in the user's config.json; with none, the palette lists the three (the person's window only: an agent or remote client names one).",
+        .args = spec.schema(struct { position: ?@import("../config.zig").PanelPosition = null }),
         .run = movePanel,
         .in_fields = true,
         .over_terminal = true,
