@@ -306,13 +306,21 @@ pub fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !v
     try file.replace(io);
 }
 
+/// What a folder's session sets, as it is with none (#496 review: a
+/// folder without one doesn't take the last folder's).
+pub fn reset(v: *View) void {
+    dock.reset(v);
+    v.secondary.shown = false;
+    v.secondary.width = std.math.nan(f32);
+}
+
 /// Opens the project's session: its files in tabs (those gone left
 /// out), the one shown, the explorer. True when a file opened.
 pub fn restore(v: *View) !bool {
     const store = v.recent_store orelse return false;
     const fs = v.files orelse return false;
     if (v.project.root.len == 0) return false;
-    dock.reset(v);
+    reset(v);
     try @import("view/breakpoints.zig").load(v);
     try @import("view/run_debug.zig").loadWatches(v);
     var name_buf: [64]u8 = undefined;

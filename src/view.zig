@@ -237,6 +237,8 @@ pub const View = struct {
         width: f32 = std.math.nan(f32),
         /// Its Close button (its F6 stop), `.none` hidden.
         close_id: zui.Id = .none,
+        /// The keys were on its Close last frame.
+        held: bool = false,
     } = .{},
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
@@ -1195,11 +1197,12 @@ pub const View = struct {
         if (panes[1].size != size) v.dock.size = panes[1].size;
     }
 
-    /// `toggle_secondary_side_bar` (#496): shown or hidden; hidden, the
-    /// text gets the keys.
+    /// `toggle_secondary_side_bar` (#496): shown or hidden; hidden while
+    /// it had the keys, the text gets them.
     pub fn toggleSecondarySideBar(v: *View) Editor.Error!void {
         v.secondary.shown = !v.secondary.shown;
-        if (!v.secondary.shown) v.group_focus = true;
+        // The keys back on the text only when they were in it.
+        if (!v.secondary.shown and v.secondary.held) v.group_focus = true;
     }
 
     /// `reload_plugins` (#275): the app scans the plugins folders again,
@@ -1591,14 +1594,8 @@ pub const View = struct {
         const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
         main.x += bar_w;
         main.w -= bar_w;
-        var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open) {
-            // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else if (v.composer_shown) "Composer" else "Explorer" });
-            side = parts[0];
-            main = parts[1];
-        }
-        // The secondary side bar right of the editor (#496).
+        // The secondary side bar right of the editor (#496), a fraction of
+        // the window less the activity bar: the side bar doesn't move it.
         var second: ?zui.DrawList.Rect = null;
         if (v.secondary.shown) {
             var keep: f32 = if (std.math.isNan(v.secondary.width)) 0.78 else 1 - v.secondary.width;
@@ -1607,6 +1604,13 @@ pub const View = struct {
             main = parts[0];
             second = parts[1];
         } else v.secondary.close_id = .none;
+        var side: ?zui.DrawList.Rect = null;
+        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open) {
+            // One side bar: its width the explorer's, whichever shows.
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else if (v.composer_shown) "Composer" else "Explorer" });
+            side = parts[0];
+            main = parts[1];
+        }
         const tabs_h = tabs.height(v, f);
         var area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
         defer v.frames_built +|= 1;
@@ -2323,10 +2327,6 @@ test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
     try @import("view/test_harness.zig").expectContents(&h, "cat");
 }
 
-/// The explorer header's buttons (#355), right to left from `head`'s
-/// end: Collapse All, Refresh, New Folder, New File, each its command
-/// and its keys in the tooltip. The width they take; none when the bar
-/// is too narrow for them (the folder's name is cut short first).
 /// The secondary side bar in `sr` (#496): a region under its colors (the
 /// side bar's unless a theme sets its own), a header with Close, and,
 /// until views can move there, what it's for.
@@ -2343,14 +2343,25 @@ fn buildSecondary(v: *View, f: *zui.Ui.Frame, sr: zui.DrawList.Rect) !void {
     const inset = 12 * f.scale;
     const close: zui.DrawList.Rect = .{ .x = sr.x + sr.w - head, .y = sr.y, .w = head, .h = head };
     const close_src = @src();
-    v.secondary.close_id = f.id(close_src, 0);
-    if (try zui.widgets.iconButton(f, close_src, close, zui.icons.lucide.x, "Close Secondary Side Bar", .{ .variant = .flat })) try v.toggleSecondarySideBar();
-    if (sr.w > 2 * inset + head) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - head, .h = head }, "Secondary Side Bar", .{ .color = f.theme.colors.text_muted });
+    v.secondary.close_id = if (sr.w >= head) f.id(close_src, 0) else .none;
+    v.secondary.held = if (f.input) |in| in.focused == v.secondary.close_id and v.secondary.close_id != .none else false;
+    // Escape on it: the keys back on the text, the bar left open.
+    if (v.secondary.held) for (f.events) |e| if (e == .key and e.key.pressed and e.key.sym == .escape and !f.escape_taken) {
+        f.escape_taken = true;
+        v.group_focus = true;
+    };
+    // No name of its own beside the region's (read once); Close only
+    // where it fits.
+    if (sr.w >= head) if (try zui.widgets.iconButton(f, close_src, close, zui.icons.lucide.x, "Close Secondary Side Bar", .{ .variant = .flat })) try v.toggleSecondarySideBar();
     // ponytail: empty until side views can move here (the next story).
     const body: zui.DrawList.Rect = .{ .x = sr.x + inset, .y = sr.y + head + inset, .w = @max(0, sr.w - 2 * inset), .h = @max(0, sr.h - head - 2 * inset) };
-    if (body.w > 0 and body.h > 0) try zui.widgets.label(f, body, "No views here yet. Views moved to the secondary side bar show here.", .{ .color = f.theme.colors.text_muted, .wrap = true });
+    if (body.w > 0 and body.h > 0) try zui.widgets.label(f, body, "A place for side views beside the editor. Moving views here comes in a later version; close it with Ctrl+Alt+B.", .{ .color = f.theme.colors.text_muted, .wrap = true });
 }
 
+/// The explorer header's buttons (#355), right to left from `head`'s
+/// end: Collapse All, Refresh, New Folder, New File, each its command
+/// and its keys in the tooltip. The width they take; none when the bar
+/// is too narrow for them (the folder's name is cut short first).
 fn explorerTools(v: *View, f: *zui.Ui.Frame, head: zui.DrawList.Rect) !f32 {
     const lucide = zui.icons.lucide;
     const s = f.scale;
