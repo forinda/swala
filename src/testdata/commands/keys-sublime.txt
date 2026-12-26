@@ -39,6 +39,7 @@ Ctrl+K Ctrl+I	show_hover
 Ctrl+K Ctrl+O	open_folder
 Ctrl+K Ctrl+T	select_theme
 Ctrl+K Ctrl+W	close_all_tabs
+Ctrl+K Enter	keep_open
 Ctrl+K I	{"accept_incoming":{}}
 Ctrl+K K	{"keep_matching":{"pattern":""}}
 Ctrl+K L	{"lower_case":{}}
@@ -48,6 +49,7 @@ Ctrl+K P	pipe_selections
 Ctrl+K R	{"replace_in_selections":{"pattern":"","with":"","preview":false}}
 Ctrl+K S	{"select_matches":{"pattern":""}}
 Ctrl+K Shift+Alt+A	unstage_file
+Ctrl+K Shift+Enter	toggle_pin_tab
 Ctrl+K Shift+K	{"drop_matching":{"pattern":""}}
 Ctrl+K Shift+N	{"previous_conflict":{}}
 Ctrl+K Shift+S	{"split_selections":{"pattern":""}}
@@ -174,6 +176,7 @@ shortcut go_to_line	Ctrl+G
 shortcut go_to_symbol	Ctrl+Shift+O
 shortcut go_to_workspace_symbol	Ctrl+T
 shortcut keep_matching	Ctrl+K K
+shortcut keep_open	Ctrl+K Enter
 shortcut lower_case	Ctrl+K L
 shortcut markdown_preview	Ctrl+K V
 shortcut markdown_preview_toggle	Ctrl+Shift+V
@@ -233,6 +236,7 @@ shortcut toggle_debug_console	Ctrl+Shift+Y
 shortcut toggle_explorer	Ctrl+K Ctrl+B
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J
+shortcut toggle_pin_tab	Ctrl+K Shift+Enter
 shortcut toggle_run_and_debug	Ctrl+Shift+D
 shortcut toggle_source_control	Ctrl+Shift+G
 shortcut toggle_tab_moves_focus	Ctrl+M

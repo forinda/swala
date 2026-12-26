@@ -4,6 +4,7 @@ cancel_composer
 clear_debug_console
 close_all_tabs
 close_other_tabs
+close_saved_tabs
 close_tab
 close_tabs_to_right
 code_actions
@@ -12,6 +13,7 @@ commit
 continue_debugging
 continue_operation
 copy
+copy_breadcrumbs_path
 copy_file
 copy_path
 copy_relative_path
@@ -36,11 +38,13 @@ go_to_definition
 go_to_line
 go_to_symbol
 go_to_workspace_symbol
+keep_open
 kill_terminal
 manage_remotes
 markdown_preview
 markdown_preview_toggle
 mention_in_composer
+move_to_group
 new_composer_session
 new_file
 new_file_in_explorer
@@ -83,6 +87,7 @@ rename_symbol
 reopen_closed_tab
 restart_debugging
 restrict_folder
+reveal_in_explorer
 reveal_in_file_manager
 revert_change
 revert_file
@@ -125,6 +130,7 @@ toggle_maximized_panel
 toggle_outline
 toggle_output
 toggle_panel
+toggle_pin_tab
 toggle_problems
 toggle_run_and_debug
 toggle_source_control

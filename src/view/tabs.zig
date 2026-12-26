@@ -73,6 +73,9 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     if (rect.h == 0) return false;
     if (v.files == null) return false;
     try adopt(v);
+    // Pinned tabs first (#532), in their order: a drag or a tab opened
+    // beside a pinned one put back after them.
+    std.sort.insertion(*Files.Open, v.tabs.items, {}, pinnedFirst);
     // Files opened beside the stand-in without being shown (Replace all):
     // the first shows in its place, a page over it kept (review of #413).
     var changed_here = false;
@@ -115,7 +118,11 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     for (pages[0..off], tab_icons[0..off]) |p, *ic| if (p == .plugin) {
         ic.* = v.plugin_tab_icon;
     };
-    for (list, tab_icons[off..]) |o, *ic| ic.* = icons.file(if (o.doc.isUntitled()) "" else std.fs.path.basename(o.doc.path), false, false);
+    for (list, tab_icons[off..]) |o, *ic| ic.* = if (o.pinned) zui.icons.lucide.pin else icons.file(if (o.doc.isUntitled()) "" else std.fs.path.basename(o.doc.path), false, false);
+    // A pinned tab has no close button (#532).
+    const fixed = try f.arena.alloc(bool, list.len + off);
+    @memset(fixed[0..off], false);
+    for (list, fixed[off..]) |o, *x| x.* = o.pinned;
     for (pages[0..off], labels[0..off]) |p, *l| l.* = switch (p) {
         .welcome => "Welcome",
         .about => "About swala",
@@ -142,17 +149,19 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const before: ?usize = if (v.welcome_shown) 0 else if (v.about_shown) @intFromBool(v.welcome) else if (v.settings_shown) @as(usize, @intFromBool(v.welcome)) + @intFromBool(v.about) else if (v.plugin_tab_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
-    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons, .modified = modified });
-    // The preview tab says so.
+    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons, .modified = modified, .fixed = fixed });
+    // The preview tab says so, and a pinned one (#532).
     // ponytail: zui's tabs draw no italic label; the description tells
     // it apart until they can.
-    if (v.preview) |p| if (std.mem.indexOfScalar(*Files.Open, list, p)) |i| {
+    {
         var k: usize = 0;
         for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .tab) {
-            if (k == i + off) n.description = "Preview";
-            k += 1;
+            defer k += 1;
+            if (k < off or k - off >= list.len) continue;
+            const o = list[k - off];
+            if (o.pinned) n.description = "Pinned" else if (v.preview == o) n.description = "Preview";
         };
-    };
+    }
     // A plugin's details not kept yet: a preview too (#348).
     if (v.plugin_tab and !v.plugin_tab_pinned) {
         var k: usize = 0;
@@ -161,35 +170,9 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
             k += 1;
         };
     }
-    // Each file's tab's menu (a right click on it).
-    {
-        var key_buf: [64]u8 = undefined;
-        const close_keys = v.keymap.shortcut(&key_buf, "close_tab") orelse "";
-        var all_buf: [64]u8 = undefined;
-        const all_keys = v.keymap.shortcut(&all_buf, "close_all_tabs") orelse "";
-        var k: usize = 0;
-        for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab) {
-            defer k += 1;
-            if (k < off or k - off >= list.len) continue;
-            const i = k - off;
-            const items = [_]zui.widgets.MenuItem{
-                .{ .label = "Close", .shortcut = close_keys },
-                .{ .label = "Close Others", .disabled = list.len == 1 },
-                .{ .label = "Close to the Right", .disabled = i + 1 == list.len },
-                .{ .separator = true },
-                .{ .label = "Close All", .shortcut = all_keys },
-            };
-            const pick = try zui.widgets.contextMenu(f, @src(), n.bounds, &items, .{ .key = i, .keys = false }) orelse continue;
-            const o = list[i];
-            switch (pick.item) {
-                0 => _ = try v.closeTab(o),
-                1 => try closeOthers(v, o),
-                2 => try closeToRight(v, o),
-                else => try closeAll(v),
-            }
-            return true;
-        };
-    }
+    // A file tab's menu (#532): a right press on it, or Shift+F10 and the
+    // Menu key on the strip (the shown tab's).
+    if (list.len > 0) if (try tabMenu(v, f, rect, list, off, first_node)) return true;
     // Region lines (#169): under the strip, after each tab.
     try divider.horizontal(f, rect.x, rect.y + rect.h - @max(1, @round(f.scale)), rect.w);
     var tabs_end = rect.x;
@@ -401,7 +384,8 @@ fn closeEach(v: *View, which: []const *Files.Open) !void {
     const gpa = v.editor.gpa;
     const copy = try gpa.dupe(*Files.Open, which);
     defer gpa.free(copy);
-    for (copy) |o| if (!try v.closeTab(o)) break;
+    // Pinned tabs stay (#532).
+    for (copy) |o| if (!o.pinned) if (!try v.closeTab(o)) break;
 }
 
 /// Every tab of the active group but `keep`'s, which is shown.
@@ -513,4 +497,339 @@ pub fn openPreview(v: *View, f: *zui.Ui.Frame, rel: []const u8, pin: bool) !bool
     v.preview = o;
     if (old) |p| if (p != o and !p.doc.modified()) try v.closeTabNow(p);
     return true;
+}
+
+const file_menu = @import("file_menu.zig");
+
+/// A tab's own items (#532), before the file's (`file_menu.layout`).
+pub const TabItem = enum {
+    close,
+    close_others,
+    close_right,
+    close_saved,
+    close_all,
+    keep_open,
+    pin,
+    split_right,
+    move_to_group,
+    reveal_in_explorer,
+    copy_breadcrumbs,
+
+    /// Its command, whose key the menu shows.
+    pub fn command(i: TabItem) []const u8 {
+        return switch (i) {
+            .close => "close_tab",
+            .close_others => "close_other_tabs",
+            .close_right => "close_tabs_to_right",
+            .close_saved => "close_saved_tabs",
+            .close_all => "close_all_tabs",
+            .keep_open => "keep_open",
+            .pin => "toggle_pin_tab",
+            .split_right => "split_editor",
+            .move_to_group => "move_to_group",
+            .reveal_in_explorer => "reveal_in_explorer",
+            .copy_breadcrumbs => "copy_breadcrumbs_path",
+        };
+    }
+};
+
+const Row = union(enum) { sep, tab: TabItem, file: file_menu.Item };
+
+const tab_rows = [_]Row{
+    .{ .tab = .close },              .{ .tab = .close_others },     .{ .tab = .close_right },   .{ .tab = .close_saved },
+    .{ .tab = .close_all },          .sep,                          .{ .tab = .keep_open },     .{ .tab = .pin },
+    .sep,                            .{ .tab = .split_right },      .{ .tab = .move_to_group }, .sep,
+    .{ .tab = .reveal_in_explorer }, .{ .tab = .copy_breadcrumbs }, .sep,
+};
+
+/// The menu's rows: the tab's, then the file's, as the explorer has them.
+const menu_rows = blk: {
+    var out: [tab_rows.len + file_menu.layout.len]Row = undefined;
+    for (tab_rows, 0..) |x, i| out[i] = x;
+    for (file_menu.layout, tab_rows.len..) |x, i| out[i] = if (x) |item| .{ .file = item } else .sep;
+    break :blk out;
+};
+
+fn pinnedFirst(_: void, a: *Files.Open, b: *Files.Open) bool {
+    return a.pinned and !b.pinned;
+}
+
+fn inRect(r: zui.DrawList.Rect, x: f32, y: f32) bool {
+    return x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h;
+}
+
+/// The strip's one menu: on the file tab a right press was on, else
+/// (Shift+F10, Menu, a press beside the tabs) the shown one. True when
+/// the tabs changed.
+fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *Files.Open, off: usize, first_node: usize) !bool {
+    const fm = &v.file_menu;
+    const shown_at = if (shownIndex(v)) |i| @min(i, list.len - 1) else 0;
+    for (f.events) |e| if (e == .pointer_button and e.pointer_button.button == .right and e.pointer_button.pressed) {
+        const b = e.pointer_button;
+        if (!inRect(rect, b.x, b.y)) continue;
+        fm.tab = list[shown_at].serial;
+        var k: usize = 0;
+        for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab) {
+            defer k += 1;
+            if (k >= off and k - off < list.len and inRect(n.bounds, b.x, b.y)) fm.tab = list[k - off].serial;
+        };
+    } else if (e == .key and e.key.pressed and ((e.key.sym == .menu and !e.key.mods.shift) or (e.key.sym == .f10 and e.key.mods.shift))) {
+        fm.tab = list[shown_at].serial;
+    };
+    const i = for (list, 0..) |o, k| {
+        if (fm.tab != null and o.serial == fm.tab.?) break k;
+    } else shown_at;
+    const o = list[i];
+    const rel = relOfOpen(v, o);
+    const t = if (rel) |r| try file_menu.targetOf(v, f.arena, r) else null;
+    const n_groups = groups.count(v);
+    // Move to Group's submenu: the other groups, then a new one.
+    const subs = try f.arena.alloc(zui.widgets.MenuItem, n_groups);
+    var sub_to = try f.arena.alloc(usize, n_groups);
+    var ns: usize = 0;
+    for (0..n_groups) |g| if (g != v.group) {
+        subs[ns] = .{ .label = try std.fmt.allocPrint(f.arena, "Group {d}", .{g + 1}) };
+        sub_to[ns] = g + 1;
+        ns += 1;
+    };
+    subs[ns] = .{ .label = "New Group Right", .disabled = n_groups >= groups.max };
+    sub_to[ns] = 0;
+    ns += 1;
+    var items: [menu_rows.len]zui.widgets.MenuItem = undefined;
+    for (menu_rows, &items) |row, *it| {
+        var buf: [64]u8 = undefined;
+        it.* = switch (row) {
+            .sep => .{ .separator = true },
+            .tab => |x| .{
+                .label = switch (x) {
+                    .close => "Close",
+                    .close_others => "Close Others",
+                    .close_right => "Close to the Right",
+                    .close_saved => "Close Saved",
+                    .close_all => "Close All",
+                    .keep_open => "Keep Open",
+                    .pin => if (o.pinned) "Unpin" else "Pin",
+                    .split_right => "Split Right",
+                    .move_to_group => "Move to Group",
+                    .reveal_in_explorer => "Reveal in Explorer",
+                    .copy_breadcrumbs => "Copy Breadcrumbs Path",
+                },
+                .shortcut = try f.arena.dupe(u8, v.keymap.shortcut(&buf, x.command()) orelse ""),
+                .disabled = tabOff(v, x, o, i, list.len, t) != null,
+                .items = if (x == .move_to_group) subs[0..ns] else &.{},
+            },
+            .file => |x| .{
+                .label = x.label(),
+                .shortcut = try f.arena.dupe(u8, v.keymap.shortcut(&buf, x.command()) orelse ""),
+                .disabled = if (t) |tt| file_menu.offWhy(v, x, tt, .tab) != null else true,
+            },
+        };
+    }
+    const pick = try zui.widgets.contextMenu(f, @src(), rect, &items, .{ .label = "Tab", .keys = true }) orelse return false;
+    switch (menu_rows[pick.item]) {
+        .sep => return false,
+        .file => |x| {
+            const r = rel orelse return false;
+            const owned = try v.editor.gpa.dupe(u8, r);
+            if (fm.target) |old| v.editor.gpa.free(old);
+            fm.target = owned;
+            v.menu_action = file_menu.actionOf(x);
+            f.redrawIn(0); // it runs in the next frame, on `target`
+            return false;
+        },
+        .tab => |x| {
+            switch (x) {
+                .close => _ = try v.closeTab(o),
+                .close_others => try closeOthers(v, o),
+                .close_right => try closeToRight(v, o),
+                .close_saved => try closeSavedTabs(v),
+                .close_all => try closeAll(v),
+                .keep_open => keepOpen(v, o),
+                .pin => togglePin(v, o),
+                .split_right => {
+                    try v.showOpen(o);
+                    if (try groups.split(v)) v.group_focus = true;
+                },
+                .move_to_group => _ = try moveToGroup(v, o, sub_to[pick.sub orelse return false]),
+                .reveal_in_explorer => try revealInExplorer(v, o),
+                .copy_breadcrumbs => _ = try copyBreadcrumbs(v),
+            }
+            return true;
+        },
+    }
+}
+
+/// Why a tab item can't act on `o` (at `i` of `n`); null when it can.
+fn tabOff(v: *View, x: TabItem, o: *Files.Open, i: usize, n: usize, t: ?file_menu.Target) ?[]const u8 {
+    return switch (x) {
+        .close_others => if (n == 1) "no other tab" else null,
+        .close_right => if (i + 1 == n) "no tab to its right" else null,
+        .keep_open => if (v.preview != o) "not the preview tab" else null,
+        .split_right => if (groups.count(v) >= groups.max) "at most 4 editor groups" else null,
+        .reveal_in_explorer => if (t == null) "not inside the folder open" else null,
+        .copy_breadcrumbs => if (v.document != &o.doc) "only the shown tab" else crumbsOff(v),
+        else => null,
+    };
+}
+
+/// `o`'s path from the folder's root; null for an untitled file or one
+/// outside the folder.
+fn relOfOpen(v: *View, o: *const Files.Open) ?[]const u8 {
+    if (o.doc.isUntitled()) return null;
+    return file_menu.relOf(v, o.doc.target);
+}
+
+/// The tab shown, a file's.
+fn shownOpen(v: *View) ?*Files.Open {
+    if (v.files == null or v.pageShown()) return null;
+    const i = shownIndex(v) orelse return null;
+    const o = v.tabs.items[i];
+    return if (o.stand_in) null else o;
+}
+
+/// Pins `o` (#532), or unpins it: it moves after the pinned tabs.
+pub fn togglePin(v: *View, o: *Files.Open) void {
+    o.pinned = !o.pinned;
+    const i = std.mem.indexOfScalar(*Files.Open, v.tabs.items, o) orelse return;
+    _ = v.tabs.orderedRemove(i);
+    var at: usize = 0;
+    while (at < v.tabs.items.len and v.tabs.items[at].pinned) at += 1;
+    v.tabs.insertAssumeCapacity(at, o);
+}
+
+/// The preview tab (#142) made a tab for good.
+pub fn keepOpen(v: *View, o: *Files.Open) void {
+    if (v.preview == o) v.preview = null;
+}
+
+/// Closes the group's tabs without unsaved edits, the pinned kept.
+pub fn closeSavedTabs(v: *View) !void {
+    if (v.files == null) return;
+    const gpa = v.editor.gpa;
+    const copy = try gpa.dupe(*Files.Open, v.tabs.items);
+    defer gpa.free(copy);
+    for (copy) |o| if (!o.pinned and !o.stand_in and !o.doc.modified()) try v.closeTabNow(o);
+}
+
+fn groupAt(v: *View, key: u32) usize {
+    for (v.groups.items, 0..) |g, k| if (g.key == key) return k;
+    return 0;
+}
+
+/// Moves `o`'s tab into group `g` (1 to 4) or, `g` 0, a new group right
+/// of the active one, which gets the keys; the group it leaves closes
+/// with its last tab. False when there's no such group.
+pub fn moveToGroup(v: *View, o: *Files.Open, g: usize) !bool {
+    if (g > groups.count(v) or g == v.group + 1) return false;
+    _ = try groups.active(v);
+    const from = v.groups.items[v.group].key;
+    if (g == 0) {
+        try v.showOpen(o);
+        if (!try groups.split(v)) return false;
+    } else {
+        groups.activate(v, g - 1);
+        try v.showOpen(o);
+    }
+    const to = v.groups.items[v.group].key;
+    groups.activate(v, groupAt(v, from));
+    try v.closeTabNow(o);
+    groups.focus(v, groupAt(v, to));
+    return true;
+}
+
+/// The explorer shown with `o`'s row selected (the tree's list brings it
+/// into view).
+pub fn revealInExplorer(v: *View, o: *Files.Open) !void {
+    const rel = relOfOpen(v, o) orelse return v.say(.info, "Reveal in Explorer: not inside the folder open", .{});
+    if (!try @import("input.zig").showExplorer(v)) return;
+    try v.explorer.revealPath(v.editor.gpa, rel);
+}
+
+fn crumbsOff(v: *View) ?[]const u8 {
+    const sv = v.servers orelse return "no language server";
+    const d = v.document orelse return "no file shown";
+    const caps = sv.capsOf(d) orelse return "no language server for this file";
+    return if (caps.document_symbol) null else "its language server doesn't list symbols";
+}
+
+/// Copy Breadcrumbs Path (#532): the shown file's symbols asked for; the
+/// path copied once they're in (`pollCrumbs`). The refusal, or null.
+pub fn copyBreadcrumbs(v: *View) !?[]const u8 {
+    const o = shownOpen(v) orelse return "no file shown";
+    if (crumbsOff(v)) |why| {
+        v.say(.info, "Copy Breadcrumbs Path: {s}", .{why});
+        return why;
+    }
+    const sv = v.servers.?;
+    if (!try sv.askSymbols(&o.doc, false, "")) return "its language server doesn't list symbols";
+    v.file_menu.crumbs = .{ .serial = o.serial, .symbols = sv.symbols.serial };
+    return null;
+}
+
+/// Each frame: the breadcrumbs asked for copied once the symbols came.
+pub fn pollCrumbs(v: *View) !void {
+    const c = v.file_menu.crumbs orelse return;
+    const sv = v.servers orelse return;
+    if (sv.symbols.serial == c.symbols) return;
+    v.file_menu.crumbs = null;
+    const o = shownOpen(v) orelse return;
+    if (o.serial != c.serial or sv.symbols.doc != &o.doc or sv.symbols.workspace) return;
+    const gpa = v.editor.gpa;
+    const sels = try v.editor.selectionsOf(@import("../Buffer.zig").local);
+    if (sels.list.items.len == 0) return;
+    const line = v.editor.buffer.text.lineOf(sels.caret(&v.editor.buffer, 0)) orelse 0;
+    const text = try breadcrumbs(gpa, relOfOpen(v, o) orelse std.fs.path.basename(o.doc.path), sv.symbols.list, @intCast(line));
+    v.file_menu.setPending(gpa, .{ .copy = text });
+}
+
+/// `file > A > b`: the symbols holding `line`, outermost first.
+// ponytail: by line, not column: two symbols on one line both count;
+// the server's units converted would tell them apart.
+pub fn breadcrumbs(gpa: std.mem.Allocator, file: []const u8, list: []const @import("../lsp/Servers.zig").Symbol, line: u32) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, file);
+    var depth: usize = 0;
+    for (list) |s| {
+        const range = s.range orelse s.place.range;
+        if (s.depth != depth or range.start.line > line or range.end.line < line) continue;
+        try out.print(gpa, " > {s}", .{s.name});
+        depth += 1;
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+test "breadcrumbs (#532): the symbols holding the line, outermost first; a sibling's child not taken" {
+    const S = @import("../lsp/Servers.zig").Symbol;
+    const r = struct {
+        fn of(name: []const u8, a: u32, b: u32, depth: u8) S {
+            const at: @import("../lsp/Client.zig").Range = .{ .start = .{ .line = a, .character = 0 }, .end = .{ .line = a, .character = 1 } };
+            return .{ .name = name, .detail = "", .kind = 0, .depth = depth, .path = "", .place = .{ .path = "", .range = at, .encoding = .utf16 }, .range = .{ .start = .{ .line = a, .character = 0 }, .end = .{ .line = b, .character = 0 } } };
+        }
+    }.of;
+    const list = [_]S{ r("A", 0, 4, 0), r("a1", 1, 2, 1), r("B", 5, 9, 0), r("b1", 6, 8, 1), r("x", 7, 7, 2) };
+    const got = try breadcrumbs(std.testing.allocator, "src/m.zig", &list, 7);
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("src/m.zig > B > b1 > x", got);
+    const top = try breadcrumbs(std.testing.allocator, "m.zig", &list, 4);
+    defer std.testing.allocator.free(top);
+    try std.testing.expectEqualStrings("m.zig > A", top);
+}
+
+/// The commands' halves: on the tab shown.
+pub fn togglePinTab(v: *View) !void {
+    if (shownOpen(v)) |o| togglePin(v, o);
+}
+
+pub fn keepOpenTab(v: *View) !void {
+    if (shownOpen(v)) |o| keepOpen(v, o);
+}
+
+pub fn revealShownInExplorer(v: *View) !void {
+    if (shownOpen(v)) |o| try revealInExplorer(v, o);
+}
+
+pub fn moveShownToGroup(v: *View, g: usize) !?[]const u8 {
+    const o = shownOpen(v) orelse return "no file shown";
+    return if (try moveToGroup(v, o, g)) null else "no such editor group";
 }

@@ -4,6 +4,7 @@ cancel_composer	fields=false terminal=false edits=false
 clear_debug_console	fields=false terminal=false edits=false
 close_all_tabs	fields=true terminal=false edits=false
 close_other_tabs	fields=true terminal=false edits=false
+close_saved_tabs	fields=true terminal=false edits=false
 close_tab	fields=true terminal=false edits=false
 close_tabs_to_right	fields=true terminal=false edits=false
 code_actions	fields=false terminal=false edits=true
@@ -46,6 +47,7 @@ commit	fields=true terminal=false edits=false
 continue_debugging	fields=false terminal=false edits=false
 continue_operation	fields=true terminal=false edits=false
 copy	fields=false terminal=false edits=true
+copy_breadcrumbs_path	fields=false terminal=false edits=false
 copy_file	fields=true terminal=false edits=false
 copy_path	fields=true terminal=false edits=false
 copy_relative_path	fields=true terminal=false edits=false
@@ -70,11 +72,13 @@ go_to_definition	fields=false terminal=false edits=true
 go_to_line	fields=true terminal=false edits=false
 go_to_symbol	fields=true terminal=false edits=false
 go_to_workspace_symbol	fields=true terminal=false edits=false
+keep_open	fields=true terminal=false edits=false
 kill_terminal	fields=true terminal=true edits=false
 manage_remotes	fields=true terminal=false edits=false
 markdown_preview	fields=true terminal=false edits=false
 markdown_preview_toggle	fields=true terminal=false edits=false
 mention_in_composer	fields=true terminal=false edits=false
+move_to_group	fields=true terminal=false edits=false
 new_composer_session	fields=false terminal=false edits=false
 new_file	fields=true terminal=false edits=false
 new_file_in_explorer	fields=true terminal=false edits=false
@@ -117,6 +121,7 @@ rename_symbol	fields=false terminal=false edits=true
 reopen_closed_tab	fields=true terminal=false edits=false
 restart_debugging	fields=false terminal=false edits=false
 restrict_folder	fields=true terminal=false edits=false
+reveal_in_explorer	fields=true terminal=false edits=false
 reveal_in_file_manager	fields=true terminal=false edits=false
 revert_change	fields=true terminal=false edits=false
 revert_file	fields=true terminal=false edits=false
@@ -159,6 +164,7 @@ toggle_maximized_panel	fields=true terminal=true edits=false
 toggle_outline	fields=true terminal=false edits=false
 toggle_output	fields=true terminal=true edits=false
 toggle_panel	fields=true terminal=true edits=false
+toggle_pin_tab	fields=true terminal=false edits=false
 toggle_problems	fields=true terminal=true edits=false
 toggle_run_and_debug	fields=true terminal=false edits=false
 toggle_source_control	fields=true terminal=false edits=false

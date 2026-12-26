@@ -10,6 +10,7 @@ cancel_composer	Stop Composer
 clear_debug_console	Clear Debug Console
 close_all_tabs	Close All Tabs
 close_other_tabs	Close Other Tabs
+close_saved_tabs	Close Saved Tabs
 close_tab	Close Tab
 close_tabs_to_right	Close Tabs to the Right
 code_actions	Code Actions
@@ -19,6 +20,7 @@ commit	Git: Commit
 compare_conflict	Merge Conflict: Compare Current and Incoming
 continue_debugging	Continue
 continue_operation	Git: Continue
+copy_breadcrumbs_path	Copy Breadcrumbs Path
 copy_file	Copy File
 copy_path	Copy Path
 copy_relative_path	Copy Relative Path
@@ -47,6 +49,7 @@ go_to_line	Go to Line…
 go_to_symbol	Go to Symbol in File
 go_to_workspace_symbol	Go to Symbol in Workspace
 keep_matching	Keep Selections Matching
+keep_open	Keep Open
 kill_terminal	Terminal: Kill the Active Terminal
 lower_case	Lower Case
 manage_remotes	Git: Manage Remotes…
@@ -112,6 +115,7 @@ reopen_closed_tab	Reopen Closed Tab
 replace_in_selections	Replace in Selections
 restart_debugging	Restart Debugging
 restrict_folder	Restrict Folder
+reveal_in_explorer	Reveal in Explorer
 reveal_in_file_manager	Reveal in File Manager
 reverse_selections	Reverse Selections
 revert_change	Revert Change
@@ -164,6 +168,7 @@ toggle_maximized_panel	Toggle Maximized Panel
 toggle_outline	Toggle Outline
 toggle_output	Toggle Output
 toggle_panel	Toggle Panel
+toggle_pin_tab	Pin or Unpin Tab
 toggle_problems	Toggle Problems
 toggle_run_and_debug	Toggle Run and Debug
 toggle_source_control	Toggle Source Control

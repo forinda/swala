@@ -49,6 +49,9 @@ pub const Files = struct {
         /// for a file (a formatter, a linter) finds it by this (`bySerial`),
         /// as a closed file's address may be a new one's.
         serial: u64 = 0,
+        /// Pinned (#532): first in its strip, a pin for its icon and no
+        /// close button, left by Close Others, to the Right, Saved, All.
+        pinned: bool = false,
         /// Made because the view needs a document, not asked for (#411):
         /// no file shown (at startup, the last tab closed). Never a tab;
         /// the view shows an empty page over it, and it goes once a
