@@ -10,6 +10,20 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
+### Added
+
+- **explorer:** files and folders colored by their git status ([#538](https://github.com/forinda/swala/pull/538))
+- **editor:** line_height, a multiple of the font's height, per language and for the terminal ([#541](https://github.com/forinda/swala/pull/541))
+- **emmet:** Emmet in SVG and XML files, colored as XML ([#534](https://github.com/forinda/swala/pull/534))
+
+### Fixed
+
+- **info:** a long row cut to the terminal's width, the art kept beside ([#539](https://github.com/forinda/swala/pull/539))
+- **diff:** a change's Roll back and Stage outlined, read as buttons ([#540](https://github.com/forinda/swala/pull/540))
+- **composer:** the install hint names its program and wraps ([#535](https://github.com/forinda/swala/pull/535))
+
 ## [0.9.0] - 2026-12-25
 
 ### Added
@@ -432,7 +446,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/forinda/swala/releases/tag/v0.10.0
 [0.9.0]: https://github.com/forinda/swala/releases/tag/v0.9.0
 [0.8.0]: https://github.com/forinda/swala/releases/tag/v0.8.0
 [0.7.0]: https://github.com/forinda/swala/releases/tag/v0.7.0
