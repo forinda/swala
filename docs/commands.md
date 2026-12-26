@@ -87,7 +87,13 @@ with its description and a JSON Schema of its arguments.
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `close_other_tabs` | Close every tab of the editor group but the one shown |
 | `close_tabs_to_right` | Close the tabs right of the one shown |
-| `close_all_tabs` | Close every tab of the editor group |
+| `close_all_tabs` | Close every tab of the editor group; pinned tabs stay |
+| `close_saved_tabs` | Close the editor group's tabs without unsaved edits; pinned tabs stay |
+| `keep_open` | Make the preview tab a tab for good |
+| `toggle_pin_tab` | Pin the shown tab, or unpin it: first in the row, no close button, left by the closes, kept in the session |
+| `reveal_in_explorer` | Show the explorer with the shown file's row selected |
+| `move_to_group` | Move the shown tab into editor group `group` (1 to 4), or 0 a new group to the right |
+| `copy_breadcrumbs_path` | Copy the shown file's path and the symbols around the caret, from its language server |
 | `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
 | `reopen_closed_tab` | Open again the file whose tab was closed last |
 | `new_file` | An untitled file in a new tab; saving it asks where |

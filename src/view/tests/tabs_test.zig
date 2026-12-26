@@ -794,3 +794,186 @@ test "tabs (#411, review of #413): a file opened beside the empty group's stand-
     try std.testing.expectEqualStrings("b.txt", shown(&h));
     try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
 }
+
+fn labelsNow(h: *Harness, buf: []u8) ![]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    for (h.ui.semantics) |node| if (node.role == .tab) try w.print("{s}{s} ", .{ node.label, if (std.mem.eql(u8, node.description, "Pinned")) "*" else "" });
+    return w.buffered();
+}
+
+test "tabs (#532): Pin puts the tab first, no close button, left by Close Others, to the Right, Saved and All; Unpin puts it back after the pinned" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.view.showOpen(t.open[2]);
+    try harness.runJsonForTest(&h.view, "{\"toggle_pin_tab\": {}}");
+    try h.frame();
+    try h.frame();
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("c.txt* a.txt b.txt ", try labelsNow(&h, &buf));
+    try std.testing.expect(nodeOf(&h.ui, .button, "Close c.txt") == null);
+    _ = nodeOf(&h.ui, .button, "Close a.txt") orelse return error.TestExpectedClose;
+    // Close Others on a: c stays (pinned), b goes.
+    try h.view.showOpen(t.open[0]);
+    try harness.runJsonForTest(&h.view, "{\"close_other_tabs\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt* a.txt ", try labelsNow(&h, &buf));
+    try harness.runJsonForTest(&h.view, "{\"close_all_tabs\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt* ", try labelsNow(&h, &buf));
+    // Unpinned: a plain tab again.
+    try harness.runJsonForTest(&h.view, "{\"toggle_pin_tab\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("c.txt ", try labelsNow(&h, &buf));
+}
+
+test "tabs (#532): Close Saved closes the tabs without unsaved edits, the pinned and the modified kept" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.view.showOpen(t.open[1]);
+    try h.view.editor.run(@import("../../Buffer.zig").local, .{ .insert = .{ .text = "x" } });
+    try h.frame();
+    try harness.runJsonForTest(&h.view, "{\"close_saved_tabs\": {}}");
+    try h.frame();
+    try h.frame();
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("b.txt ", try labelsNow(&h, &buf));
+    try std.testing.expect(!h.view.close_dialog); // nothing asked
+}
+
+test "tabs (#532): Keep Open makes the preview a tab for good" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.view.preview = t.open[0];
+    try harness.runJsonForTest(&h.view, "{\"keep_open\": {}}");
+    try std.testing.expectEqual(null, h.view.preview);
+}
+
+test "tabs (#532): Move to Group: into a new group right, gone from the first; then back into group 1, the new group closed with its last tab" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(900, 300, 1);
+    try h.view.showOpen(t.open[1]);
+    try h.frame();
+    try harness.runJsonForTest(&h.view, "{\"move_to_group\": {\"group\": 0}}");
+    try h.frame();
+    try h.frame();
+    const groups = @import("../groups.zig");
+    try std.testing.expectEqual(2, groups.count(&h.view));
+    try std.testing.expectEqual(1, h.view.group);
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+    try std.testing.expectEqual(1, h.view.tabs.items.len);
+    try std.testing.expect(std.mem.indexOfScalar(*Files.Open, h.view.groups.items[0].saved.?.tabs.items, t.open[1]) == null);
+    try harness.runJsonForTest(&h.view, "{\"move_to_group\": {\"group\": 1}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, groups.count(&h.view));
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+    try std.testing.expect(std.mem.indexOfScalar(*Files.Open, h.view.tabs.items, t.open[1]) != null);
+}
+
+test "tabs (#532): a tab's menu has the file's items; Copy Relative Path copies that tab's path; Cut and New File off; Shift+F10 on the strip opens the shown tab's" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(600, 1200, 1); // room for the whole menu
+    try h.frame();
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Close Saved") orelse return error.TestExpectedMenu;
+    _ = nodeOf(&h.ui, .menuitem, "Pin") orelse return error.TestExpectedPin;
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Cut").?.state.disabled);
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "New File…").?.state.disabled);
+    try std.testing.expect(!nodeOf(&h.ui, .menuitem, "Rename…").?.state.disabled);
+    h.clickNode(.menuitem, "Copy Relative Path");
+    try h.frame();
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("b.txt", h.w.clipboard() orelse return error.TestNothingCopied);
+    try std.testing.expectEqualStrings("a.txt", shown(&h)); // the shown tab stays
+    // The keys on the strip: Shift+F10 opens the shown tab's menu.
+    h.clickNode(.tab, "a.txt");
+    try h.frame();
+    try h.frame();
+    h.key(.f10, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menuitem, "Close Saved") orelse return error.TestExpectedMenuByKey;
+}
+
+test "tabs (#532): Reveal in Explorer shows the explorer with the file's row selected" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.view.showOpen(t.open[2]);
+    try harness.runJsonForTest(&h.view, "{\"reveal_in_explorer\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.explorer.shown);
+    try std.testing.expectEqualStrings("c.txt", h.view.explorer.selectedPath().?);
+}
+
+test "tabs (#532 review): pinning the preview tab keeps it; Ctrl+W leaves a pinned tab; a pinned, modified tab reads both; the menu is named for its tab" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(600, 1200, 1);
+    h.view.preview = t.open[0];
+    try harness.runJsonForTest(&h.view, "{\"toggle_pin_tab\": {}}");
+    try std.testing.expectEqual(null, h.view.preview);
+    try h.view.closeShownTab();
+    try h.frame();
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    try h.view.editor.run(@import("../../Buffer.zig").local, .{ .insert = .{ .text = "x" } });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("Pinned, Modified", nodeOf(&h.ui, .tab, "a.txt").?.description);
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menu, "b.txt") orelse return error.TestMenuNotNamed;
+}
+
+test "tabs (#532 review): a page tab has no menu" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.view.showWelcome();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Welcome");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Saved") == null);
+}

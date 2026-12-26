@@ -206,6 +206,8 @@ pub const Symbol = struct {
     depth: u8,
     path: []const u8,
     place: Reference,
+    /// The whole symbol's range (#532: breadcrumbs), `place` its name's.
+    range: ?Client.Range = null,
 };
 
 pub const Actions = struct {
@@ -1899,6 +1901,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                     .depth = y.depth,
                     .path = p_,
                     .place = .{ .path = p_, .range = y.selection, .encoding = sv.client.caps.encoding },
+                    .range = y.range,
                 };
                 n += 1;
             }

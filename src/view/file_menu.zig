@@ -61,7 +61,7 @@ pub const Item = enum {
         };
     }
 
-    fn label(i: Item) []const u8 {
+    pub fn label(i: Item) []const u8 {
         return switch (i) {
             .new_file => "New File…",
             .new_folder => "New Folder…",
@@ -82,7 +82,7 @@ pub const Item = enum {
 };
 
 /// The menu's rows: items, null a separator.
-const layout = [_]?Item{ .new_file, .new_folder, null, .reveal, .terminal, .find_in_folder, null, .open_changes, .mention, null, .cut, .copy, .paste, null, .copy_path, .copy_relative_path, null, .rename, .delete };
+pub const layout = [_]?Item{ .new_file, .new_folder, null, .reveal, .terminal, .find_in_folder, null, .open_changes, .mention, null, .cut, .copy, .paste, null, .copy_path, .copy_relative_path, null, .rename, .delete };
 
 /// Where a menu was opened: what's off there.
 pub const Where = enum { explorer, tab };
@@ -126,6 +126,11 @@ pub const State = struct {
     trash_home: ?[]const u8 = null,
     /// The question's dialog open (zui's `beginDialog` closes it).
     ask_open: bool = false,
+    /// The tab a tab's menu opened on (#532), by its file's serial.
+    tab: ?u64 = null,
+    /// Copy Breadcrumbs Path waiting for the symbols (#532): the file's
+    /// serial and the symbols' serial when asked.
+    crumbs: ?struct { serial: u64, symbols: u64, id: u64 } = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         if (s.target) |t| gpa.free(t);
@@ -137,7 +142,7 @@ pub const State = struct {
         s.* = .{};
     }
 
-    fn setPending(s: *State, gpa: std.mem.Allocator, p: Pending) void {
+    pub fn setPending(s: *State, gpa: std.mem.Allocator, p: Pending) void {
         switch (s.pending) {
             .none => {},
             inline .copy, .reveal => |x| gpa.free(x),
@@ -590,6 +595,7 @@ fn deleteNow(v: *View, rel: []const u8) !void {
 /// manager), and the window's questions.
 pub fn frame(v: *View, f: *zui.Ui.Frame) !void {
     const gpa = v.editor.gpa;
+    try @import("tabs.zig").pollCrumbs(v);
     switch (v.file_menu.pending) {
         .none => {},
         .copy => |text| _ = try f.copy(text),
