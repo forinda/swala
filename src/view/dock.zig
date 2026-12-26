@@ -75,6 +75,9 @@ pub const Dock = struct {
     /// Its height as a fraction of the room under the bars (#266);
     /// NaN until resized.
     size: f32 = std.math.nan(f32),
+    /// Its width on the left or right (#495) as a fraction of the
+    /// editor's; NaN until resized.
+    width: f32 = std.math.nan(f32),
     /// It takes the text's room too (`toggle_maximized_panel`).
     maximized: bool = false,
     /// Give the text the keys next frame (it just hid): the view's to do.

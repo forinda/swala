@@ -1296,6 +1296,16 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("ts_version.zig").buildPalette(v, f);
             return false;
         },
+        .panel_position => {
+            const Position = @import("../config.zig").PanelPosition;
+            const names = [_][]const u8{ "Bottom", "Left", "Right" };
+            var items: [names.len]zui.widgets.PaletteItem = undefined;
+            const now = @backingInt(v.options.panel_position);
+            for (names, &items, 0..) |n, *it, i| it.* = .{ .label = n, .detail = if (i == now) "Current" else "" };
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, &items, .{ .label = "Panel position", .placeholder = "Select where the panel is", .return_focus = v.palette_return, .initial = now }) orelse return false;
+            v.movePanel(@as(Position, @fromBackingInt(@intCast(chosen))));
+            return false;
+        },
         .launch => {
             try @import("debugging.zig").buildPalette(v, f);
             return false;
@@ -1573,8 +1583,10 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [12]zui.Id = undefined;
+    var ids: [16]zui.Id = undefined;
     var n: usize = 0;
+    // The panel on the left (#495) comes before the editor, as drawn.
+    const dock_first = v.options.panel_position == .left;
     if (v.explorer.shown and v.explorer.list_id != .none) {
         ids[n] = v.explorer.list_id;
         n += 1;
@@ -1604,10 +1616,26 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.plugins_state.list_id;
         n += 1;
     }
+    if (dock_first) n = dockIds(v, &ids, n);
     // The editor: the diff's rows while it's in the text's place (#489).
     ids[n] = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
     n += 1;
-    // The bottom panel's tabs, then its panel (#369).
+    if (!dock_first) n = dockIds(v, &ids, n);
+    if (v.status_bar_shown and v.status_id != .none) {
+        ids[n] = v.status_id;
+        n += 1;
+    }
+    if (n == 1) return null;
+    const editor = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
+    // Any of Search's controls is its region (#488 review).
+    const from = if (v.project.open and v.project.holds(at)) @import("../project_panel.zig").ProjectPanel.queryId(f) else at;
+    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], from) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
+    return ids[if (back) (here + n - 1) % n else (here + 1) % n];
+}
+
+/// The panel's stops (#369): its tabs, then the panel shown.
+fn dockIds(v: *View, ids: []zui.Id, start: usize) usize {
+    var n = start;
     if (v.dock.open and v.dock.strip_id != .none) {
         ids[n] = v.dock.strip_id;
         n += 1;
@@ -1624,16 +1652,7 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.terminals.grid_id;
         n += 1;
     }
-    if (v.status_bar_shown and v.status_id != .none) {
-        ids[n] = v.status_id;
-        n += 1;
-    }
-    if (n == 1) return null;
-    const editor = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
-    // Any of Search's controls is its region (#488 review).
-    const from = if (v.project.open and v.project.holds(at)) @import("../project_panel.zig").ProjectPanel.queryId(f) else at;
-    const here = std.mem.indexOfScalar(zui.Id, ids[0..n], from) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
-    return ids[if (back) (here + n - 1) % n else (here + 1) % n];
+    return n;
 }
 
 /// The keymap's actions that work over the terminal (#93), as VS Code's

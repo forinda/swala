@@ -11,6 +11,19 @@ const asAuthor = spec.asAuthor;
 const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 
+fn movePanel(v: *View, c: Call) Error!?[]const u8 {
+    const PanelPosition = @import("../config.zig").PanelPosition;
+    const p = c.args.get("position") orelse std.json.Value.null;
+    if (c.args.count() > 1 or (c.args.count() == 1 and c.args.get("position") == null)) return error.BadArguments;
+    if (p == .null) {
+        v.openPalette(.panel_position) catch return error.OutOfMemory;
+        return null;
+    }
+    if (p != .string) return error.BadArguments;
+    v.movePanel(std.meta.stringToEnum(PanelPosition, p.string) orelse return error.BadArguments);
+    return null;
+}
+
 pub const commands = [_]Spec{
     .{
         .name = "search_project",
@@ -79,6 +92,15 @@ pub const commands = [_]Spec{
         .description = "Give the bottom panel the text's room, or give it back (shows the panel on its last tab when hidden).",
         .run = simple(View.toggleMaximizedPanel),
         .who = .person,
+        .in_fields = true,
+        .over_terminal = true,
+    },
+    .{
+        .name = "move_panel",
+        .title = "Move Panel…",
+        .description = "Put the panel (Problems, Output, Terminal…) at `position`: bottom, left or right of the editor, written as `panel.position` in the user's config.json; with none, the palette lists the three.",
+        .args = spec.schema(struct { position: @import("../config.zig").PanelPosition = .bottom }),
+        .run = movePanel,
         .in_fields = true,
         .over_terminal = true,
     },

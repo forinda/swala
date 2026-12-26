@@ -68,6 +68,9 @@ pub const Session = struct {
     sizes: [2]?f32 = @splat(null),
     /// The dock's tab shown last (#369); it starts hidden.
     panel: ?dock.Saved = null,
+    /// The panel's width on the left or right (#495), as a fraction;
+    /// null when not resized.
+    panel_width: ?f32 = null,
 
     pub fn items(s: *const Session) []const Tab {
         return s.tabs[0..s.len];
@@ -118,6 +121,7 @@ pub const Session = struct {
             } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true //
             else if (std.mem.eql(u8, line, "search") or std.mem.eql(u8, line, "panel search")) s.search = true //
             else if (std.mem.startsWith(u8, line, "sizes ")) s.sizes = sizesOf(line[6..]) //
+            else if (std.mem.startsWith(u8, line, "panel_width ")) s.panel_width = fraction(std.fmt.parseFloat(f32, line[12..]) catch 0) //
             else if (std.mem.startsWith(u8, line, "panel ")) s.panel = dock.parseSaved(line[6..]);
         }
         s.groups = if (s.len == 0) 1 else s.tabs[s.len - 1].group + 1;
@@ -167,6 +171,7 @@ pub const Session = struct {
             break;
         };
         if (s.panel) |p| try dock.writeSaved(p, w);
+        if (s.panel_width) |x| try w.print("panel_width {d}\n", .{@round(x * 1e4) / 1e4});
     }
 };
 
@@ -211,6 +216,7 @@ pub fn current(v: *View, buf: *Session) bool {
     buf.* = .{ .explorer = v.explorer.shown, .search = v.project.open, .groups = 0 };
     buf.sizes[0] = fraction(v.explorer.fraction);
     buf.sizes[1] = fraction(v.dock.size);
+    buf.panel_width = fraction(v.dock.width);
     // Problems, the default, not written.
     buf.panel = if (v.dock.tab == .problems) null else v.dock.saved(v);
     for (0..@import("view/groups.zig").count(v)) |k| {
@@ -353,6 +359,7 @@ pub fn restore(v: *View) !bool {
     }
     if (s.sizes[0]) |x| v.explorer.fraction = x;
     v.dock.size = s.sizes[1] orelse std.math.nan(f32);
+    v.dock.width = s.panel_width orelse std.math.nan(f32);
     if (s.panel) |p| dock.restore(v, p);
     // Each group's tabs; one whose files are all gone isn't made.
     var made: usize = 0;
@@ -400,6 +407,19 @@ test "session: written and read back; unknown lines, relative paths and a shown 
     try s.write(&w);
     try testing.expectEqualStrings("file /a/x.zig\nfile /a/y.zig\nshown 1\nexplorer\n", w.buffered());
     try testing.expectEqual(null, Session.parse("file /a\nshown 3\n").shown[0]);
+}
+
+test "session (#495): the side panel's width kept on a line of its own; none, or not a fraction, unset; sizes stays two words" {
+    const s = Session.parse("file /a/x.zig\nsizes 0.25 0.4\npanel_width 0.3\n");
+    try testing.expectEqual(0.3, s.panel_width.?);
+    try testing.expectEqual(0.4, s.sizes[1].?);
+    var out: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    try s.write(&w);
+    try testing.expectEqualStrings("file /a/x.zig\nsizes 0.25 0.4\npanel_width 0.3\n", w.buffered());
+    try testing.expectEqual(null, Session.parse("file /a/x.zig\n").panel_width);
+    try testing.expectEqual(null, Session.parse("panel_width 1.5\n").panel_width);
+    try testing.expectEqual(null, Session.parse("panel_width x\n").panel_width);
 }
 
 test "session (#266, #369): the side bar's and the dock's sizes kept; a size not a fraction left unset; an old line of five read" {

@@ -83,6 +83,8 @@ pub const Options = struct {
     inlay_hints: bool = true,
     /// The diff view's layout (`diff.layout`, #418).
     diff_layout: DiffLayout = .unified,
+    /// Where the panel is (`panel.position`, #495).
+    panel_position: PanelPosition = .bottom,
     /// Every remote fetched every 3 minutes while a repository's folder is
     /// open (`git.autofetch`, #451).
     git_autofetch: bool = false,
@@ -99,7 +101,7 @@ pub const Options = struct {
     /// `name` is config.json's key or the field's name (`set_option`'s
     /// schema lists the fields: `git_autofetch` for `git.autofetch`).
     pub fn set(o: *Options, name_in: []const u8, value: std.json.Value) SetError!void {
-        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "diff_layout", "diff.layout" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" } };
+        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "diff_layout", "diff.layout" }, .{ "panel_position", "panel.position" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" } };
         var name = name_in;
         for (dotted) |d| if (std.mem.eql(u8, name, d[0])) {
             name = d[1];
@@ -129,6 +131,9 @@ pub const Options = struct {
         } else if (std.mem.eql(u8, name, "diff.layout")) {
             if (value != .string) return error.BadValue;
             o.diff_layout = std.meta.stringToEnum(DiffLayout, value.string) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "panel.position")) {
+            if (value != .string) return error.BadValue;
+            o.panel_position = std.meta.stringToEnum(PanelPosition, value.string) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode") or std.mem.eql(u8, name, "completion")) {
             if (value != .bool) return error.BadValue;
             switch (name[0]) {
@@ -192,6 +197,9 @@ pub const Pipe = enum { off, user, agents };
 /// each other, or beside each other with bands joining each change.
 pub const DiffLayout = enum { unified, split, guided };
 
+/// Where the panel (the dock) is laid out (#495).
+pub const PanelPosition = enum { bottom, left, right };
+
 pub const From = struct {
     font: ?layersMod.Kind = null,
     theme: ?layersMod.Kind = null,
@@ -210,6 +218,7 @@ pub const From = struct {
     ui_font_size: ?layersMod.Kind = null,
     terminal_default_profile: ?layersMod.Kind = null,
     diff_layout: ?layersMod.Kind = null,
+    panel_position: ?layersMod.Kind = null,
 };
 
 /// A terminal profile (#311): a program a new terminal can run.
@@ -588,14 +597,15 @@ pub const Config = struct {
                 if (c.options.set(key, v)) {
                     c.from.line_height = c.kind;
                 } else |_| log.warn("{s}: line_height: not a number from 1 to {d}; left out", .{ file, Options.max_line_height });
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
-                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind;
+                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind else if (key[0] == 'p') c.from.panel_position = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
                     't' => "not a whole number from 1 to 16",
                     'f' => "not a number from 6 to 72",
                     'w' => "not a whole number from 50 to 300",
                     'd' => "not unified, split or guided",
+                    'p' => "not bottom, left or right",
                     else => "not true or false",
                 } });
             } else if (std.mem.eql(u8, key, "languages")) {
@@ -1539,7 +1549,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "explorer.git_status", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1553,7 +1563,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "git.autofetch", "explorer.git_status" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2767,6 +2777,19 @@ test "line_height (#502): a multiple of the font's height from 1 to 3, per langu
     defer d.deinit();
     try std.testing.expectEqual(1, d.options.line_height);
     try std.testing.expectEqual(1, d.lineHeightFor("markdown"));
+}
+
+test "panel.position (#495): bottom, left or right; anything else left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"panel.position\": \"right\" }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(PanelPosition.right, c.options.panel_position);
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var d = try Config.parse(gpa, "{ \"panel.position\": \"top\" }", "config.json");
+    defer d.deinit();
+    try std.testing.expectEqual(PanelPosition.bottom, d.options.panel_position);
 }
 
 test "diff.layout (#418): unified, split or guided; anything else left out" {

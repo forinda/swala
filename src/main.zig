@@ -1529,6 +1529,22 @@ const App = struct {
         if (app.view.aboutShownAnywhere()) try app.fillAbout(f);
         try app.view.build(f);
         app.saveDiffLayout();
+        app.savePanelPosition();
+    }
+
+    /// `move_panel` moved the panel (#495): kept as `panel.position` in
+    /// the user's config.json; in force now unless a folder sets its own.
+    fn savePanelPosition(app: *App) void {
+        if (!app.view.panel_moved) return;
+        app.view.panel_moved = false;
+        const p = app.view.options.panel_position;
+        var buf: [16]u8 = undefined;
+        const value = std.fmt.bufPrint(&buf, "\"{t}\"", .{p}) catch unreachable;
+        @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "panel.position", value) catch |e|
+            return std.log.scoped(.swala).warn("panel.position not written: {t}", .{e});
+        if (layoutAbove(app.config.from.panel_position)) {
+            app.view.say(.info, "This folder sets its own panel position: it's back there once the settings are read.", .{});
+        } else app.config.options.panel_position = p;
     }
 
     /// The diff view's layout switch moved (#418): kept as `diff.layout`
@@ -2226,6 +2242,28 @@ test "the diff layout picked is in force at once, before config.json is read aga
     app.saveDiffLayout();
     try std.testing.expectEqual(configMod.DiffLayout.guided, view.options.diff_layout);
     try std.testing.expectEqual(configMod.DiffLayout.guided, config.options.diff_layout);
+}
+
+test "move_panel (#495): the position written to the user's config.json and in force at once" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    view.movePanel(.left);
+    app.savePanelPosition();
+    try std.testing.expect(!view.panel_moved);
+    try std.testing.expectEqual(configMod.PanelPosition.left, config.options.panel_position);
+    var buf: [256]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"panel.position\": \"left\"") != null);
 }
 
 test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {
