@@ -831,6 +831,24 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         v.geometry.text_x = @floatCast(text_view.x + digit - scroll.x);
         v.geometry.line0_y = text_view.y + pad - scroll.y;
     }
+    // Go to Line's line shown while typed (#347), and the scroll back
+    // once it's left without going there.
+    // The active group's text only, and only the file it was typed in:
+    // another shown since drops it.
+    if (v.drawing_other) {} else if (v.peek_doc != v.document) {
+        v.peek_from = null;
+        v.peek_line = null;
+    } else if (v.peek_line) |pl| {
+        if (v.peek_from == null) v.peek_from = scroll.y;
+        const y = pad + v.geometry.below(pl);
+        const h = bounds.view.h - bounds.bar;
+        if (y < scroll.y or y + line_h > scroll.y + h) scroll.y = std.math.clamp(y - h / 3, 0, @max(0, bounds.content_h - bounds.view.h));
+        v.geometry.line0_y = text_view.y + pad - scroll.y;
+    } else if (v.peek_from) |y0| {
+        scroll.y = std.math.clamp(y0, 0, @max(0, bounds.content_h - bounds.view.h));
+        v.peek_from = null;
+        v.geometry.line0_y = text_view.y + pad - scroll.y;
+    }
 
     try f.draw(.{ .rect = .{ .bounds = l.rect(body), .color = f.theme.colors.background } });
 

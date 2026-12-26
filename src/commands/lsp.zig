@@ -72,7 +72,7 @@ pub const commands = [_]Spec{
     .{
         .name = "go_to_symbol",
         .title = "Go to Symbol in File",
-        .description = "Ask the file's language server for the file's symbols and list them in the palette; one chosen is shown.",
+        .description = "Open the palette with @ typed: the file's symbols, asked of its language server; one chosen is shown.",
         .run = simple(lsp_info.goToSymbol),
         .in_fields = true,
         .opens_palette = true,
@@ -81,7 +81,7 @@ pub const commands = [_]Spec{
     .{
         .name = "go_to_workspace_symbol",
         .title = "Go to Symbol in Workspace",
-        .description = "List the workspace's symbols in the palette, asking the file's language server as you type; one chosen opens.",
+        .description = "Open the palette with # typed: the workspace's symbols, asking the file's language server as you type; one chosen opens.",
         .run = simple(lsp_info.goToWorkspaceSymbol),
         .in_fields = true,
         .opens_palette = true,

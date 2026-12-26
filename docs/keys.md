@@ -31,7 +31,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+F`, `Ctrl+H` | The find bar, the replace bar. Over the terminal, `Ctrl+F` finds in its scrollback (a full-screen program keeps it) |
 | `F3`, `Shift+F3` | Next, previous match (`find_next`, `find_previous`) |
 | `Ctrl+Shift+L` | Select every match (`select_all_matches`) |
-| `Ctrl+Shift+P` | The command palette |
+| `Ctrl+Shift+P` | The command palette: the palette with `>` typed |
 | `Ctrl+Shift+F` | Search in the side bar: shown, its field given the keys (`open_project_search`) |
 | `F8`, `Shift+F8` | Next, previous problem (`next_problem`, `previous_problem`) |
 | `F9` | Set or take out a breakpoint on each caret's line (`toggle_breakpoint`) |
@@ -49,9 +49,9 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Period` | The language server's code actions at the caret (`code_actions`) |
 | `Ctrl+Shift+Space` | The signature of the call at the caret (`trigger_signature_help`) |
 | `Ctrl+K P` | Pipe the selections through a command (`pipe_selections`), when config.json's `pipe` allows it |
-| `Ctrl+G` | Go to a line, `line:column` (`go_to_line`); in the find bar it still steps to the next match |
-| `Ctrl+Shift+O` | The file's symbols in the palette (`go_to_symbol`) |
-| `Ctrl+T` | The workspace's symbols in the palette (`go_to_workspace_symbol`) |
+| `Ctrl+G` | Go to a line: the palette with `:` typed, `:line:column` (`go_to_line`); in the find bar it still steps to the next match |
+| `Ctrl+Shift+O` | The file's symbols: the palette with `@` typed (`go_to_symbol`) |
+| `Ctrl+T` | The workspace's symbols: the palette with `#` typed (`go_to_workspace_symbol`) |
 | `Ctrl+Shift+I` | Format the file with its formatter or language server (`format_document`) |
 | `Ctrl+K Ctrl+F` | Format the selection (`format_selection`) |
 | `Ctrl+K Ctrl+H` | Output in the bottom panel, or closed (`toggle_output`) |
@@ -69,7 +69,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+K Ctrl+W` | Close every tab of the editor group but the pinned (`close_all_tabs`); a right click on a tab, or Shift+F10 on the strip, opens its menu |
 | `Ctrl+K Enter` | Keep the preview tab open for good (`keep_open`) |
 | `Ctrl+K Shift+Enter` | Pin the shown tab, or unpin it (`toggle_pin_tab`) |
-| `Ctrl+P` | Go to a file of the project by fuzzy name (`quick_open`) |
+| `Ctrl+P` | Go to a file of the project by fuzzy name, the palette with nothing typed (`quick_open`); `>`, `:`, `@`, `#` or `?` first switches its list |
 | `Ctrl+N` | An untitled file in a new tab (`new_file`) |
 | `Ctrl+K Ctrl+O` | Open a folder as the project (`open_folder`) |
 | `Ctrl+K Ctrl+T` | Pick a color theme, each previewed as it's highlighted (`select_theme`) |

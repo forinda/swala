@@ -147,8 +147,10 @@ test "welcome: with no folder open, Go to File says how to open one" {
     defer h.deinit();
     h.view.project.root = "";
     try h.view.quickOpen();
-    try std.testing.expect(!h.view.palette_open);
-    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "No folder is open") != null);
+    try h.frame();
+    // #347: the box opens (: still goes to a line), its one row saying so.
+    try std.testing.expect(h.view.palette_open);
+    try std.testing.expect(harness.nodeOf(&h.ui, .label, "Open a folder to search its files") != null);
 }
 
 test "welcome: an untouched untitled file behind it isn't a tab; closing the last tab brings it back" {

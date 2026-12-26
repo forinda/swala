@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: MIT
+
+//! The image viewer's tests (#499): each format decoded and shown as an
+//! `image` node, a damaged and an over-large file said, zoom and the
+//! status bar, an SVG as its text and back, the file changed on disk,
+//! `image_info`, and a golden.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const zui = @import("zui");
+const harness = @import("../test_harness.zig");
+const Harness = harness.Harness;
+const nodeWith = harness.nodeWith;
+const iv = @import("../image_view.zig");
+const commands = @import("../../commands.zig");
+
+/// `name` from `src/testdata/image/` opened and shown, its decode done.
+fn setUp(h: *Harness, p: *harness.ProjectFixture, buf: []u8, name: []const u8) !void {
+    try p.init(h);
+    errdefer p.deinit();
+    try p.withFiles(h);
+    var src_buf: [256]u8 = undefined;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, try std.fmt.bufPrint(&src_buf, "src/testdata/image/{s}", .{name}), std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(bytes);
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = bytes });
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(buf, "{s}/{s}", .{ h.view.project.root, name })));
+    try h.w.resize(800, 600, 1);
+    try shownDecoded(h);
+}
+
+fn shownDecoded(h: *Harness) !void {
+    try h.frame();
+    iv.wait(&h.view);
+    try h.frame();
+}
+
+test "image viewer (#499): each format shown as an image node with its size; no text node, typing does nothing" {
+    const Case = struct { name: []const u8, label: []const u8 };
+    for ([_]Case{
+        .{ .name = "rgba.png", .label = "Image: rgba.png, 40 by 30 pixels" },
+        .{ .name = "photo.jpg", .label = "Image: photo.jpg, 40 by 30 pixels" },
+        .{ .name = "anim.gif", .label = "Image: anim.gif, 16 by 16 pixels" },
+        .{ .name = "still.webp", .label = "Image: still.webp, 40 by 30 pixels" },
+        .{ .name = "pic.bmp", .label = "Image: pic.bmp, 40 by 30 pixels" },
+        .{ .name = "logo.svg", .label = "Image: logo.svg, 64 by 48 pixels" },
+    }) |k| {
+        var h: Harness = undefined;
+        try h.init("");
+        defer h.deinit();
+        var p: harness.ProjectFixture = undefined;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        try setUp(&h, &p, &buf, k.name);
+        defer p.deinit();
+        defer h.view.show(&h.editor, null, null) catch {};
+        const node = harness.nodeOf(&h.ui, .image, k.label) orelse {
+            std.debug.print("no image node for {s}\n", .{k.name});
+            return error.TestNoImage;
+        };
+        _ = node;
+        try std.testing.expect(nodeWith(&h.ui, .document, k.name) == null);
+        try std.testing.expect(nodeWith(&h.ui, .region, "binary file") == null);
+        const before = h.view.document.?.editor.buffer.changes;
+        h.w.inject(.{ .text = .init("x") });
+        try h.frame();
+        try std.testing.expectEqual(before, h.view.document.?.editor.buffer.changes);
+    }
+}
+
+test "image viewer (#499 review): a damaged file and one too large said, then shown as without the viewer: the binary page" {
+    for ([_][]const u8{ "cut.png", "huge.png" }) |name| {
+        var h: Harness = undefined;
+        try h.init("");
+        defer h.deinit();
+        var p: harness.ProjectFixture = undefined;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        try setUp(&h, &p, &buf, name);
+        defer p.deinit();
+        defer h.view.show(&h.editor, null, null) catch {};
+        try h.frame();
+        const want = if (std.mem.eql(u8, name, "cut.png")) "It's damaged" else "It's too large";
+        try std.testing.expect(std.mem.startsWith(u8, h.view.notice.text(), name));
+        try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), want) != null);
+        try std.testing.expect(harness.nodeOf(&h.ui, .image, "") == null);
+        try std.testing.expect(nodeWith(&h.ui, .region, "binary file") != null);
+    }
+}
+
+test "image viewer (#499 review): a damaged SVG shows its text; an .svg changed since saved stays text" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "bad.svg", .data = "<svg width=\"10\" height=\"10\"><path d=\"" });
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/bad.svg", .{h.view.project.root})));
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(800, 600, 1);
+    try shownDecoded(&h);
+    try h.frame();
+    try std.testing.expect(!iv.shown(&h.view));
+    try std.testing.expect(harness.docNode(&h.ui).label.len > 0);
+    // An empty .svg typed into: text throughout, never the viewer.
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "new.svg", .data = "" });
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/new.svg", .{h.view.project.root})));
+    try h.frame();
+    h.w.inject(.{ .text = .init("<svg xmlns=\"http://www.w3.org/2000/svg\"/>") });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!iv.shown(&h.view));
+    const t = try h.view.document.?.editor.text(std.testing.allocator);
+    defer std.testing.allocator.free(t);
+    try std.testing.expectEqualStrings("<svg xmlns=\"http://www.w3.org/2000/svg\"/>", t);
+}
+
+test "image viewer (#499 review): Vim's keys don't reach the hidden bytes" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.view.options.vim_mode = true;
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "rgba.png");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.view.focus_text_now = true;
+    try h.frame();
+    h.w.inject(.{ .text = .init("x") });
+    h.key(.x, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.document.?.modified());
+}
+
+test "image viewer (#499): + zooms, 0 fits again; the status bar says size, bytes, zoom and format" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.view.status_bar_shown = true;
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "rgba.png");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    // The text given the keys: the view takes them from it.
+    h.view.focus_text_now = true;
+    try h.frame();
+    try h.frame();
+    try h.frame();
+    // 40 × 30 fits at 100%: never enlarged.
+    try std.testing.expect(nodeWith(&h.ui, .label, "40 × 30") != null);
+    try std.testing.expect(nodeWith(&h.ui, .label, "Fit 100%") != null);
+    try std.testing.expect(nodeWith(&h.ui, .label, "PNG") != null);
+    try std.testing.expect(nodeWith(&h.ui, .label, "247 bytes") != null);
+    h.key(.equal, .{}); // + (as zui's image view reads it)
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!iv.pageOf(&h.view).?.fitted);
+    try std.testing.expect(iv.pageOf(&h.view).?.zoom > 1);
+    h.key(.@"0", .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(iv.pageOf(&h.view).?.fitted);
+}
+
+test "image viewer (#499): an SVG opens as its text and back; a PNG doesn't" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "logo.svg");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try commands.run(&h.view, arena.allocator(), @import("../../Buffer.zig").local, "image_toggle_text", null);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!iv.shown(&h.view));
+    try std.testing.expect(harness.nodeOf(&h.ui, .image, "Image: logo.svg, 64 by 48 pixels") == null);
+    _ = try commands.run(&h.view, arena.allocator(), @import("../../Buffer.zig").local, "image_toggle_text", null);
+    try h.frame();
+    try std.testing.expect(iv.shown(&h.view));
+    try std.testing.expect(harness.nodeOf(&h.ui, .image, "Image: logo.svg, 64 by 48 pixels") != null);
+    // image_info's answer.
+    const json = (try commands.run(&h.view, arena.allocator(), @import("../../Buffer.zig").local, "image_info", null)).?;
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"kind\":\"SVG\",\"width\":64,\"height\":48") != null);
+}
+
+test "image viewer (#499): a PNG can't open as text, said" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "rgba.png");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.NotAnImage, commands.run(&h.view, arena.allocator(), @import("../../Buffer.zig").local, "image_toggle_text", null));
+}
+
+test "image viewer (#499): the file rewritten on disk is decoded again" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "rgba.png");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try std.testing.expect(harness.nodeOf(&h.ui, .image, "Image: rgba.png, 40 by 30 pixels") != null);
+    const gif = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "src/testdata/image/anim.gif", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(gif);
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "rgba.png", .data = gif });
+    try h.view.document.?.reload();
+    try shownDecoded(&h);
+    try std.testing.expect(harness.nodeOf(&h.ui, .image, "Image: rgba.png, 16 by 16 pixels") != null);
+}
+
+test "golden (#499): a PNG with transparency, fitted" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.follow_system = false;
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "rgba.png");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(480, 320, 1);
+    try h.frame();
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/image_dark.png");
+}

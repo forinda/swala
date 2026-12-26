@@ -1526,6 +1526,16 @@ pub const Window = struct {
                         if (st.fits(.{ .string = typed })) out.wrote = w.write(ctx, st.key, try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(typed, .{})})) or out.wrote;
                     }
                 },
+                // An object of strings (#505): edited in config.json, its
+                // entries counted here.
+                // ponytail: a key-and-value list row when this needs
+                // editing in the window.
+                .map => |m| {
+                    const msub = try std.fmt.allocPrint(a, "{s} · {d} entries · edited in config.json", .{ sub, m.len });
+                    if (try g.actionRow(@src(), title, .{ .key = i, .subtitle = msub, .end_icon = zui.icons.lucide.chevron_right, .disabled = locked_here })) {
+                        if (ctx.kind == .project) out.open_folder_file = true else out.open_file = true;
+                    }
+                },
                 .strings => |l| {
                     // ponytail: a list edited as one line, comma-separated;
                     // a list row when settings need items with commas.

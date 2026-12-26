@@ -88,6 +88,9 @@ pub const Server = struct {
     /// (Emmet's beside CSS's), its diagnostics and completions taken;
     /// hover, definitions, renames, formatting and actions never go to it.
     add_on: bool = false,
+    /// `"json_schemas": true` (#505): VS Code's JSON server, which swala
+    /// tells to fetch no schema itself and answers its requests for them.
+    json_schemas: bool = false,
 };
 
 pub const Download = @import("lsp/download.zig").Download;
@@ -280,9 +283,17 @@ pub const Setting = struct {
                 for (l) |t| if (t.len > st.max_length or !shown(t)) return false;
                 return true;
             },
+            .map => |m| {
+                if (m.len > max_setting_items) return false;
+                for (m) |e| if (e.key.len == 0 or e.key.len > st.max_length or e.value.len > st.max_length or !shown(e.key) or !shown(e.value)) return false;
+                return true;
+            },
         }
     }
 };
+
+/// One entry of an object-of-strings setting (#505).
+pub const Pair = struct { key: []const u8, value: []const u8 };
 
 /// A setting's value (#268), as its type says.
 pub const Value = union(enum) {
@@ -291,6 +302,9 @@ pub const Value = union(enum) {
     integer: i64,
     string: []const u8,
     strings: []const []const u8,
+    /// An object of strings (#505: a glob to a schema's URL), in the
+    /// order written.
+    map: []const Pair,
 
     /// `j` read as a value of `like`'s type; null when it isn't one.
     pub fn of(like: std.meta.Tag(Value), j: std.json.Value) ?Value {
@@ -305,7 +319,7 @@ pub const Value = union(enum) {
             .string => if (j == .string) .{ .string = j.string } else null,
             // Its items borrowed from `j`'s strings; at most
             // `max_setting_items` read.
-            .strings => null,
+            .strings, .map => null,
         };
     }
 
@@ -317,9 +331,27 @@ pub const Value = union(enum) {
         return .{ .strings = out };
     }
 
-    /// `j` read as a value of `like`'s type, lists too.
+    /// `j` as an object of strings in `a` (#505), in its order; null
+    /// when it isn't one, or has more than `max_setting_items`.
+    pub fn mapOf(a: std.mem.Allocator, j: std.json.Value) error{OutOfMemory}!?Value {
+        if (j != .object or j.object.count() > max_setting_items) return null;
+        const out = try a.alloc(Pair, j.object.count());
+        var it = j.object.iterator();
+        var i: usize = 0;
+        while (it.next()) |e| : (i += 1) {
+            if (e.value_ptr.* != .string) return null;
+            out[i] = .{ .key = e.key_ptr.*, .value = e.value_ptr.string };
+        }
+        return .{ .map = out };
+    }
+
+    /// `j` read as a value of `like`'s type, lists and objects too.
     pub fn read(a: std.mem.Allocator, like: std.meta.Tag(Value), j: std.json.Value) error{OutOfMemory}!?Value {
-        return if (like == .strings) Value.stringsOf(a, j) else Value.of(like, j);
+        return switch (like) {
+            .strings => Value.stringsOf(a, j),
+            .map => Value.mapOf(a, j),
+            else => Value.of(like, j),
+        };
     }
 };
 
@@ -806,7 +838,13 @@ fn settingOf(a: std.mem.Allocator, path: []const u8, key: []const u8, v: std.jso
         const it = if (items == .object) items.object.get("type") else null;
         if (it == null or it.? != .string or !std.mem.eql(u8, it.?.string, "string")) return bad(path, key, "a list of something other than strings");
         break :blk .strings;
-    } else return bad(path, key, "a type swala doesn't take (boolean, number, integer, string, array of strings)");
+    } else if (std.mem.eql(u8, ty.string, "object")) blk: {
+        // #505: an object of strings only (`additionalProperties` a string).
+        const ap = o.get("additionalProperties") orelse return bad(path, key, "an object without additionalProperties");
+        const at = if (ap == .object) ap.object.get("type") else null;
+        if (at == null or at.? != .string or !std.mem.eql(u8, at.?.string, "string")) return bad(path, key, "an object of something other than strings");
+        break :blk .map;
+    } else return bad(path, key, "a type swala doesn't take (boolean, number, integer, string, array of strings, object of strings)");
     var st: Setting = .{ .key = key, .default = undefined };
     if (o.get("description")) |d| {
         if (d != .string or !lineOk(d.string)) return bad(path, key, "a description not a line of text");
@@ -1063,6 +1101,9 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
         } else if (std.mem.eql(u8, k, "install_hint")) {
             const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
+        } else if (std.mem.eql(u8, k, "json_schemas")) {
+            // #505: VS Code's JSON server, which asks swala for schemas.
+            if (e.value_ptr.* == .bool) s.json_schemas = e.value_ptr.bool else warn("{s}/plugin.json: language_servers.{s}.json_schemas: not true or false; left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "download")) {
             if (s.download == null) s.download = try downloadOf(a, path, name, e.value_ptr.*) else warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
         } else if (std.mem.eql(u8, k, "role")) {
@@ -2147,6 +2188,38 @@ test "a manifest's settings (#268): each type, bounds and choices; a title" {
     try testing.expectEqual(Value{ .number = 3 }, Value.of(.number, .{ .integer = 3 }).?);
     try testing.expectEqual(null, Value.of(.integer, .{ .float = 2.5 }));
     try testing.expectEqual(null, Value.of(.boolean, .{ .string = "true" }));
+}
+
+test "a manifest's settings (#505): an object of strings (a glob to a URL); one not of strings, nested or too long left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = (try parseTest(a,
+        \\{ "schema": 1, "id": "json", "name": "JSON", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "settings": { "properties": {
+        \\    "json.schemas": { "type": "object", "additionalProperties": { "type": "string" }, "default": { "*.app.json": "https://example.com/app.json" } },
+        \\    "json.bad": { "type": "object", "additionalProperties": { "type": "number" }, "default": {} },
+        \\    "json.bare": { "type": "object", "default": {} },
+        \\    "json.nested": { "type": "object", "additionalProperties": { "type": "string" }, "default": { "a": { "b": "c" } } } } } } }
+    , "json")).?;
+    const ps = p.settings.properties;
+    try testing.expectEqual(1, ps.len);
+    try testing.expectEqualStrings("json.schemas", ps[0].key);
+    try testing.expectEqualStrings("*.app.json", ps[0].default.map[0].key);
+    try testing.expectEqualStrings("https://example.com/app.json", ps[0].default.map[0].value);
+    // Read from a layer's JSON: fits, or doesn't.
+    const ok = try std.json.parseFromSliceLeaky(std.json.Value, a, "{ \"x.json\": \"file:///s.json\" }", .{});
+    const v = (try Value.read(a, .map, ok)).?;
+    try testing.expect(ps[0].fits(v));
+    const nested = try std.json.parseFromSliceLeaky(std.json.Value, a, "{ \"x.json\": [1] }", .{});
+    try testing.expectEqual(null, try Value.read(a, .map, nested));
+    var many: std.ArrayList(Pair) = .empty;
+    for (0..max_setting_items + 1) |_| try many.append(a, .{ .key = "k", .value = "v" });
+    try testing.expect(!ps[0].fits(.{ .map = many.items }));
+    try testing.expect(!ps[0].fits(.{ .map = &.{.{ .key = "k", .value = "a\nb" }} }));
 }
 
 test "a manifest's settings (#268): wrong ones left out alone, warned; a server's and a language's keys" {
@@ -3390,6 +3463,17 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
     try testing.expect(claude.composers[0].default);
     try testing.expectEqual(.node, claude.composers[0].runtime.?);
     try testing.expect(claude.composers[0].install_hint.len > 0);
+    // #505: VS Code's JSON server for json and jsonc, taking swala's
+    // schemas; json.schemas an object of strings.
+    const json = (try parse(a, @embedFile("built_in_json"), "json", "/usr/share/swala/plugins/json", .distribution, "0.9.0")).?;
+    try testing.expectEqual(2, json.language_servers.len);
+    for (json.language_servers, [_][]const u8{ "json", "jsonc" }) |sv, lang| {
+        try testing.expectEqualStrings(lang, sv.language);
+        try testing.expect(sv.json_schemas);
+        try testing.expectEqualStrings("vscode-json-language-server", sv.command[0]);
+    }
+    try testing.expectEqualStrings("json.schemas", json.settings.properties[0].key);
+    try testing.expectEqual(0, json.settings.properties[0].default.map.len);
 }
 
 test "built-in plugins (#105): a distribution's plugin downloads its servers into the user's servers folder" {
