@@ -13,7 +13,7 @@
   "contributes": {
     "composers": [
       { "name": "claude", "title": "Claude", "command": ["claude-agent-acp"], "runtime": "node", "default": true,
-        "install_hint": "Node.js 22 or later is needed: install it, then npm install -g @agentclientprotocol/claude-agent-acp@0.119.2" }
+        "install_hint": "install it with npm install -g @agentclientprotocol/claude-agent-acp@0.119.2 (Node.js 22 or later)" }
     ]
   }
 }

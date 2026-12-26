@@ -168,10 +168,11 @@ its `languages` after the folder's own, and run in a folder not trusted too. One
 
 A composer (`composers`, at most 8) is an agent: a program speaking the [Agent Client
 Protocol](https://agentclientprotocol.com/) on stdin and stdout, which reads, edits and runs code in your folder at
-your request. `runtime: "node"` runs its own copy with Node.js. One not installed says its `install_hint`. `default`
+your request. `runtime: "node"` runs its own copy with Node.js. Its `install_hint` is shown under Start as
+`Needs <program>: <hint>`, and said again when it isn't installed. `default`
 puts it first among the composers offered, and only a plugin swala ships may say so (in one you install it's left
 out, warned). A plugin of composers is best `off_by_default`: what an agent does is asked for, not given. Composers
-are shown and started by the composer view, which comes in a later release.
+are shown and started by the composer view ([Composer](using.md#composer)).
 
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,

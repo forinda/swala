@@ -1534,9 +1534,15 @@ fn place(v: *View, f: *zui.Ui.Frame, cm: *Composer, b: config.ComposerOf, r: Rec
     const title = titleOf(b);
     var y = r.y;
     const line = struct {
+        /// One line, or as many as the text needs at the side bar's width:
+        /// a why or an install command is read whole, never cut short.
         fn at(fr: *zui.Ui.Frame, rr: Rect, yy: *f32, text: []const u8, color: zui.Color) !void {
-            try w.label(fr, .{ .x = rr.x, .y = yy.*, .w = rr.w, .h = w.controlHeight(fr) }, text, .{ .color = color });
-            yy.* += w.controlHeight(fr);
+            const one = w.controlHeight(fr);
+            const m = try w.labelContent(fr, text, .{ .wrap = true });
+            const tall = m.height(m.ctx, rr.w);
+            const h = if (tall > one) tall else one;
+            try w.label(fr, .{ .x = rr.x, .y = yy.*, .w = rr.w, .h = h }, text, .{ .color = color, .wrap = tall > one });
+            yy.* += h;
         }
     }.at;
     switch (s.state) {
@@ -1570,7 +1576,7 @@ fn place(v: *View, f: *zui.Ui.Frame, cm: *Composer, b: config.ComposerOf, r: Rec
                 const t = if (why.len > 0) try std.fmt.allocPrint(f.arena, "Start {s} Again", .{title}) else try std.fmt.allocPrint(f.arena, "Start {s}", .{title});
                 if (try w.button(f, @src(), .{ .x = r.x, .y = y, .w = r.w, .h = ch }, t, .{ .kind = .primary })) try startSaid(v, f.arena);
                 y += ch + pad / 2;
-                if (b.composer.install_hint.len > 0) try line(f, r, &y, b.composer.install_hint, c.text_muted);
+                if (b.composer.install_hint.len > 0) try line(f, r, &y, try std.fmt.allocPrint(f.arena, "Needs {s}: {s}", .{ std.fs.path.basename(b.composer.command[0]), b.composer.install_hint }), c.text_muted);
                 try recent(v, f, cm, r, &y);
             }
         },
