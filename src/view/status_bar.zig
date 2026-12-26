@@ -42,6 +42,8 @@ fn problemsText(arena: std.mem.Allocator, rows: []const problems_panel.Problem) 
 fn fileItems(v: *View, f: *zui.Ui.Frame) ![]const []const u8 {
     if (v.pageShown() or @import("tabs.zig").emptyShown(v)) return &.{};
     const a = f.arena;
+    // An image (#499): its size, bytes, zoom and format.
+    if (try @import("image_view.zig").statusItems(v, a)) |items| return items;
     var items: std.ArrayList([]const u8) = .empty;
     // Vim's mode first, or the ex line or search being typed (#144).
     if (v.options.vim_mode) {

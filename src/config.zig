@@ -319,6 +319,9 @@ pub const LanguageServer = struct {
     /// An add-on's own name, `<plugin>:<server>` (server names are each
     /// plugin's own): its server, settings and decorations by it.
     add_on_name: []const u8 = "",
+    /// Takes swala's JSON schemas (#505, a plugin's `json_schemas`):
+    /// fetches none itself, asks swala (`lsp/schemas.zig`).
+    json_schemas: bool = false,
 };
 
 /// A tool's program (#151, Zed's `lsp.<server>.binary`): `${env:X}`,
@@ -1227,6 +1230,11 @@ pub const Config = struct {
                 for (l) |t| try arr.append(.{ .string = t });
                 break :blk .{ .array = arr };
             },
+            .map => |m| blk: {
+                var o: std.json.ObjectMap = .empty;
+                for (m) |e| try o.put(a, e.key, .{ .string = e.value });
+                break :blk .{ .object = o };
+            },
         };
     }
 
@@ -1367,7 +1375,7 @@ pub const Config = struct {
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime, .add_on = s.add_on };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime, .add_on = s.add_on, .json_schemas = s.json_schemas };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming

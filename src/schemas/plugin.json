@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "swala plugin.json",
+  "description": "A swala plugin's manifest (docs/plugins.md).",
+  "allowComments": true,
+  "allowTrailingCommas": true,
+  "type": "object",
+  "required": ["schema", "id", "name", "version", "swala"],
+  "properties": {
+    "schema": { "description": "The manifest's format: 1.", "const": 1 },
+    "id": { "description": "The plugin's id: its folder's name, lower-case letters, digits and -.", "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "name": { "description": "Its name as shown.", "type": "string" },
+    "version": { "description": "Its version, as semver.", "type": "string" },
+    "description": { "description": "One line saying what it does.", "type": "string" },
+    "publisher": { "description": "Who publishes it.", "type": "string" },
+    "authors": { "description": "Who wrote it.", "type": "array", "items": { "type": "string" } },
+    "tags": { "description": "Words it's found by in the Plugins view.", "type": "array", "items": { "type": "string" } },
+    "license": { "description": "Its license, as an SPDX expression.", "type": "string" },
+    "icon": { "description": "Its icon: an .svg or .png in its folder.", "type": "string" },
+    "swala": { "description": "The swala versions it runs on: >=, >, <=, < or = a version, space-separated.", "type": "string" },
+    "off_by_default": { "description": "Off until plugins.enabled names it.", "type": "boolean" },
+    "contributes": {
+      "description": "What it adds.",
+      "type": "object",
+      "properties": {
+        "settings": { "description": "Settings it declares, a JSON Schema subset under properties.", "type": "object" },
+        "file_types": { "description": "File types for languages swala knows: \".ext\": \"language\".", "type": "object", "additionalProperties": { "type": "string" } },
+        "language_servers": { "description": "Language servers: name, language, file_types, command, settings, download.", "type": "array", "items": { "type": "object" } },
+        "formatters": { "description": "Formatters: name, languages, command.", "type": "array", "items": { "type": "object" } },
+        "linters": { "description": "Linters: a formatter's fields, when, pattern.", "type": "array", "items": { "type": "object" } },
+        "debuggers": { "description": "Debug adapters: type, title, languages, command, configurations.", "type": "array", "items": { "type": "object" } },
+        "composers": { "description": "Agents for the composer: name, title, command.", "type": "array", "items": { "type": "object" } },
+        "grammars": { "description": "Tree-sitter grammars.", "type": "array", "items": { "type": "object" } },
+        "themes": { "description": "Themes.", "type": "array", "items": { "type": "object" } },
+        "icon_sets": { "description": "File icon sets.", "type": "array", "items": { "type": "object" } },
+        "wasm": { "description": "Its code: a WebAssembly module, api 1, its panels.", "type": "object" }
+      }
+    }
+  }
+}
