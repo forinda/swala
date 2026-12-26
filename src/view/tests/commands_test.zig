@@ -93,7 +93,7 @@ test "menu items show the keymap's shortcuts, rebinding followed; Problems check
     var h: Harness = undefined;
     try h.init("cat dog");
     defer h.deinit();
-    try h.w.resize(600, 480, 1); // room for a whole menu
+    try h.w.resize(600, 520, 1); // room for a whole menu
     try h.frame();
     h.clickNode(.menuitem, "Edit");
     try h.frame();
@@ -120,6 +120,23 @@ test "menu items show the keymap's shortcuts, rebinding followed; Problems check
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Problems").?.state.checked);
 }
 
+test "a menu item after one left out (the composer's, none on) runs its own action, not its neighbour's" {
+    var h: Harness = undefined;
+    try h.init("cat dog");
+    defer h.deinit();
+    try h.w.resize(600, 520, 1);
+    try h.frame();
+    h.clickNode(.menuitem, "View");
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Composer") == null);
+    h.clickNode(.menuitem, "Color Theme…");
+    try h.frame();
+    try h.frame();
+    // Asked of the app (it lists the themes), not Terminal run.
+    try std.testing.expect(h.view.theme_pick.wanted);
+    try std.testing.expect(!h.view.terminals.shown);
+}
+
 test "Ctrl+Shift+P opens the command palette; typing filters, Enter runs the command" {
     var h: Harness = undefined;
     try h.init("cat dog");
@@ -128,7 +145,7 @@ test "Ctrl+Shift+P opens the command palette; typing filters, Enter runs the com
     h.w.inject(.{ .text = .init("selall") }); // right after the shortcut: the palette's
     try h.frame();
     try std.testing.expect(h.view.palette_open);
-    try std.testing.expectEqualStrings("selall", h.view.palette_query.items);
+    try std.testing.expectEqualStrings(">selall", h.view.palette_query.items); // #347: after its prefix
     try expectContents(&h, "cat dog");
     h.key(.enter, .{});
     try h.frame();
@@ -496,7 +513,7 @@ test "View › Command Palette opens the palette, and the click that chose it do
     // Typed next: the palette's query.
     h.w.inject(.{ .text = .init("save") });
     try h.frame();
-    try std.testing.expectEqualStrings("save", h.view.palette_query.items);
+    try std.testing.expectEqualStrings(">save", h.view.palette_query.items); // #347: after its prefix
 }
 
 test "Selection › the commands that ask for a pattern open its prompt" {

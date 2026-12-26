@@ -492,20 +492,28 @@ fn sendsCredentials(https: bool, loopback: bool, through_proxy: bool) bool {
 }
 
 /// A redirect's `Location` against the URL it answered: absolute
-/// (http or https), or a path from the origin.
-// ponytail: a relative path without `/` (rare from git servers) is
-// refused; std.Uri.resolve would take it.
-fn resolveLocation(gpa: std.mem.Allocator, from: []const u8, loc: []const u8) error{ OutOfMemory, Malformed }![]u8 {
+/// (http or https), a path from the origin, or a path relative to the
+/// answering URL's folder (#556 review).
+// ponytail: `.` and `..` segments are left for the server to resolve;
+// std.Uri.resolve would remove them.
+pub fn resolveLocation(gpa: std.mem.Allocator, from: []const u8, loc: []const u8) error{ OutOfMemory, Malformed }![]u8 {
     for (loc) |c| if (c <= ' ' or c == 0x7f) return error.Malformed;
     if (std.ascii.startsWithIgnoreCase(loc, "https://") or std.ascii.startsWithIgnoreCase(loc, "http://")) return gpa.dupe(u8, loc);
-    if (loc.len == 0 or loc[0] != '/' or (loc.len > 1 and loc[1] == '/')) return error.Malformed;
+    if (loc.len == 0 or (loc.len > 1 and loc[0] == '/' and loc[1] == '/')) return error.Malformed;
+    // Another scheme (`ftp:`, `javascript:`) before any `/`, `?` or `#`.
+    if (std.mem.indexOfScalar(u8, loc, ':')) |colon| if (std.mem.indexOfAny(u8, loc[0..colon], "/?#") == null) return error.Malformed;
     const scheme_end = (std.mem.indexOf(u8, from, "://") orelse return error.Malformed) + 3;
     const host_end = if (std.mem.indexOfScalarPos(u8, from, scheme_end, '/')) |e| e else from.len;
-    return std.mem.concat(gpa, u8, &.{ from[0..host_end], loc });
+    if (loc[0] == '/') return std.mem.concat(gpa, u8, &.{ from[0..host_end], loc });
+    // Relative: after the last `/` of the path, its query left out.
+    const path_end = std.mem.indexOfAnyPos(u8, from, host_end, "?#") orelse from.len;
+    const slash = std.mem.lastIndexOfScalar(u8, from[host_end..path_end], '/');
+    const dir_end = if (slash) |i| host_end + i + 1 else path_end;
+    return std.mem.concat(gpa, u8, &.{ from[0..dir_end], if (slash == null) "/" else "", loc });
 }
 
 /// A redirect stays a web URL, and never goes from https down to http.
-fn redirectAllowed(from_https: bool, to: []const u8) bool {
+pub fn redirectAllowed(from_https: bool, to: []const u8) bool {
     if (std.ascii.startsWithIgnoreCase(to, "https://")) return true;
     return !from_https and std.ascii.startsWithIgnoreCase(to, "http://");
 }
@@ -1026,6 +1034,17 @@ test "a redirect's Location: absolute or from the origin; others refused" {
     const y = try resolveLocation(a, "https://h.org/r.git", "HTTPS://o.org/r.git");
     defer a.free(y);
     try testing.expectEqualStrings("HTTPS://o.org/r.git", y);
-    for ([_][]const u8{ "", "r.git", "//evil.org/x", "/a b", "/a\nb", "ftp://h/x" }) |loc|
+    for ([_][]const u8{ "", "//evil.org/x", "/a b", "/a\nb", "ftp://h/x", "javascript:x" }) |loc|
         try testing.expectError(error.Malformed, resolveLocation(a, "https://h.org/r.git", loc));
+    // Relative (#556 review): from the answering URL's folder.
+    for ([_][3][]const u8{
+        .{ "https://h.org/v1/s.json?x=1", "next.json", "https://h.org/v1/next.json" },
+        .{ "https://h.org/r.git", "r2.git", "https://h.org/r2.git" },
+        .{ "https://h.org", "a.json", "https://h.org/a.json" },
+        .{ "https://h.org/a/", "b?c=d:e", "https://h.org/a/b?c=d:e" },
+    }) |c| {
+        const z = try resolveLocation(a, c[0], c[1]);
+        defer a.free(z);
+        try testing.expectEqualStrings(c[2], z);
+    }
 }

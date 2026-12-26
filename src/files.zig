@@ -49,6 +49,9 @@ pub const Files = struct {
         /// for a file (a formatter, a linter) finds it by this (`bySerial`),
         /// as a closed file's address may be a new one's.
         serial: u64 = 0,
+        /// Pinned (#532): first in its strip, a pin for its icon and no
+        /// close button, left by Close Others, to the Right, Saved, All.
+        pinned: bool = false,
         /// Made because the view needs a document, not asked for (#411):
         /// no file shown (at startup, the last tab closed). Never a tab;
         /// the view shows an empty page over it, and it goes once a
@@ -62,6 +65,8 @@ pub const Files = struct {
         conflicts_seen: struct { changes: usize = std.math.maxInt(usize), n: usize = 0 } = .{},
         /// Its notebook view's page (#320), for an `.ipynb` shown.
         notebook: ?*@import("view/notebook_view.zig").Page = null,
+        /// Its image viewer's page (#499), for an image shown.
+        image: ?*@import("view/image_view.zig").Page = null,
 
         /// What the view colors this file with.
         pub fn syntax(o: *Open) ?View.Syntax {
@@ -79,6 +84,11 @@ pub const Files = struct {
             if (o.background) |bg| bg.stop();
             if (o.highlights) |*h| h.deinit();
             if (o.notebook) |p| {
+                const gpa = p.gpa;
+                p.deinit();
+                gpa.destroy(p);
+            }
+            if (o.image) |p| {
                 const gpa = p.gpa;
                 p.deinit();
                 gpa.destroy(p);
@@ -176,8 +186,10 @@ pub const Files = struct {
         o.background = null;
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.pinned = false;
         o.preview_only = false;
         o.notebook = null;
+        o.image = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
@@ -208,8 +220,10 @@ pub const Files = struct {
         if (o.language) |l| if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer();
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
+        o.pinned = false;
         o.preview_only = false;
         o.notebook = null;
+        o.image = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);

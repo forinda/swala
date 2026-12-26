@@ -80,7 +80,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, line, pipe, launch };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -123,6 +123,28 @@ pub const View = struct {
     /// Linters running (#102).
     linting: @import("view/linting.zig").State = .{},
     palette_mode: PaletteMode = .commands,
+    /// The box (#347) to open again next frame with this list's prefix
+    /// (a `?` row chosen; the palette closes on a choice).
+    palette_reopen: ?PaletteMode = null,
+    /// The box opened anew this frame (its query becomes the prefix):
+    /// a key for another of its lists while it's open.
+    palette_restart: bool = false,
+    /// Go to Line's line shown while typing (#347), from 0; set each
+    /// frame the box is on `:` with a line typed.
+    peek_line: ?usize = null,
+    /// The text's scroll before the peek: back to it unless the line
+    /// was gone to.
+    peek_from: ?f64 = null,
+    /// The document `peek_line` is in (the text shown when it was set).
+    peek_doc: ?*Document = null,
+    /// The editor group's key it was typed in (#556 review): another
+    /// group showing the same file isn't scrolled by it.
+    peek_group: u32 = 0,
+    /// The folder's files walked since the box opened (#347).
+    palette_walked: bool = false,
+    /// The palette just came to the file's symbols (#556 review): one
+    /// that failed is asked again.
+    symbols_fresh: bool = false,
     /// Signature help (#262): the text and caret when last asked, so a
     /// change asks again.
     sig_asked_ops: usize = 0,
@@ -163,6 +185,11 @@ pub const View = struct {
     sequencing: @import("view/sequencing.zig").State = .{},
     /// The worktrees' palette, one chosen, the status bar's (#444).
     worktrees: @import("view/worktrees.zig").State = .{},
+    /// The TypeScript versions' palette (#537).
+    ts_version: @import("view/ts_version.zig").State = .{},
+    /// A setting written from the view (#537): the app reads the
+    /// settings again after the frame, as the settings window's writes.
+    settings_wrote: bool = false,
     scm_ask_open: bool = false,
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
@@ -224,6 +251,19 @@ pub const View = struct {
     plugins_reload: bool = false,
     /// A divider's thickness this frame.
     bottom_line: f32 = 1,
+    /// The secondary side bar (#496), right of the editor.
+    secondary: struct {
+        shown: bool = false,
+        /// Its width, a fraction of the room beside the side bar; NaN
+        /// until resized.
+        width: f32 = std.math.nan(f32),
+        /// Its Close button (its F6 stop), `.none` hidden.
+        close_id: zui.Id = .none,
+        /// The keys were on its Close last frame.
+        held: bool = false,
+    } = .{},
+    /// `move_panel` moved it (#495): the app writes `panel.position`.
+    panel_moved: bool = false,
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
@@ -290,6 +330,11 @@ pub const View = struct {
     toasts: zui.widgets.Toasts = .{},
     /// Project search, below the text (Ctrl+Shift+F).
     project: ProjectPanel = .{},
+    /// The file and folder menu's state (#531): its target, what's cut
+    /// or copied, a question asked.
+    file_menu: @import("view/file_menu.zig").State = .{},
+    /// Drag and drop (#542).
+    drop: @import("view/dropping.zig").State = .{},
     /// Syntax colors raised for high contrast (`contrasted`), for this
     /// background and theme.
     contrast_cache: std.AutoHashMapUnmanaged(@import("theme.zig").Style, zui.Color) = .empty,
@@ -913,6 +958,10 @@ pub const View = struct {
             _ = try v.buildAbout(f, page);
             return;
         }
+        if (@import("view/image_view.zig").shown(v)) {
+            try @import("view/image_view.zig").build(v, f, v.pageRect(col, notice_h), null);
+            return;
+        }
         if (@import("view/binary_page.zig").shown(v)) {
             const page = v.pageRect(col, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
@@ -1129,6 +1178,7 @@ pub const View = struct {
     /// The dock's height as `layoutBottom` sized it this frame, with
     /// the divider above it (0 hidden).
     pub fn bottomHeight(v: *const View) f32 {
+        if (!v.dock.below) return 0;
         const r = v.dock.rect;
         return r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
     }
@@ -1156,8 +1206,27 @@ pub const View = struct {
     /// text in it); resized, its fraction in `dock.size`. Maximised, the
     /// text folds away; the divider dragged down opens it again.
     pub fn layoutBottom(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, whole: f32) !void {
-        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         v.bottom_line = @max(1, @round(f.scale));
+        // Beside the editor (#495): laid out by `layoutSide` already; one
+        // opened this frame gets its room the next.
+        v.dock.below = false;
+        if (v.dock.position != .bottom) {
+            if (!v.dock.open) {
+                v.dock.maximized = false;
+                v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+            } else if (v.dock.rect.w == 0) {
+                // Opened this frame, after the side was laid out: built
+                // now over the text's side of `rect` (what it focuses is
+                // there), laid out properly next frame.
+                const w_side = @min(rect.w, @max(min_side * f.scale, @round(rect.w * 0.35)));
+                const left = v.dock.position == .left;
+                v.dock.rect = .{ .x = if (left) rect.x else rect.x + rect.w - w_side, .y = rect.y, .w = w_side, .h = rect.h };
+                f.redrawIn(0);
+            }
+            return;
+        }
+        v.dock.below = true;
+        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         if (!v.dock.open) {
             v.dock.maximized = false;
             return;
@@ -1174,6 +1243,45 @@ pub const View = struct {
         v.dock.maximized = panes[0].collapsed;
         v.dock.rect = rects[1];
         if (panes[1].size != size) v.dock.size = panes[1].size;
+    }
+
+    /// `toggle_secondary_side_bar` (#496): shown or hidden; hidden while
+    /// it had the keys, the text gets them.
+    pub fn toggleSecondarySideBar(v: *View) Editor.Error!void {
+        v.secondary.shown = !v.secondary.shown;
+        // The keys back on the text only when they were in it.
+        if (!v.secondary.shown and v.secondary.held) v.group_focus = true;
+    }
+
+    /// The panel on the left or right of `main` (#495), its whole height:
+    /// zui's `splitN` along the row, the text keeping `min_text`, the panel
+    /// at least `min_side` wide; resized, its fraction in `dock.width`.
+    /// `main` less the panel; the panel's rect in `dock.rect`.
+    pub fn layoutSide(v: *View, f: *zui.Ui.Frame, main: zui.DrawList.Rect) !zui.DrawList.Rect {
+        if (v.dock.position == .bottom) return main;
+        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
+        if (!v.dock.open) return main;
+        const own = @round(@min(main.w * 0.35, 420 * f.scale)) / @max(1, main.w);
+        const width = if (std.math.isNan(v.dock.width)) own else v.dock.width;
+        const left = v.dock.position == .left;
+        const text_part: zui.widgets.Pane = .{ .size = @max(0.01, 1 - width), .min = min_text, .collapsible = true, .collapsed = v.dock.maximized };
+        const dock_pane: zui.widgets.Pane = .{ .size = width, .min = min_side };
+        var panes = if (left) [2]zui.widgets.Pane{ dock_pane, text_part } else [2]zui.widgets.Pane{ text_part, dock_pane };
+        const rects = try zui.widgets.splitN(f, @src(), main, .row, &panes, .{ .label = "Resize Panel" });
+        const d: usize = if (left) 0 else 1;
+        v.dock.maximized = panes[1 - d].collapsed;
+        v.dock.rect = rects[d];
+        if (panes[d].size != width) v.dock.width = panes[d].size;
+        return rects[1 - d];
+    }
+
+    /// `move_panel` (#495): the panel at `position`, for the app to write
+    /// as `panel.position`.
+    pub fn movePanel(v: *View, position: @import("config.zig").PanelPosition) void {
+        if (v.dock.position == position) return;
+        v.dock.position = position;
+        v.panel_moved = true;
+        v.dock.rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
     }
 
     /// `reload_plugins` (#275): the app scans the plugins folders again,
@@ -1209,6 +1317,8 @@ pub const View = struct {
     pub const min_text = 64;
     /// The least the dock keeps: its strip and a line or two.
     pub const min_pane = 56;
+    /// A side panel's least width (#495): its tab strip stays readable.
+    pub const min_side = 240;
 
     /// A page (Welcome, Settings) is the tab shown, not a file.
     /// Whether the shown file's language conceals values (#220) and
@@ -1481,7 +1591,10 @@ pub const View = struct {
         v.committing.deinit(v.editor.gpa);
         v.sequencing.deinit();
         v.worktrees.deinit(v.editor.gpa);
+        v.ts_version.deinit(v.editor.gpa);
         v.scm.deinit();
+        v.file_menu.deinit(v.editor.gpa);
+        v.drop.deinit(v.editor.gpa);
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.branches.deinit(v.editor.gpa);
         v.remotes.deinit(v.editor.gpa);
@@ -1502,6 +1615,7 @@ pub const View = struct {
         try @import("view/breakpoints.zig").syncAll(v);
         try @import("view/debugging.zig").poll(v, f);
         try @import("view/composer.zig").poll(v, f);
+        try @import("view/dropping.zig").pending(v, f);
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
         @import("view/rebasing.zig").poll(v);
@@ -1561,6 +1675,16 @@ pub const View = struct {
         const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
         main.x += bar_w;
         main.w -= bar_w;
+        // The secondary side bar right of the editor (#496), a fraction of
+        // the window less the activity bar: the side bar doesn't move it.
+        var second: ?zui.DrawList.Rect = null;
+        if (v.secondary.shown) {
+            var keep: f32 = if (std.math.isNan(v.secondary.width)) 0.78 else 1 - v.secondary.width;
+            const parts = try zui.widgets.split(f, @src(), main, .row, &keep, .{ .min_a = 200, .min_b = 160, .label = "Resize Secondary Side Bar" });
+            if (!std.math.isNan(v.secondary.width) or @abs(keep - 0.78) > 1e-4) v.secondary.width = 1 - keep;
+            main = parts[0];
+            second = parts[1];
+        } else v.secondary.close_id = .none;
         var side: ?zui.DrawList.Rect = null;
         if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open) {
             // One side bar: its width the explorer's, whichever shows.
@@ -1568,6 +1692,8 @@ pub const View = struct {
             side = parts[0];
             main = parts[1];
         }
+        // The panel beside the editor (#495), before its tab row is laid.
+        main = try v.layoutSide(f, main);
         const tabs_h = tabs.height(v, f);
         var area: zui.DrawList.Rect = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
         defer v.frames_built +|= 1;
@@ -1615,6 +1741,7 @@ pub const View = struct {
             if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
+        if (second) |sr| try buildSecondary(v, f, sr);
         // The window's focus back: the repository and the files may have
         // changed.
         if (f.focused and !v.was_focused) {
@@ -1689,9 +1816,26 @@ pub const View = struct {
             if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
                 if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
             };
-        } else if (side) |r| if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
-            if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
-        };
+        } else if (side) |r| {
+            if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
+                if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
+            }
+            if (v.explorer.shown) {
+                const fm = @import("view/file_menu.zig");
+                try fm.explorer(v, f, r);
+                try @import("view/dropping.zig").explorer(v, f, r);
+                // Rename's field submitted (#531): done, or why not under it.
+                if (v.explorer.rename_wanted) |w| {
+                    v.explorer.rename_wanted = null;
+                    if (try fm.renamed(v, w.from, w.name)) |why| {
+                        if (v.explorer.naming) |*n| n.why = why;
+                    } else {
+                        v.explorer.cancelNew(v.editor.gpa);
+                        v.explorer.focus_list = true;
+                    }
+                }
+            }
+        }
         side_scope.end(f);
         v.settings_area = null;
         v.plugin_tab_area = null;
@@ -1753,6 +1897,8 @@ pub const View = struct {
                 v.menu_action = a;
                 f.redrawIn(0);
             }
+        } else if (@import("view/image_view.zig").shown(v) and !v.diff_view.shown) {
+            try @import("view/image_view.zig").build(v, f, v.pageRect(here, notice_h), here_id);
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
             const page = v.pageRect(here, notice_h);
             try @import("view/binary_page.zig").build(v, f, page);
@@ -1790,6 +1936,7 @@ pub const View = struct {
             if (!taken) f.focus(here_id);
         }
         f.popId();
+        try @import("view/dropping.zig").targets(v, f, cols);
         // After the text: it comes first in the Tab order.
         if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {
             v.menu_action = a;
@@ -2030,6 +2177,8 @@ test {
     _ = @import("view/tests/bidi_test.zig");
     _ = @import("view/tests/find_test.zig");
     _ = @import("view/tests/go_to_line_test.zig");
+    _ = @import("view/tests/palette_prefix_test.zig");
+    _ = @import("view/palette_prefix.zig");
     _ = @import("view/tests/piping_test.zig");
     _ = @import("commands/snapshot_test.zig");
     _ = @import("view/tests/commands_test.zig");
@@ -2054,6 +2203,8 @@ test {
     _ = @import("view/tests/plugins_test.zig");
     _ = @import("view/tests/panels_test.zig");
     _ = @import("view/tests/dock_test.zig");
+    _ = @import("view/tests/secondary_side_bar_test.zig");
+    _ = @import("view/tests/panel_position_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");
@@ -2097,6 +2248,12 @@ test {
     _ = @import("view/tests/quick_open_test.zig");
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
+    _ = @import("view/tests/explorer_menu_test.zig");
+    _ = @import("view/ts_version.zig");
+    _ = @import("view/tests/ts_version_test.zig");
+    _ = @import("view/image_view.zig");
+    _ = @import("view/tests/image_test.zig");
+    _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
 }
 
@@ -2258,6 +2415,37 @@ test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
     try h.frame();
     try std.testing.expect(!h.view.welcome);
     try @import("view/test_harness.zig").expectContents(&h, "cat");
+}
+
+/// The secondary side bar in `sr` (#496): a region under its colors (the
+/// side bar's unless a theme sets its own), a header with Close, and,
+/// until views can move there, what it's for.
+fn buildSecondary(v: *View, f: *zui.Ui.Frame, sr: zui.DrawList.Rect) !void {
+    const region = @import("region.zig");
+    const colors = region.secondaryOf(v.regions);
+    var scope: region.Scope = undefined;
+    scope.begin(f, colors);
+    defer scope.end(f);
+    try f.draw(.{ .rect = .{ .bounds = sr, .color = colors.background orelse f.theme.colors.surface } });
+    try f.beginNode(.{ .role = .region, .label = "Secondary Side Bar", .bounds = sr });
+    defer f.endNode();
+    const head = @min(sr.h, zui.widgets.controlHeight(f));
+    const inset = 12 * f.scale;
+    const close: zui.DrawList.Rect = .{ .x = sr.x + sr.w - head, .y = sr.y, .w = head, .h = head };
+    const close_src = @src();
+    v.secondary.close_id = if (sr.w >= head) f.id(close_src, 0) else .none;
+    v.secondary.held = if (f.input) |in| in.focused == v.secondary.close_id and v.secondary.close_id != .none else false;
+    // Escape on it: the keys back on the text, the bar left open.
+    if (v.secondary.held) for (f.events) |e| if (e == .key and e.key.pressed and e.key.sym == .escape and !f.escape_taken) {
+        f.escape_taken = true;
+        v.group_focus = true;
+    };
+    // No name of its own beside the region's (read once); Close only
+    // where it fits.
+    if (sr.w >= head) if (try zui.widgets.iconButton(f, close_src, close, zui.icons.lucide.x, "Close Secondary Side Bar", .{ .variant = .flat })) try v.toggleSecondarySideBar();
+    // ponytail: empty until side views can move here (the next story).
+    const body: zui.DrawList.Rect = .{ .x = sr.x + inset, .y = sr.y + head + inset, .w = @max(0, sr.w - 2 * inset), .h = @max(0, sr.h - head - 2 * inset) };
+    if (body.w > 0 and body.h > 0) try zui.widgets.label(f, body, "A place for side views beside the editor. Moving views here comes in a later version; close it with Ctrl+Alt+B.", .{ .color = f.theme.colors.text_muted, .wrap = true });
 }
 
 /// The explorer header's buttons (#355), right to left from `head`'s

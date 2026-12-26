@@ -4,7 +4,8 @@
 //! and whether the explorer showed, kept in swala's state folder (never
 //! in the project) as `sessions/<hash of the folder's path>.txt`, one
 //! line each: `file /abs/path` (then `backup <n> <size> <mtime> <inode>`
-//! when its unsaved text is backed up, #141, #330), `untitled <n>`,
+//! when its unsaved text is backed up, #141, #330; then `pinned` when
+//! its tab is, #532), `untitled <n>`,
 //! `shown <index>`, `explorer`, `search` (#488: Search in the side bar;
 //! an older session's `panel search` read as it); editor groups (#188): `group` starts
 //! the next group's tabs, `shown` is within its group, `active <n>`
@@ -34,6 +35,8 @@ pub const Tab = struct {
     backup: ?Backup = null,
     /// Its editor group, from 0.
     group: u8 = 0,
+    /// Pinned (#532): first in its strip, left by the closes.
+    pinned: bool = false,
 };
 
 /// Most editor groups kept.
@@ -65,6 +68,12 @@ pub const Session = struct {
     sizes: [2]?f32 = @splat(null),
     /// The dock's tab shown last (#369); it starts hidden.
     panel: ?dock.Saved = null,
+    /// The secondary side bar (#496): null hidden; open, its width as a
+    /// fraction, or null when not resized.
+    secondary: ??f32 = null,
+    /// The panel's width on the left or right (#495), as a fraction;
+    /// null when not resized.
+    panel_width: ?f32 = null,
 
     pub fn items(s: *const Session) []const Tab {
         return s.tabs[0..s.len];
@@ -102,6 +111,9 @@ pub const Session = struct {
                 const mtime = std.fmt.parseInt(i96, f.next() orelse continue, 10) catch continue;
                 const inode = std.fmt.parseInt(std.Io.File.INode, f.next() orelse continue, 10) catch continue;
                 t.backup = .{ .n = n, .disk = .{ .size = size, .mtime = .{ .nanoseconds = mtime }, .inode = inode } };
+            } else if (std.mem.eql(u8, line, "pinned")) {
+                // The file just before (#532).
+                if (s.len > 0) s.tabs[s.len - 1].pinned = true;
             } else if (std.mem.startsWith(u8, line, "shown ")) {
                 shown[group] = std.fmt.parseInt(usize, line[6..], 10) catch null;
             } else if (std.mem.eql(u8, line, "group")) {
@@ -112,6 +124,8 @@ pub const Session = struct {
             } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true //
             else if (std.mem.eql(u8, line, "search") or std.mem.eql(u8, line, "panel search")) s.search = true //
             else if (std.mem.startsWith(u8, line, "sizes ")) s.sizes = sizesOf(line[6..]) //
+            else if (std.mem.startsWith(u8, line, "secondary ")) s.secondary = fraction(std.fmt.parseFloat(f32, line[10..]) catch 0) //
+            else if (std.mem.startsWith(u8, line, "panel_width ")) s.panel_width = fraction(std.fmt.parseFloat(f32, line[12..]) catch 0) //
             else if (std.mem.startsWith(u8, line, "panel ")) s.panel = dock.parseSaved(line[6..]);
         }
         s.groups = if (s.len == 0) 1 else s.tabs[s.len - 1].group + 1;
@@ -139,10 +153,12 @@ pub const Session = struct {
             }
             if (t.path.len == 0) {
                 if (t.backup) |b| try w.print("untitled {d}\n", .{b.n});
+                if (t.backup != null and t.pinned) try w.writeAll("pinned\n");
                 continue;
             }
             try w.print("file {s}\n", .{t.path});
             if (t.backup) |b| if (b.disk) |d| try w.print("backup {d} {d} {d} {d}\n", .{ b.n, d.size, d.mtime.nanoseconds, d.inode });
+            if (t.pinned) try w.writeAll("pinned\n");
         }
         if (s.shown[group]) |i| try w.print("shown {d}\n", .{i});
         if (s.active > 0) try w.print("active {d}\n", .{s.active});
@@ -159,6 +175,8 @@ pub const Session = struct {
             break;
         };
         if (s.panel) |p| try dock.writeSaved(p, w);
+        if (s.secondary) |x| if (x) |v| try w.print("secondary {d}\n", .{@round(v * 1e4) / 1e4}) else try w.writeAll("secondary -\n");
+        if (s.panel_width) |x| try w.print("panel_width {d}\n", .{@round(x * 1e4) / 1e4});
     }
 };
 
@@ -203,8 +221,10 @@ pub fn current(v: *View, buf: *Session) bool {
     buf.* = .{ .explorer = v.explorer.shown, .search = v.project.open, .groups = 0 };
     buf.sizes[0] = fraction(v.explorer.fraction);
     buf.sizes[1] = fraction(v.dock.size);
+    buf.panel_width = fraction(v.dock.width);
     // Problems, the default, not written.
     buf.panel = if (v.dock.tab == .problems) null else v.dock.saved(v);
+    if (v.secondary.shown) buf.secondary = fraction(v.secondary.width);
     for (0..@import("view/groups.zig").count(v)) |k| {
         const active = k == v.group;
         const saved = if (active) null else v.groups.items[k].saved;
@@ -221,6 +241,7 @@ pub fn current(v: *View, buf: *Session) bool {
             buf.tabs[buf.len] = .{
                 .path = if (untitled) "" else o.doc.path,
                 .group = g,
+                .pinned = o.pinned,
                 .backup = if (kept) |b| .{ .n = b.n, .disk = b.disk } else null,
             };
             buf.len += 1;
@@ -291,13 +312,22 @@ pub fn write(dir: std.Io.Dir, io: std.Io, name: []const u8, text: []const u8) !v
     try file.replace(io);
 }
 
+/// What a folder's session sets, as it is with none (#496 review: a
+/// folder without one doesn't take the last folder's).
+pub fn reset(v: *View) void {
+    dock.reset(v);
+    v.dock.width = std.math.nan(f32);
+    v.secondary.shown = false;
+    v.secondary.width = std.math.nan(f32);
+}
+
 /// Opens the project's session: its files in tabs (those gone left
 /// out), the one shown, the explorer. True when a file opened.
 pub fn restore(v: *View) !bool {
     const store = v.recent_store orelse return false;
     const fs = v.files orelse return false;
     if (v.project.root.len == 0) return false;
-    dock.reset(v);
+    reset(v);
     try @import("view/breakpoints.zig").load(v);
     try @import("view/run_debug.zig").loadWatches(v);
     var name_buf: [64]u8 = undefined;
@@ -333,6 +363,9 @@ pub fn restore(v: *View) !bool {
         if (back) |x| if (x.doc.modified()) hot_exit.adopt(v, x, b.n);
         break :r back;
     } else fs.open(t.path) catch null; // gone since: left out
+    for (s.items(), opened[0..s.len]) |t, o| if (t.pinned) if (o) |x| {
+        x.pinned = true;
+    };
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
     // Search in the side bar (#488), its fields as they were, not focused.
     if (s.search) {
@@ -341,7 +374,10 @@ pub fn restore(v: *View) !bool {
     }
     if (s.sizes[0]) |x| v.explorer.fraction = x;
     v.dock.size = s.sizes[1] orelse std.math.nan(f32);
+    v.dock.width = s.panel_width orelse std.math.nan(f32);
     if (s.panel) |p| dock.restore(v, p);
+    v.secondary.shown = s.secondary != null;
+    if (s.secondary) |x| v.secondary.width = x orelse std.math.nan(f32);
     // Each group's tabs; one whose files are all gone isn't made.
     var made: usize = 0;
     var active: ?usize = null;
@@ -388,6 +424,35 @@ test "session: written and read back; unknown lines, relative paths and a shown 
     try s.write(&w);
     try testing.expectEqualStrings("file /a/x.zig\nfile /a/y.zig\nshown 1\nexplorer\n", w.buffered());
     try testing.expectEqual(null, Session.parse("file /a\nshown 3\n").shown[0]);
+}
+
+test "session (#496): the secondary side bar open, with its width or none; a width not a fraction kept open, unset; absent: hidden" {
+    const s = Session.parse("file /a/x.zig\nsecondary 0.2\n");
+    try testing.expectEqual(@as(?f32, 0.2), s.secondary.?);
+    var out: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    try s.write(&w);
+    try testing.expectEqualStrings("file /a/x.zig\nsecondary 0.2\n", w.buffered());
+    try testing.expectEqual(@as(?f32, null), Session.parse("secondary -\n").secondary.?);
+    try testing.expectEqual(@as(?f32, null), Session.parse("secondary 3\n").secondary.?);
+    try testing.expectEqual(@as(??f32, null), Session.parse("file /a/x.zig\n").secondary);
+    var o2: [64]u8 = undefined;
+    var w2: std.Io.Writer = .fixed(&o2);
+    try Session.parse("secondary -\n").write(&w2);
+    try testing.expectEqualStrings("secondary -\n", w2.buffered());
+}
+
+test "session (#495): the side panel's width kept on a line of its own; none, or not a fraction, unset; sizes stays two words" {
+    const s = Session.parse("file /a/x.zig\nsizes 0.25 0.4\npanel_width 0.3\n");
+    try testing.expectEqual(0.3, s.panel_width.?);
+    try testing.expectEqual(0.4, s.sizes[1].?);
+    var out: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out);
+    try s.write(&w);
+    try testing.expectEqualStrings("file /a/x.zig\nsizes 0.25 0.4\npanel_width 0.3\n", w.buffered());
+    try testing.expectEqual(null, Session.parse("file /a/x.zig\n").panel_width);
+    try testing.expectEqual(null, Session.parse("panel_width 1.5\n").panel_width);
+    try testing.expectEqual(null, Session.parse("panel_width x\n").panel_width);
 }
 
 test "session (#266, #369): the side bar's and the dock's sizes kept; a size not a fraction left unset; an old line of five read" {
@@ -483,4 +548,25 @@ test "session (#188): editor groups round trip; an empty group, a shown past its
     try testing.expectEqual(0, odd.items()[0].group);
     try testing.expectEqual(null, odd.shown[1]);
     try testing.expectEqual(0, odd.active);
+}
+
+test "session (#532): a pinned tab's line after its file, read back; one before any file ignored" {
+    const s = Session.parse("pinned\nfile /a\nfile /b\npinned\n");
+    try std.testing.expectEqual(2, s.len);
+    try std.testing.expect(!s.tabs[0].pinned);
+    try std.testing.expect(s.tabs[1].pinned);
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try std.testing.expectEqualStrings("file /a\nfile /b\npinned\n", w.buffered());
+}
+
+test "session (#532 review): an untitled tab's pin written too" {
+    var s: Session = .{};
+    s.tabs[0] = .{ .path = "", .backup = .{ .n = 3 }, .pinned = true };
+    s.len = 1;
+    var buf: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try std.testing.expectEqualStrings("untitled 3\npinned\n", w.buffered());
 }

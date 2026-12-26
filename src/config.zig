@@ -83,6 +83,8 @@ pub const Options = struct {
     inlay_hints: bool = true,
     /// The diff view's layout (`diff.layout`, #418).
     diff_layout: DiffLayout = .unified,
+    /// Where the panel is (`panel.position`, #495).
+    panel_position: PanelPosition = .bottom,
     /// Every remote fetched every 3 minutes while a repository's folder is
     /// open (`git.autofetch`, #451).
     git_autofetch: bool = false,
@@ -99,7 +101,7 @@ pub const Options = struct {
     /// `name` is config.json's key or the field's name (`set_option`'s
     /// schema lists the fields: `git_autofetch` for `git.autofetch`).
     pub fn set(o: *Options, name_in: []const u8, value: std.json.Value) SetError!void {
-        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "diff_layout", "diff.layout" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" } };
+        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "diff_layout", "diff.layout" }, .{ "panel_position", "panel.position" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" } };
         var name = name_in;
         for (dotted) |d| if (std.mem.eql(u8, name, d[0])) {
             name = d[1];
@@ -129,6 +131,9 @@ pub const Options = struct {
         } else if (std.mem.eql(u8, name, "diff.layout")) {
             if (value != .string) return error.BadValue;
             o.diff_layout = std.meta.stringToEnum(DiffLayout, value.string) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "panel.position")) {
+            if (value != .string) return error.BadValue;
+            o.panel_position = std.meta.stringToEnum(PanelPosition, value.string) orelse return error.BadValue;
         } else if (std.mem.eql(u8, name, "line_numbers") or std.mem.eql(u8, name, "hot_exit") or std.mem.eql(u8, name, "vim_mode") or std.mem.eql(u8, name, "completion")) {
             if (value != .bool) return error.BadValue;
             switch (name[0]) {
@@ -192,6 +197,9 @@ pub const Pipe = enum { off, user, agents };
 /// each other, or beside each other with bands joining each change.
 pub const DiffLayout = enum { unified, split, guided };
 
+/// Where the panel (the dock) is laid out (#495).
+pub const PanelPosition = enum { bottom, left, right };
+
 pub const From = struct {
     font: ?layersMod.Kind = null,
     theme: ?layersMod.Kind = null,
@@ -210,6 +218,7 @@ pub const From = struct {
     ui_font_size: ?layersMod.Kind = null,
     terminal_default_profile: ?layersMod.Kind = null,
     diff_layout: ?layersMod.Kind = null,
+    panel_position: ?layersMod.Kind = null,
 };
 
 /// A terminal profile (#311): a program a new terminal can run.
@@ -319,6 +328,9 @@ pub const LanguageServer = struct {
     /// An add-on's own name, `<plugin>:<server>` (server names are each
     /// plugin's own): its server, settings and decorations by it.
     add_on_name: []const u8 = "",
+    /// Takes swala's JSON schemas (#505, a plugin's `json_schemas`):
+    /// fetches none itself, asks swala (`lsp/schemas.zig`).
+    json_schemas: bool = false,
 };
 
 /// A tool's program (#151, Zed's `lsp.<server>.binary`): `${env:X}`,
@@ -588,14 +600,15 @@ pub const Config = struct {
                 if (c.options.set(key, v)) {
                     c.from.line_height = c.kind;
                 } else |_| log.warn("{s}: line_height: not a number from 1 to {d}; left out", .{ file, Options.max_line_height });
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
-                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind;
+                    if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind else if (key[0] == 'p') c.from.panel_position = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
                     't' => "not a whole number from 1 to 16",
                     'f' => "not a number from 6 to 72",
                     'w' => "not a whole number from 50 to 300",
                     'd' => "not unified, split or guided",
+                    'p' => "not bottom, left or right",
                     else => "not true or false",
                 } });
             } else if (std.mem.eql(u8, key, "languages")) {
@@ -932,16 +945,23 @@ pub const Config = struct {
         return out.items;
     }
 
-    /// `merge` by language, a server set with only a `binary` laid over
-    /// the one below it (#151); one naming no program left out (but
-    /// Zig's: the built-in zls).
+    /// `merge` by language, a server set with only a `binary` (#151)
+    /// or `settings` (#537) laid over the one below it (settings merged
+    /// key by key, the layer's winning); one naming no program left out
+    /// (but Zig's: the built-in zls).
     fn mergeServers(a: std.mem.Allocator, below: []const LanguageServer, over: []const LanguageServer, file: []const u8) error{OutOfMemory}![]const LanguageServer {
         const laid = try a.dupe(LanguageServer, over);
-        for (laid) |*o| if (o.command == null and o.pick == null) if (o.binary) |b| for (below) |old| {
+        for (laid) |*o| if (o.command == null and o.pick == null and (o.binary != null or o.settings != null)) for (below) |old| {
             if (!std.mem.eql(u8, old.language, o.language)) continue;
-            if (old.command != null or old.pick != null or old.binary != null) {
+            // Turned off below (null): settings alone don't turn it on.
+            if (old.command == null and old.pick == null and old.binary == null and old.settings == null) {
                 o.* = old;
-                o.binary = b;
+            } else if (old.command != null or old.pick != null or old.binary != null) {
+                const b = o.binary;
+                const v = o.settings;
+                o.* = old;
+                if (b) |x| o.binary = x;
+                if (v) |x| o.settings = try mergeJson(a, old.settings, x);
             }
             break;
         };
@@ -952,9 +972,26 @@ pub const Config = struct {
                 log.warn("{s}: language_servers.{s}.binary: no path, and no server set below to run; left out", .{ file, ls.language });
                 continue;
             };
+            if (ls.command == null and ls.pick == null and ls.binary == null and ls.settings != null) {
+                log.warn("{s}: language_servers.{s}.settings: no server set below to give them; left out", .{ file, ls.language });
+                continue;
+            }
             out.appendAssumeCapacity(ls);
         }
         return out.items;
+    }
+
+    /// `over` laid on `base`: objects merged key by key, `over` winning;
+    /// anything else `over`. Each within `max_settings_depth`, so is this.
+    fn mergeJson(a: std.mem.Allocator, base: ?std.json.Value, over: std.json.Value) error{OutOfMemory}!std.json.Value {
+        const b = base orelse return over;
+        if (b != .object or over != .object) return over;
+        var out: std.json.ObjectMap = .empty;
+        var it = b.object.iterator();
+        while (it.next()) |e| try out.put(a, e.key_ptr.*, e.value_ptr.*);
+        var oit = over.object.iterator();
+        while (oit.next()) |e| try out.put(a, e.key_ptr.*, try mergeJson(a, b.object.get(e.key_ptr.*), e.value_ptr.*));
+        return .{ .object = out };
     }
 
     fn parseBinary(a: std.mem.Allocator, v: std.json.Value, file: []const u8, name: []const u8, from: layersMod.Kind) error{ OutOfMemory, Bad }!Binary {
@@ -1054,14 +1091,34 @@ pub const Config = struct {
                             continue;
                         },
                     };
+                } else if (std.mem.eql(u8, k, "server")) {
+                    // A plugin's server picked, with settings or a binary
+                    // laid on it (#556 review): as the string form.
+                    const x = f.value_ptr.*;
+                    if (x != .string or x.string.len == 0 or x.string.len > 2 * plugin.max_id + 1) {
+                        log.warn("{s}: language_servers.{s}.server: not a plugin's server; left out", .{ file, name });
+                        bad = true;
+                        continue;
+                    }
+                    ls.pick = x.string;
                 } else if (std.mem.eql(u8, k, "settings")) {
                     if (deeperThan(f.value_ptr.*, max_settings_depth)) {
                         log.warn("{s}: language_servers.{s}.settings: nested over {d} deep; left out", .{ file, name, max_settings_depth });
                     } else ls.settings = f.value_ptr.*;
                 } else log.warn("{s}: language_servers.{s}.{s}: not a setting; left out", .{ file, name, k });
             }
+            if (!bad and ls.pick != null and ls.command != null) {
+                log.warn("{s}: language_servers.{s}: both a command and a server; left out", .{ file, name });
+                continue;
+            }
             const cmd = ls.command orelse &.{};
-            if (bad or (cmd.len == 0 or cmd[0].len == 0) and ls.binary == null) {
+            // A program named empty is wrong whatever else is set (#537
+            // review): it'd replace the one below with nothing to run.
+            if (!bad and cmd.len > 0 and cmd[0].len == 0 and ls.binary == null) {
+                log.warn("{s}: language_servers.{s}.command: an empty program; left out", .{ file, name });
+                continue;
+            }
+            if (bad or cmd.len == 0 and ls.pick == null and ls.binary == null and ls.settings == null) {
                 if (!bad) log.warn("{s}: language_servers.{s}: no command; left out", .{ file, name });
                 continue;
             }
@@ -1206,6 +1263,11 @@ pub const Config = struct {
                 for (l) |t| try arr.append(.{ .string = t });
                 break :blk .{ .array = arr };
             },
+            .map => |m| blk: {
+                var o: std.json.ObjectMap = .empty;
+                for (m) |e| try o.put(a, e.key, .{ .string = e.value });
+                break :blk .{ .object = o };
+            },
         };
     }
 
@@ -1346,7 +1408,7 @@ pub const Config = struct {
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime, .add_on = s.add_on };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime, .add_on = s.add_on, .json_schemas = s.json_schemas };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming
@@ -1361,7 +1423,12 @@ pub const Config = struct {
                 continue;
             };
             if (c.findServer(pick)) |found| {
-                out.appendAssumeCapacity(fromPlugin(found[0], found[1], ls.language));
+                var picked = fromPlugin(found[0], found[1], ls.language);
+                // A layer's settings or binary laid over the pick (#537
+                // review): kept, onto the server it names.
+                if (ls.settings) |v| picked.settings = try mergeJson(a, picked.settings, v);
+                if (ls.binary) |b| picked.binary = b;
+                out.appendAssumeCapacity(picked);
                 continue;
             }
             log.warn("language_servers.{s}: \"{s}\": no such plugin server (or more than one by that name); the one below kept", .{ ls.language, pick });
@@ -1513,7 +1580,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "git.autofetch", "explorer.git_status", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1527,7 +1594,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "git.autofetch", "explorer.git_status" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2253,6 +2320,62 @@ test "a full name picks a plugin's server" {
     try testing.expectEqualStrings("a", serverFor(&bad, "rust").?.command.?[0]);
 }
 
+test "a pick with settings laid over it (#537 review): the picked server gets them, merged onto its own" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{
+        .{ "a-rust", "{ \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"a\"] } ] }" },
+        .{ "b-rust", "{ \"language_servers\": [ { \"name\": \"ra2\", \"language\": \"rust\", \"command\": [\"b\"], \"settings\": { \"y\": 2 } } ] }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The user's pick, the folder's settings over it.
+    try tmp.dir.createDirPath(testing.io, "u");
+    try tmp.dir.createDirPath(testing.io, "p");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "u/config.json", .data = "{ \"language_servers\": { \"rust\": \"b-rust:ra2\" } }" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p/config.json", .data = "{ \"language_servers\": { \"rust\": { \"settings\": { \"z\": 3 } } } }" });
+    var u = try tmp.dir.openDir(testing.io, "u", .{});
+    defer u.close(testing.io);
+    var pd = try tmp.dir.openDir(testing.io, "p", .{});
+    defer pd.close(testing.io);
+    var c = try Config.loadWith(testing.allocator, testing.io, &.{ .{ .dir = u, .path = "u", .kind = .user }, .{ .dir = pd, .path = "p", .kind = .project } }, &set);
+    defer c.deinit();
+    const s = serverFor(&c, "rust").?;
+    try testing.expectEqualStrings("b", s.command.?[0]);
+    try testing.expectEqual(2, s.settings.?.object.get("y").?.integer);
+    try testing.expectEqual(3, s.settings.?.object.get("z").?.integer);
+}
+
+test "a pick in the object form (#556 review): `server` names the plugin's server, its settings laid on it, over a pick below; a command beside it left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var set = try testPlugins(&.{
+        .{ "a-rust", "{ \"language_servers\": [ { \"name\": \"ra\", \"language\": \"rust\", \"command\": [\"a\"], \"settings\": { \"y\": 1 } } ] }" },
+        .{ "b-rust", "{ \"language_servers\": [ { \"name\": \"ra2\", \"language\": \"rust\", \"command\": [\"b\"] } ] }" },
+    });
+    defer set.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "u");
+    try tmp.dir.createDirPath(testing.io, "p");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "u/config.json", .data = "{ \"language_servers\": { \"rust\": \"b-rust:ra2\" } }" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "p/config.json", .data = "{ \"language_servers\": { \"rust\": { \"server\": \"a-rust:ra\", \"settings\": { \"z\": 3 } }, \"go\": { \"server\": \"x:y\", \"command\": [\"g\"] } } }" });
+    var u = try tmp.dir.openDir(testing.io, "u", .{});
+    defer u.close(testing.io);
+    var pd = try tmp.dir.openDir(testing.io, "p", .{});
+    defer pd.close(testing.io);
+    var c = try Config.loadWith(testing.allocator, testing.io, &.{ .{ .dir = u, .path = "u", .kind = .user }, .{ .dir = pd, .path = "p", .kind = .project } }, &set);
+    defer c.deinit();
+    const s = serverFor(&c, "rust").?;
+    try testing.expectEqualStrings("a", s.command.?[0]);
+    try testing.expectEqual(1, s.settings.?.object.get("y").?.integer);
+    try testing.expectEqual(3, s.settings.?.object.get("z").?.integer);
+    try testing.expect(serverFor(&c, "go") == null);
+}
+
 test "a pick naming no server keeps what it replaced: a server turned off stays off" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -2410,6 +2533,62 @@ test "binary: a server's program, arguments and variables; a layer's binary alon
     for (c.language_servers) |ls| {
         try testing.expect(!std.mem.eql(u8, ls.language, "bad"));
         if (std.mem.eql(u8, ls.language, "zig")) try testing.expectEqualStrings("ZLS", ls.binary.?.env[0].name);
+    }
+}
+
+test "language_servers (#537): a layer's settings alone laid over the server below it, merged key by key; nothing below, left out; an untrusted folder's gated" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "typescript": { "command": ["tls"], "file_types": [".ts"], "settings": { "tsserver": { "fallbackPath": "/a" }, "keep": 1 } } } }
+    , "user");
+    defer c.deinit();
+    c.kind = .project;
+    try c.apply(testing.allocator,
+        \\{ "language_servers": { "typescript": { "settings": { "tsserver": { "path": "/b" } } }, "go": { "settings": { "x": 1 } } } }
+    , "project");
+    try testing.expectEqual(1, c.language_servers.len);
+    const ts = c.language_servers[0];
+    try testing.expectEqualStrings("tls", ts.command.?[0]);
+    try testing.expectEqualStrings(".ts", ts.file_types[0]);
+    const tsserver = ts.settings.?.object.get("tsserver").?.object;
+    try testing.expectEqualStrings("/a", tsserver.get("fallbackPath").?.string);
+    try testing.expectEqualStrings("/b", tsserver.get("path").?.string);
+    try testing.expectEqual(1, ts.settings.?.object.get("keep").?.integer);
+    // An untrusted folder's: left out whole.
+    var u = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "typescript": { "command": ["tls"], "settings": { "tsserver": { "fallbackPath": "/a" } } } } }
+    , "user");
+    defer u.deinit();
+    u.kind = .project;
+    u.trusted = false;
+    try u.apply(testing.allocator,
+        \\{ "language_servers": { "typescript": { "settings": { "tsserver": { "path": "/b" } } } } }
+    , "project");
+    try testing.expectEqual(null, u.language_servers[0].settings.?.object.get("tsserver").?.object.get("path"));
+}
+
+test "language_servers (#537 review): settings alone over a server turned off keep it off; an empty program with settings left out, the one below kept" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "language_servers": { "zig": null, "typescript": { "command": ["tls"] } } }
+    , "user");
+    defer c.deinit();
+    c.kind = .project;
+    try c.apply(testing.allocator,
+        \\{ "language_servers": { "zig": { "settings": { "a": 1 } }, "typescript": { "command": [""], "settings": { "b": 2 } } } }
+    , "project");
+    try testing.expectEqual(2, c.language_servers.len);
+    for (c.language_servers) |ls| {
+        if (std.mem.eql(u8, ls.language, "zig")) {
+            try testing.expectEqual(null, ls.command);
+            try testing.expectEqual(null, ls.pick);
+            try testing.expectEqual(null, ls.binary);
+            try testing.expectEqual(null, ls.settings);
+        } else try testing.expectEqualStrings("tls", ls.command.?[0]);
     }
 }
 
@@ -2680,6 +2859,19 @@ test "line_height (#502): a multiple of the font's height from 1 to 3, per langu
     defer d.deinit();
     try std.testing.expectEqual(1, d.options.line_height);
     try std.testing.expectEqual(1, d.lineHeightFor("markdown"));
+}
+
+test "panel.position (#495): bottom, left or right; anything else left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"panel.position\": \"right\" }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(PanelPosition.right, c.options.panel_position);
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var d = try Config.parse(gpa, "{ \"panel.position\": \"top\" }", "config.json");
+    defer d.deinit();
+    try std.testing.expectEqual(PanelPosition.bottom, d.options.panel_position);
 }
 
 test "diff.layout (#418): unified, split or guided; anything else left out" {

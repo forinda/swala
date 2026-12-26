@@ -92,7 +92,71 @@ pub const commands = [_]Spec{
         .in_fields = true,
         .keys = &.{"ctrl+k ctrl+w"},
     },
+    .{
+        .name = "close_saved_tabs",
+        .title = "Close Saved Tabs",
+        .description = "Close the editor group's tabs without unsaved edits; pinned tabs stay.",
+        .run = simple(tabs.closeSavedTabs),
+        .in_fields = true,
+    },
+    .{
+        .name = "keep_open",
+        .title = "Keep Open",
+        .description = "Make the preview tab, the explorer's file shown in passing, a tab for good.",
+        .run = simple(tabs.keepOpenTab),
+        .in_fields = true,
+        .keys = &.{"ctrl+k enter"},
+    },
+    .{
+        .name = "toggle_pin_tab",
+        .title = "Pin or Unpin Tab",
+        .description = "Pin the shown tab, or unpin it: pinned tabs come first, have no close button, stay through Close Others, to the Right, Saved and All, and are kept in the session.",
+        .run = simple(tabs.togglePinTab),
+        .in_fields = true,
+        .keys = &.{"ctrl+k shift+enter"},
+    },
+    .{
+        .name = "reveal_in_explorer",
+        .title = "Reveal in Explorer",
+        .description = "Show the explorer with the shown file's row selected.",
+        .run = simple(tabs.revealShownInExplorer),
+        .in_fields = true,
+    },
+    .{
+        .name = "move_to_group",
+        .title = null,
+        .description = "Move the shown tab into editor group `group` (1 to 4), or with 0 into a new group right of the active one, which gets the keys; a group left with no tab closes.",
+        .args = spec.schema(struct { group: u8 }),
+        .run = moveToGroup,
+        .in_fields = true,
+    },
+    .{
+        .name = "copy_breadcrumbs_path",
+        .title = "Copy Breadcrumbs Path",
+        .description = "Copy the shown file's path and the symbols around the caret (`src/a.zig > Parser > next`), from its language server's document symbols, once they come.",
+        .run = copyBreadcrumbs,
+    },
 };
+
+const tabs = @import("../view/tabs.zig");
+
+fn refused(a: std.mem.Allocator, why: []const u8) error{OutOfMemory}![]const u8 {
+    return std.json.Stringify.valueAlloc(a, .{ .refused = why }, .{});
+}
+
+fn moveToGroup(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 1) return error.BadArguments;
+    const g = c.args.get("group") orelse return error.BadArguments;
+    if (g != .integer or g.integer < 0 or g.integer > @import("../view/groups.zig").max) return error.BadArguments;
+    const why = try tabs.moveShownToGroup(v, @intCast(g.integer));
+    if (c.author != Buffer.local) spec.keepKeys(v);
+    return if (why) |w| try refused(c.arena, w) else null;
+}
+
+fn copyBreadcrumbs(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return if (try tabs.copyBreadcrumbs(v)) |w| try refused(c.arena, w) else null;
+}
 
 /// Ctrl+Tab walks the tabs used while Ctrl is held.
 fn keySwitchTab(v: *View, _: []const u8) Error!void {

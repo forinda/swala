@@ -179,7 +179,7 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
 /// `swala~1`) or stream (`:`), trailing dots and spaces (git's
 /// `is_ntfs_dotgit` and `is_hfs_dotgit`, for both names). `place` also
 /// compares each folder by inode with its parent's own two.
-fn guarded(part: []const u8) ?[]const u8 {
+pub fn guarded(part: []const u8) ?[]const u8 {
     var buf: [8]u8 = undefined;
     var n: usize = 0;
     // Dots and spaces not stored yet: dropped at the name's end.

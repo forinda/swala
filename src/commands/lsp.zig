@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Language servers (#482's area): definitions, hover, references, rename, actions, symbols, formatting.
+//! Language servers (#482's area): definitions, hover, references, rename, actions, symbols, formatting, the TypeScript version.
 
 const std = @import("std");
 const spec = @import("spec.zig");
@@ -72,7 +72,7 @@ pub const commands = [_]Spec{
     .{
         .name = "go_to_symbol",
         .title = "Go to Symbol in File",
-        .description = "Ask the file's language server for the file's symbols and list them in the palette; one chosen is shown.",
+        .description = "Open the palette with @ typed: the file's symbols, asked of its language server; one chosen is shown.",
         .run = simple(lsp_info.goToSymbol),
         .in_fields = true,
         .opens_palette = true,
@@ -81,7 +81,7 @@ pub const commands = [_]Spec{
     .{
         .name = "go_to_workspace_symbol",
         .title = "Go to Symbol in Workspace",
-        .description = "List the workspace's symbols in the palette, asking the file's language server as you type; one chosen opens.",
+        .description = "Open the palette with # typed: the workspace's symbols, asking the file's language server as you type; one chosen opens.",
         .run = simple(lsp_info.goToWorkspaceSymbol),
         .in_fields = true,
         .opens_palette = true,
@@ -109,6 +109,15 @@ pub const commands = [_]Spec{
         .run = formatSelection,
         .edits_text = true,
         .keys = &.{"ctrl+k ctrl+f"},
+    },
+    .{
+        .name = "select_typescript_version",
+        .title = "TypeScript: Select TypeScript Version…",
+        .description = "List the TypeScript versions this folder can use in the palette: swala's, the project's (node_modules/typescript) and TypeScript 7, the one in force marked; one chosen is written to the folder's .swala/config.json (a trusted folder's only) and its language servers start again with it. The status bar's TypeScript version opens it too.",
+        .run = simple(@import("../view/ts_version.zig").request),
+        .who = .person,
+        .in_fields = true,
+        .opens_palette = true,
     },
 };
 

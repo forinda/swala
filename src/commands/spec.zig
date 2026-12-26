@@ -26,6 +26,9 @@ pub const Error = Editor.Error || error{
     /// An untitled document (`save`): not saved; the window asks
     /// where, in the save dialog.
     Untitled,
+    /// The file shown isn't an image (`image_info`, #499), or isn't an
+    /// SVG (`image_toggle_text`).
+    NotAnImage,
 };
 
 /// Who may run a command other than the person at swala's window.
@@ -105,6 +108,8 @@ pub const Spec = struct {
 
 /// The keys moved back to the text after an agent's toggle or focus.
 pub fn keepKeys(v: *View) void {
+    // An editor group made or moved to by an agent doesn't take the keys.
+    v.group_focus = false;
     v.problems.focus_list = false;
     v.problems.give_back = false;
     v.explorer.focus_list = false;
@@ -148,6 +153,8 @@ pub fn find(comptime list: []const Spec, comptime name: []const u8) Spec {
 pub fn schema(comptime T: type) []const u8 {
     return switch (@typeInfo(T)) {
         .bool => "{\"type\":\"boolean\"}",
+        // Optional: left out (its default null); null itself isn't asked for.
+        .optional => |o| schema(o.child),
         .int => |i| if (i.signedness == .unsigned) "{\"type\":\"integer\",\"minimum\":0}" else "{\"type\":\"integer\"}",
         .@"enum" => "{\"enum\":" ++ enumList(std.meta.fieldNames(T)) ++ "}",
         .pointer => |p| if (T == []const u8) "{\"type\":\"string\"}" else if (p.size == .slice) "{\"type\":\"array\",\"items\":" ++ schema(p.child) ++ "}" else @compileError("no schema for " ++ @typeName(T)),

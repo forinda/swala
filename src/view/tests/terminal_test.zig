@@ -818,6 +818,26 @@ test "terminal (#311): the default profile's program, args and env reach the pty
     try std.testing.expectEqualStrings("Terminal 1: probe — ttl", termNode(&h).?.label);
 }
 
+test "terminal (#556 review): Open in Terminal's folder over the default profile's cwd" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "asked");
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const asked = pb[0..try tmp.dir.realPathFile(std.testing.io, "asked", &pb)];
+    const profiles = [_]Profile{.{ .name = "probe", .path = "/bin/sh", .args = &.{ "-c", "echo \"AT=$(pwd)\"; exec /bin/sh" }, .cwd = "/" }};
+    h.view.terminals.profiles = &profiles;
+    h.view.terminals.default_profile = "probe";
+    h.view.terminals.openIn(asked);
+    try h.frame();
+    try h.frame();
+    var want: [std.fs.max_path_bytes + 3]u8 = undefined;
+    try waitFor(&h, try std.fmt.bufPrint(&want, "AT={s}", .{asked}));
+}
+
 test "terminal (#311): a profile whose program isn't there is said; no shell starts in its place" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = std.testing.log_level;

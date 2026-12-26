@@ -88,17 +88,22 @@ pub const menus = [_]Menu{
     } },
     .{ .title = "&View", .items = &.{
         act("Command Palette", .open_palette),
+        sep,
         act("Explorer", .toggle_explorer),
         act("Source Control", .toggle_source_control),
         act("Plugins", .show_plugins),
         act("Outline", .toggle_outline),
         act("Run and Debug", .toggle_run_and_debug),
         act("Composer", .toggle_composer),
+        act("Secondary Side Bar", .toggle_secondary_side_bar),
+        sep,
         act("Panel", .toggle_panel),
+        act("Panel Position…", .move_panel),
         act("Problems", .toggle_problems),
         act("Output", .toggle_output),
         act("Debug Console", .toggle_debug_console),
         act("Terminal", .toggle_terminal),
+        sep,
         act("Color Theme…", .select_theme),
     } },
     .{ .title = "&Go", .items = &.{
@@ -160,6 +165,8 @@ pub const State = struct {
     terminal_shown: bool = false,
     /// The bottom panel shows (#369: View › Panel checked).
     panel_shown: bool = false,
+    /// The secondary side bar shows (#496).
+    secondary_shown: bool = false,
     /// The desktop has a file dialog (File › Open… enabled).
     can_open: bool = true,
     /// The text has the keys (Edit's text items act on it; else on the
@@ -268,7 +275,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
         var list: std.ArrayList(zui.widgets.MenuItem) = .empty;
         for (m.items) |it| {
             // The composer's only while one is on (#514).
-            if (it.entry) |e| if (e == .action and e.action == .toggle_composer and !state.composer) continue;
+            if (hidden(it, state)) continue;
             const out = try list.addOne(f.arena);
             out.* = .{ .label = it.label, .separator = it.separator };
             const e = it.entry orelse continue;
@@ -284,6 +291,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (e.action == .toggle_explorer) out.checked = state.explorer_shown;
                 if (e.action == .toggle_terminal) out.checked = state.terminal_shown;
                 if (e.action == .toggle_panel) out.checked = state.panel_shown;
+                if (e.action == .toggle_secondary_side_bar) out.checked = state.secondary_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
                 switch (e.action) {
                     .find_references => out.disabled = !state.references,
@@ -331,9 +339,27 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
         n.label = "More";
     };
     const c = choice orelse return null;
-    if (c.menu < shown) return menus[c.menu].items[c.item].entry;
+    if (c.menu < shown) return shownItem(menus[c.menu].items, c.item, state).entry;
     const sub = c.sub orelse return null;
-    return menus[shown + c.item].items[sub].entry;
+    return shownItem(menus[shown + c.item].items, sub, state).entry;
+}
+
+/// An item left out of its menu now.
+fn hidden(it: Item, state: State) bool {
+    const e = it.entry orelse return false;
+    return e == .action and e.action == .toggle_composer and !state.composer;
+}
+
+/// The `n`th item of `items` as shown, those left out not counted: the
+/// bar's index is into what it was given.
+fn shownItem(items: []const Item, n: usize, state: State) Item {
+    var k: usize = 0;
+    for (items) |it| {
+        if (hidden(it, state)) continue;
+        if (k == n) return it;
+        k += 1;
+    }
+    unreachable; // the bar chose among what it was given
 }
 
 test "every item is a separator or does something, with a label" {

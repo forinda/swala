@@ -38,8 +38,9 @@ with its description and a JSON Schema of its arguments.
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `peek_definition`, `show_hover` | Ask the language server; `peek_definition` shows the definition's lines in a panel below the caret's line |
 | `pipe_selections`, `pipe_result` | Each selection run through a program (`argv`, no shell: quotes group words, nothing expands) and replaced by its output, or with `filter` kept only where it exits 0; one undo step, a selection edited meanwhile skipped, at most 8 programs at once, 5 s each. Off unless config.json's `pipe` is `user` (the window) or `agents` (agents and remote clients too). Without `argv` the window asks for the command line. `pipe_result`: what the last run replaced, kept, dropped, skipped and why any failed |
-| `go_to_line` | The palette on a field for a line, and a column after a colon (`12:5`); Enter moves the caret there. Lines and columns count from 1, a column in characters; past the end goes to the last line or the line's end |
-| `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline` | The call's signature above the caret, the file's or the workspace's symbols in the palette, the Outline in the side bar |
+| `go_to_line` | The palette with `:` typed, for a line and a column after a colon (`:12:5`): the line shown as you type, Enter moves the caret there. Lines and columns count from 1, a column in characters; past the end goes to the last line or the line's end |
+| `trigger_signature_help`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline` | The call's signature above the caret, the file's or the workspace's symbols in the palette (with `@` or `#` typed), the Outline in the side bar |
+| `select_typescript_version` | The TypeScript versions this folder can use, in the palette: swala's (typescript-language-server with the TypeScript it brings), the project's (`node_modules/typescript`: its tsserver through typescript-language-server for TypeScript 6 and older, its native `tsc --lsp` (npm's `@typescript/typescript-<system>` package, no Node.js) from 7) and TypeScript 7 (swala's native `tsc`), the one in force marked. One chosen is written into the folder's `.swala/config.json` (`language_servers` for TypeScript, TSX, JavaScript and JSX), only in a trusted folder (the person's alone: it picks a program), and the servers start again with it. TypeScript: Select TypeScript Version… in the palette; the status bar's TypeScript version opens it too |
 | `format_document`, `format_selection` | The file formatted by its language's formatter (a plugin's, else the server's), or the selection by its server, in one undo step of the author that asked |
 | `find_references`, `rename_symbol`, `code_actions` | Where what's at the caret is used (the References list), rename it across files (a prompt for the new name), the server's fixes and refactors there (a menu) |
 | `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
@@ -53,6 +54,8 @@ with its description and a JSON Schema of its arguments.
 | `revert_change` | The change against HEAD at the caret (in the diff view or Review Changes, the selected row's) back to HEAD's lines, unsaved; undo brings it back |
 | `markdown_preview` | The shown Markdown file's preview in a new editor group right of the text: it follows the text's edits and scroll; a click on a block puts the caret on its line; links open (web and mail through the desktop, `#heading` scrolls, other paths open beside the document in swala); images only from local files beside the document, so nothing is fetched; HTML shown as text. In the palette as "Open Markdown Preview to the Side" |
 | `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
+| `image_toggle_text` | The SVG image shown as its text (its source, colored), or as its picture again; other images have no text. In the palette as "Image: Open as Text" while an SVG shows; the image's Open as Text button |
+| `image_info` | The image shown, as JSON: its format, width and height, bytes, zoom, whether it's fitted or still decoding, and why it can't be shown; for agents, not in the palette |
 | `notebook_toggle_json` | The shown notebook (`.ipynb`) as its cells, or as its JSON text; in the palette as "Notebook: Show as JSON or Cells" |
 | `notebook_cells` | The shown notebook's cells as JSON: `kind`, `id`, `source`, `execution_count`, `run`, `outputs` (`kind`, stream `name`, `text`, `image` type), and `selected` and `editing` |
 | `notebook_select_cell`, `notebook_next_cell`, `notebook_previous_cell` | Select cell `index` (from 0), the next, the previous |
@@ -76,6 +79,7 @@ with its description and a JSON Schema of its arguments.
 | `window_zoom_in`, `window_zoom_out`, `window_zoom_reset` | The whole window a 10% step bigger or smaller (50% to 300%), or back to `window_zoom`; for this run, config.json unchanged |
 | `toggle_panel`, `focus_problems`, `focus_explorer` | The bottom panel shown on the tab shown last, or hidden; the problems or the explorer shown and focused |
 | `toggle_maximized_panel` | The bottom panel given the text's room, or giving it back (shown on its last tab when hidden) |
+| `move_panel` | The panel at `position`: `bottom`, `left` or `right` of the editor, written as `panel.position` in your config.json; with none, the palette lists the three (View › Panel Position…; an agent or remote client names one) |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
@@ -87,15 +91,28 @@ with its description and a JSON Schema of its arguments.
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `close_other_tabs` | Close every tab of the editor group but the one shown |
 | `close_tabs_to_right` | Close the tabs right of the one shown |
-| `close_all_tabs` | Close every tab of the editor group |
+| `close_all_tabs` | Close every tab of the editor group; pinned tabs stay |
+| `close_saved_tabs` | Close the editor group's tabs without unsaved edits; pinned tabs stay |
+| `keep_open` | Make the preview tab a tab for good |
+| `toggle_pin_tab` | Pin the shown tab, or unpin it: first in the row, no close button, left by the closes, kept in the session |
+| `reveal_in_explorer` | Show the explorer with the shown file's row selected |
+| `move_to_group` | Move the shown tab into editor group `group` (1 to 4), or 0 a new group to the right |
+| `copy_breadcrumbs_path` | Copy the shown file's path and the symbols around the caret, from its language server |
 | `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
 | `reopen_closed_tab` | Open again the file whose tab was closed last |
 | `new_file` | An untitled file in a new tab; saving it asks where |
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `toggle_secondary_side_bar` | Show or hide the secondary side bar, right of the editor (View › Secondary Side Bar); hidden, the text gets the keys; whether it shows and its width come back with the folder |
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |
+| `reveal_in_file_manager`, `open_in_terminal`, `find_in_folder` | The file or folder in the desktop's file manager; a new terminal in the folder (or the file's folder); project search with its files field set to that folder (Open in Terminal is the person's alone). Each takes `path` (from the folder open, or absolute inside it), else the explorer's selected row while it has the keys, else the file shown |
+| `open_changes`, `mention_in_composer` | The file with its diff against HEAD; the file or folder as an @-mention in the composer's message (`path` as above) |
+| `cut_file`, `copy_file`, `paste_file` | Take a file or folder, then move or copy it into a folder (`path` as above, a file's folder for Paste); a name taken there asks Replace (what was there goes to the trash) or Keep Both ("name copy.txt"); a move carries its open tabs, breakpoints and language servers along. An agent's only in a trusted folder |
+| `copy_path`, `copy_relative_path` | Copy the absolute path, or the path from the folder open |
+| `rename_file` | Rename a file or folder to `name` (none: the explorer's name field asks); its open tabs, breakpoints and language servers follow. An agent's only in a trusted folder |
+| `delete_file` | Move a file or folder to the trash, asked first; its tabs close. Refused while an open file inside has unsaved edits, or when the trash is on another disk. An agent's only in a trusted folder |
 | `switch_branch` | Show Source Control's branch picker: switch to a branch (refused when your changes would be lost), make one from the current branch, rename, delete or fast-forward one |
 | `fetch` | Fetch every remote of the folder's Git repository in the background (HTTPS through git's credential helpers, SSH through your `ssh`): its branches updated under `refs/remotes/<remote>/` as its refspecs say, a branch that isn't a fast-forward only where the refspec has `+`; tags pointing at what's fetched come too (never moved once here), deleted branches are pruned when `fetch.prune` or `remote.<name>.prune` says so, and a remote on this machine (a path, `file://`) is reached through git's own `git-upload-pack`, only from a trusted folder (its hooks and config would run); the status bar says how it's going (pressed, it cancels) and a notice what moved. Git: Fetch in the palette, Fetch in Source Control; an agent or `--remote` client may run it only in a trusted folder |
 | `push` | Push the branch checked out to its upstream in the background (a pack written by swala, its objects delta-compressed as git's are, over HTTPS or SSH), refused in words when the remote's branch has commits yours doesn't (pull first), when a hook or a protected branch refuses it (its own message); a branch with no upstream is published: pushed under its name to its remote (origin) and made to track it. Where a branch with an upstream goes follows git's `push.default` (`simple`, git's default: to its upstream only when that has its name, else refused, saying so; `upstream`; `current`; `nothing` refuses; Sync's push follows it too), and git's `push.pushOption`s are sent when the remote takes push options; both read from your git config files and the repository's (its `push.pushOption` only once the folder is trusted). Git: Push in the palette, Push or Publish Branch in Source Control; an agent or `--remote` client may run it only in a trusted folder |
@@ -124,7 +141,7 @@ with its description and a JSON Schema of its arguments.
 | `trust_folder` | Trust the folder open: its own settings that run programs (`.swala/config.json`'s `language_servers`, `plugins`, `env`; and the folder's own shell environment) apply, now and next time. Only from swala's window (palette, keys); agents are refused |
 | `restrict_folder` | Take back the folder open's trust: its own settings that run programs are left out |
 | `open_file` | The desktop's open dialog (xdg-desktop-portal); each file chosen opens in a tab |
-| `quick_open` | The palette of the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab |
+| `quick_open` | The palette on the project's files (ignore rules apply), matched as typed; the one chosen opens in a tab. A prefix typed first switches its list: `>` commands, `:` a line, `@` the file's symbols, `#` the workspace's, `?` the prefixes |
 | `set_option` | Set a setting while swala runs (`name`, `value`) |
 
 ## Driving it from outside
@@ -145,5 +162,5 @@ The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_co
 `author` (a number: an agent's edits are its own, undone separately from yours), and `info`: the running swala's rows
 of `swala --info`, each `{"key", "label", "value"}`. Any program can speak it. A few
 commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
-`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel` and
+`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `open_in_terminal`, `toggle_panel` and
 `toggle_maximized_panel` (a terminal is a shell taking the keys, and the panel may come back on it).

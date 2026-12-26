@@ -926,3 +926,23 @@ test "composer (#518 review): @selection and @problems only from files inside th
         if (b.resource) |res| try testing.expect(std.mem.indexOf(u8, res.text, "TOPSECRET") == null);
     }
 }
+
+test "composer (#556 review): Mention in Composer after a word puts a space first; a path with a space is the file it names" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.p.tmp.dir.createDirPath(testing.io, "src");
+    try r.p.tmp.dir.writeFile(testing.io, .{ .sub_path = "src/a b.txt", .data = "spaced\n" });
+    try r.opened();
+    const cm = r.h.view.composer.?;
+    r.h.w.inject(.{ .text = .init("Review") });
+    try r.frames(2);
+    try composer.mentionPath(&r.h.view, "src/a b.txt");
+    try r.frames(2);
+    try testing.expect(std.mem.startsWith(u8, cm.input.items, "Review @"));
+    const blocks = try composer.mentionBlocks(&r.h.view, cm, r.a(), cm.input.items);
+    try testing.expectEqual(1, blocks.len);
+    const uri = if (blocks[0].uri) |u| u else blocks[0].resource.?.uri;
+    try testing.expect(std.mem.endsWith(u8, uri, "/src/a%20b.txt"));
+}

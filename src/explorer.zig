@@ -75,6 +75,19 @@ pub const Explorer = struct {
     /// it soon after is a double click (#142).
     last_press: ?struct { node: usize, ms: i64 } = null,
     naming: ?Naming = null,
+    /// Rename's field submitted (#531): the path and the new name, for
+    /// the view to do (`file_menu.renamed`), the field left open until
+    /// it's done or refused (`Naming.why`).
+    rename_wanted: ?struct { from: []const u8, name: []const u8 } = null,
+    /// Whether the tree had the keys when last built (#531: a command
+    /// acts on its selected row then).
+    has_keys: bool = false,
+    /// The rows as last built: the first one drawn, its top, the rows'
+    /// height and where they end, for a press's row (`rowAtY`).
+    first_row: usize = 0,
+    first_y: f32 = 0,
+    row_h: f32 = 0,
+    rows_end: f32 = 0,
     /// The last press below the rows, for a double click there.
     last_empty_ms: i64 = std.math.minInt(i64) / 2,
     label_buf: [256]u8 = undefined,
@@ -251,6 +264,8 @@ pub const Explorer = struct {
         };
         var l = try zui.widgets.beginList(f, @src(), rect, e.rows.items.len, &e.selected, .{ .label = "Explorer", .tree = true });
         e.list_id = l.id;
+        e.has_keys = if (f.input) |in| in.focused == l.id else false;
+        e.row_h = 0;
         if (e.focus_list) {
             f.focus(l.id);
             e.focus_list = false;
@@ -261,6 +276,11 @@ pub const Explorer = struct {
             return err;
         }) |row| {
             rows_end = @max(rows_end, row.rect.y + row.rect.h);
+            if (e.row_h == 0) {
+                e.first_row = row.index;
+                e.first_y = row.rect.y;
+                e.row_h = row.rect.h;
+            }
             const n = e.nodes.items[e.rows.items[row.index]];
             const name = e.labelOf(row.index);
             f.semantics.nodes.items[row.node].label = name;
@@ -296,6 +316,7 @@ pub const Explorer = struct {
             try zui.widgets.label(f, .{ .x = x, .y = content.y, .w = @max(0, end - x), .h = content.h }, name, .{ .color = color });
         }
         const r = try l.end();
+        e.rows_end = rows_end;
         // A double click below the rows: New File at the root (#355).
         for (f.events) |ev| if (ev == .pointer_button and ev.pointer_button.pressed and ev.pointer_button.button == .left) {
             const b = ev.pointer_button;
@@ -340,7 +361,7 @@ pub const Explorer = struct {
         const s = f.scale;
         const pad = @round(8 * s);
         const label = n.label(&e.label_buf);
-        const opts: ws.FieldOptions = .{ .hint = "Enter makes it, Escape cancels. Slashes make folders.", .@"error" = n.why };
+        const opts: ws.FieldOptions = .{ .hint = if (n.renaming) "Enter renames it, Escape cancels." else "Enter makes it, Escape cancels. Slashes make folders.", .@"error" = n.why };
         const w = @max(0, rect.w - 2 * pad);
         const fc = try ws.fieldContent(f, label, try ws.fixedContent(f, w, ws.controlHeight(f)), opts);
         const h = @ceil(fc.height(fc.ctx, w));
@@ -360,6 +381,9 @@ pub const Explorer = struct {
         if (escape) {
             e.cancelNew(gpa);
             e.focus_list = true;
+        } else if (res.submitted and n.renaming) {
+            n.why = @import("file_ops.zig").refusal(n.text.items);
+            if (n.why == null) e.rename_wanted = .{ .from = n.parent.items, .name = n.text.items };
         } else if (res.submitted) {
             n.why = refusal(n.text.items);
             if (n.why == null) if (io) |io_| {
@@ -469,6 +493,9 @@ pub const Explorer = struct {
         why: ?[]const u8 = null,
         /// The field takes the keys in its first frame.
         focus: bool = true,
+        /// Rename (#531): `parent` is the path renamed, `text` its new
+        /// name.
+        renaming: bool = false,
 
         fn deinit(n: *Naming, gpa: std.mem.Allocator) void {
             n.parent.deinit(gpa);
@@ -477,6 +504,7 @@ pub const Explorer = struct {
 
         /// The field's label: "New file in src", in `buf`.
         pub fn label(n: *const Naming, buf: []u8) []const u8 {
+            if (n.renaming) return std.fmt.bufPrint(buf, "Rename {s}", .{n.parent.items}) catch "Rename";
             const what = if (n.kind == .file) "New file in " else "New folder in ";
             const where = if (n.parent.items.len == 0) "the folder's root" else n.parent.items;
             return std.fmt.bufPrint(buf, "{s}{s}", .{ what, where }) catch what;
@@ -569,8 +597,32 @@ pub const Explorer = struct {
         e.naming = n;
     }
 
+    /// The row at `y` (as last built), or null below the rows.
+    pub fn rowAtY(e: *const Explorer, y: f32) ?usize {
+        if (e.row_h <= 0 or y < e.first_y or y >= e.rows_end) return null;
+        const k = e.first_row + @as(usize, @intFromFloat((y - e.first_y) / e.row_h));
+        return if (k < e.rows.items.len) k else null;
+    }
+
+    /// The selected row's path from the root ("" the root's row).
+    pub fn selectedPath(e: *const Explorer) ?[]const u8 {
+        const k = e.nodeAt(e.selected) orelse return null;
+        return e.nodes.items[k].path;
+    }
+
+    /// Rename started on `path` (#531): the field above the tree with
+    /// its name, the name before its extension selected.
+    pub fn startRename(e: *Explorer, gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}!void {
+        var n: Naming = .{ .kind = .file, .renaming = true };
+        errdefer n.deinit(gpa);
+        try n.parent.appendSlice(gpa, path);
+        try n.text.appendSlice(gpa, std.fs.path.basename(path));
+        e.cancelNew(gpa);
+        e.naming = n;
+    }
+
     /// A file or folder made, its folders opened and its row selected.
-    fn revealPath(e: *Explorer, gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}!void {
+    pub fn revealPath(e: *Explorer, gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}!void {
         for (e.nodes.items) |*n| {
             if (n.folder and n.path.len > 0 and n.path.len < path.len and path[n.path.len] == '/' and std.mem.startsWith(u8, path, n.path)) n.open = true;
         }

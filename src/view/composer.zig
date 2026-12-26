@@ -219,11 +219,29 @@ fn closePick(p: *Pick) void {
 
 /// The word `at..end` replaced by the chosen name, and a space unless
 /// one follows; the caret after it. The name kept as a chip.
-fn insertPick(v: *View, cm: *Composer, at: usize, end: usize, slash: bool, name: []const u8) !void {
+fn insertPick(v: *View, cm: *Composer, at_in: usize, end_in: usize, slash: bool, name: []const u8) !void {
     const gpa = v.editor.gpa;
-    const tok = try std.fmt.allocPrint(gpa, "{c}{s}", .{ @as(u8, if (slash) '/' else '@'), name });
+    // A path's spaces and `%` percent-encoded (#556 review): a mention is
+    // one word, read back by `mentionBlocks`.
+    var tok_list: std.ArrayList(u8) = .empty;
+    errdefer tok_list.deinit(gpa);
+    try tok_list.append(gpa, if (slash) '/' else '@');
+    for (name) |ch| switch (ch) {
+        ' ', '\t', '\r', '\n', '%' => try tok_list.print(gpa, "%{X:0>2}", .{ch}),
+        else => try tok_list.append(gpa, ch),
+    };
+    const tok = try tok_list.toOwnedSlice(gpa);
     var owned = true;
     defer if (owned) gpa.free(tok);
+    var at = at_in;
+    var end = end_in;
+    // Glued to a word before it (#556 review): a space first, so it's a
+    // mention of its own.
+    if (at > 0 and std.mem.indexOfScalar(u8, " \t\r\n", cm.input.items[at - 1]) == null) {
+        try cm.input.insert(gpa, at, ' ');
+        at += 1;
+        end += 1;
+    }
     const spaced = end < cm.input.items.len and std.mem.indexOfScalar(u8, " \t\r\n", cm.input.items[end]) != null;
     try cm.input.replaceRange(gpa, at, end - at, tok);
     if (!spaced) try cm.input.insert(gpa, at + tok.len, ' ');
@@ -239,6 +257,22 @@ fn insertPick(v: *View, cm: *Composer, at: usize, end: usize, slash: bool, name:
     // Tab (or a click on a row) may have moved the focus: back to the box.
     cm.focus_input = true;
     closePick(&cm.pick);
+}
+
+/// `%XX` in a mention's path back to its byte; anything else as it is.
+fn percentDecoded(a: std.mem.Allocator, t: []const u8) ![]const u8 {
+    if (std.mem.indexOfScalar(u8, t, '%') == null) return t;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < t.len) : (i += 1) {
+        if (t[i] == '%' and i + 2 < t.len) if (std.fmt.parseInt(u8, t[i + 1 .. i + 3], 16)) |b| {
+            try out.append(a, b);
+            i += 2;
+            continue;
+        } else |_| {};
+        try out.append(a, t[i]);
+    }
+    return out.items;
 }
 
 /// `file://` and `path` with what a URI can't hold percent-encoded.
@@ -297,10 +331,11 @@ pub fn mentionBlocks(v: *View, cm: *Composer, a: std.mem.Allocator, body: []cons
             const rows = try pp.collect(a, docs.items);
             try out.append(a, .{ .text = try std.fmt.allocPrint(a, "The open files' problems:\n{s}", .{try pp.json(a, rows)}) });
         } else {
-            if (!v.hasProject() or std.fs.path.isAbsolute(name)) continue;
+            const rel = try percentDecoded(a, name);
+            if (!v.hasProject() or std.fs.path.isAbsolute(rel)) continue;
             const files = v.files orelse continue;
             const t = if (cm.tracker) |*x| x else continue;
-            const path = try std.fs.path.join(a, &.{ v.project.root, name });
+            const path = try std.fs.path.join(a, &.{ v.project.root, rel });
             const room = @min(max_embed, max_embed_total - total);
             switch (try fs.mention(t, files, a, v.project.root, path, embed, room)) {
                 .embed => |e| {
@@ -346,6 +381,10 @@ pub const Write = struct {
 
 /// A composer: its session and what the view keeps.
 pub const Composer = struct {
+    /// The message box, and the frame it was laid out in: a drop's
+    /// mentions land there (#542).
+    box_rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    box_serial: u64 = 0,
     session: Session,
     /// Which of `Config.composers` runs (or will).
     backend: usize = 0,
@@ -502,6 +541,16 @@ pub fn show(v: *View) error{OutOfMemory}!void {
     v.hideSideViews();
     v.composer_shown = true;
     (try of(v)).focus_input = true;
+}
+
+/// `@<rel>` put in the box at its caret as a chip, the composer shown
+/// (#531's Mention in Composer).
+pub fn mentionPath(v: *View, rel: []const u8) !void {
+    try show(v);
+    if (!available(v)) return;
+    const cm = try of(v);
+    const at = @min(cm.pick.caret, cm.input.items.len);
+    try insertPick(v, cm, at, at, false, if (rel.len == 0) "." else rel);
 }
 
 /// Whether the agent's session still runs where it may: the folder it
@@ -1468,7 +1517,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: Rect) !void {
     if (cm.history == null) cm.history = .init(v.editor.gpa);
     const label = try std.fmt.allocPrint(f.arena, "Message {s}", .{title});
     if (cm.pick.stale) try findChips(&cm.pick, v.editor.gpa, cm.input.items);
-    const box = try w.textArea(f, @src(), .{ .x = rect.x + pad, .y = bottom, .w = rect.w - 2 * pad, .h = box_h }, v.editor.gpa, &cm.input, .{
+    cm.box_rect = .{ .x = rect.x + pad, .y = bottom, .w = rect.w - 2 * pad, .h = box_h };
+    cm.box_serial = f.serial;
+    const box = try w.textArea(f, @src(), cm.box_rect, v.editor.gpa, &cm.input, .{
         .label = label,
         .placeholder = try std.fmt.allocPrint(f.arena, "{s} (Enter to send, Shift+Enter for a new line)", .{label}),
         .max_len = Session.max_prompt,

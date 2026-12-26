@@ -81,6 +81,36 @@ it's used, at most 1 MiB; one that isn't JSON is refused with its line and colum
 left out. A folder's configurations name programs to run: they start only once you trust the folder (listed meanwhile
 as "Needs a trusted folder"). A plugin's own configurations (Debug the file) start either way.
 
+### JSON schemas
+
+With the built-in JSON plugin's server installed ([Plugins › Built-in plugins](plugins.md#built-in-plugins)), a
+`.json` or `.jsonc` file is checked against its schema, and its completion and hover come from it. The schema is the
+file's own `$schema`, else the `json.schemas` entries whose globs match the file:
+
+```jsonc
+"json.schemas": {
+  "*.app.json": "https://example.com/app.schema.json",   // a glob without / matches the name anywhere
+  "config/settings.json": "file:///home/me/code/app/schemas/settings.json"
+}
+```
+
+swala's own files have swala's schemas when they don't name one: `config.json` (every setting, its description and
+default), `keymap.json` (every command a key can run), a plugin's `plugin.json`, `.swala/launch.json` and theme files.
+
+swala fetches every schema the server needs; the server fetches none itself:
+
+- `https:` and `http:` only in a trusted folder: opening a file whose `$schema` names a URL would otherwise make swala
+  reach any address. In a folder not trusted, the file's `$schema` shows the error "Remote schemas are fetched only in
+  a trusted folder" in the Problems panel; trusting the folder fetches it. A trusted folder's files can reach
+  addresses on your network, as its language servers can.
+- Not while a file from outside the folder is open on the JSON server: the server doesn't say which file asked, and
+  that file has no trust of its own.
+- At most 8 MiB, 15 s to connect, a minute in all; redirects followed at most 5 times, never from `https:` to `http:`. A failure is
+  said at the file's `$schema` in the Problems panel ("Fetching the schema failed: HTTP 404").
+- Kept a day in `~/.cache/swala/schemas/` (`$XDG_CACHE_HOME/swala/schemas`), at most 256; an older copy is still
+  used when fetching it again fails.
+- `file:` only inside the folder open or a plugins folder, links resolved first.
+
 ## config.json
 
 `~/.config/swala/config.json` (`$XDG_CONFIG_HOME/swala/config.json` when that's set). Every setting is optional;
@@ -125,6 +155,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "conceal": true,                     // .env values as bullets until shown
   "inlay_hints": true,                 // language servers' type and parameter hints
   "diff.layout": "unified",            // the diff view's: unified, split or guided (its switch writes it)
+  "panel.position": "bottom",          // the panel's place: bottom, left or right of the editor (move_panel writes it)
   "git.autofetch": false,              // true: fetch every remote every 3 minutes while a trusted repository folder is open
   "explorer.git_status": true,         // explorer rows colored and lettered by their Git status, folders holding changes colored
   "languages": { "markdown": { "tab_width": 2, "line_height": 1.6 } },
@@ -162,7 +193,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `linters` | none | Plugins' linters per language: `false` runs none, a list of names (or `<plugin>:<name>`) only those |
 | `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
-| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`). A plugin's add-on servers (Emmet's) run beside the one set here ([Plugins](plugins.md)) |
+| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); a layer's `settings` alone (or `binary` alone) is laid over the server set below it: `settings` merged key by key (`"typescript": { "settings": { "tsserver": { "path": "…" } } }`), a `binary` replacing the one below whole (repeat its `path`, `args` and `env`); settings alone over a server turned off leave it off; a change to a server's command or settings starts it again; `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`), or `server` in an object with `settings` or `binary` laid on it (`{ "server": "rust:rust-analyzer", "settings": {…} }`). A plugin's add-on servers (Emmet's) run beside the one set here ([Plugins](plugins.md)) |
 | `plugins` | `{ "disabled": [], "enabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `enabled`: plugins that are off by default turned on (Claude's composer); `disabled` wins; both lists are read from your settings, else the machine's, never a folder's; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions ([Plugins](plugins.md)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 

@@ -353,3 +353,78 @@ test "#262 (#332 review): leaving the window in another folder takes that folder
     try r.frame();
     try testing.expectEqual(1, (try watched(&r))[0]);
 }
+
+test "#347 review: @ again after an edit asks the file's symbols again (their places moved)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    r.key(.o, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.answer("textDocument/documentSymbol", symbols);
+    const first = (try r.last("textDocument/documentSymbol")).object.get("id").?.integer;
+    r.key(.escape, .{});
+    try r.frame();
+    try r.view.runLocal(.{ .select = .{ .tail = 0, .head = 0 } });
+    r.w.inject(.{ .text = .init("\n\n") });
+    try r.frame();
+    r.key(.o, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try r.frame();
+    try testing.expect((try r.last("textDocument/documentSymbol")).object.get("id").?.integer != first);
+}
+
+test "#556 review: the file's symbols asked again when @ opens after a request that failed" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    r.key(.o, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    const id = (try r.last("textDocument/documentSymbol")).object.get("id").?.integer;
+    try r.fake.send(try std.fmt.allocPrint(r.arena.allocator(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32603,\"message\":\"busy\"}}}}", .{id}));
+    try r.frame();
+    try r.frame();
+    const asked = r.count("textDocument/documentSymbol");
+    r.key(.escape, .{});
+    try r.frame();
+    r.key(.o, .{ .ctrl = true, .shift = true });
+    try r.frame();
+    try testing.expectEqual(asked + 1, r.count("textDocument/documentSymbol"));
+    try r.answer("textDocument/documentSymbol", symbols);
+    try testing.expect(hasLabel(&r, "S"));
+}
+
+test "#556 review: # then @ while the workspace's are asked: the file's asked at once" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    r.key(.t, .{ .ctrl = true });
+    try r.frame();
+    try testing.expectEqual(1, r.count("workspace/symbol"));
+    // The query's # made @, the workspace's still unanswered.
+    r.key(.home, .{});
+    r.key(.delete, .{});
+    r.w.inject(.{ .text = .init("@") });
+    try r.frame();
+    try r.frame();
+    try testing.expectEqual(1, r.count("textDocument/documentSymbol"));
+}
+
+test "#556 review: Copy Breadcrumbs Path from symbols asked before an edit isn't copied" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.initWith(source, caps);
+    defer r.deinit();
+    try r.view.runLocal(.{ .select = .{ .tail = 26, .head = 26 } });
+    try r.frame();
+    try harness.runJsonForTest(&r.view, "{\"copy_breadcrumbs_path\": {}}");
+    try r.frame();
+    try r.view.runLocal(.{ .insert = .{ .text = "\n\n\n\n\n" } });
+    try r.frame();
+    try r.answer("textDocument/documentSymbol", symbols);
+    try r.frame();
+    try testing.expect(r.w.clipboard() == null);
+    try testing.expect(std.mem.indexOf(u8, r.view.notice.text(), "changed") != null);
+}

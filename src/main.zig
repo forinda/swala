@@ -504,6 +504,19 @@ pub fn main(init: std.process.Init) !u8 {
     if (plugin.userRoot(&runtimes_buf, s.places)) |plugins_dir| if (std.fs.path.dirname(plugins_dir)) |data| {
         servers.runtimes = std.fmt.bufPrint(runtimes_buf[plugins_dir.len..], "{s}/runtimes", .{data}) catch null;
     };
+    // #505: schemas fetched from the web kept in the cache folder; a
+    // `file:` schema read in the plugins' folders too.
+    var schema_cache_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (startup.cacheDir(&schema_cache_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |c|
+        servers.schema_cache = std.fmt.bufPrint(schema_cache_buf[c.len..], "{s}/schemas", .{c}) catch null;
+    var share_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer share_arena.deinit();
+    {
+        const rs = try plugin.roots(share_arena.allocator(), s.places);
+        const paths = try share_arena.allocator().alloc([]const u8, rs.len);
+        for (rs, paths) |r, *o| o.* = r.path;
+        servers.schema_share = paths;
+    }
     defer servers.deinit();
     const probe: ?*env_probe.Probe = if (env_probe.wanted(io, env)) env_probe.Probe.start(gpa, io, env.get("SHELL").?, env.get("HOME") orelse "/", env, env_probe.timeout_ms, nowMs(io), .{ .ctx = &ui, .call = struct {
         fn call(ctx: *anyopaque) void {
@@ -742,6 +755,8 @@ const App = struct {
     families: ?[]const @import("settings_window.zig").Family = null,
     /// The document's language, for its tab width.
     language: ?[]const u8,
+    /// `panel.position` as `apply` last copied it into the view (#495).
+    panel_seen: ?configMod.PanelPosition = null,
     watch: ?*Watch = null,
     /// keymap.json's.
     watch_keys: ?*Watch = null,
@@ -944,6 +959,9 @@ const App = struct {
         const trust_changed = v.trust_changed;
         v.trust_changed = false;
         if (!same) {
+            // Another folder: its panel position in force whatever was
+            // moved in the last (#556 review).
+            app.panel_seen = null;
             app.project.deinit(app.io, app.gpa);
             if (now) |r| {
                 app.project.root = try app.gpa.dupe(u8, r);
@@ -954,6 +972,7 @@ const App = struct {
             }
         }
         app.project.trusted = if (now) |r| v.trusts(r) else false;
+        if (app.servers) |sv| sv.trusted = app.project.trusted; // #505: remote schemas
         if (app.spawner) |sp| sp.root = app.project.root;
         // The folder's own environment (#150): read when trusted, gone
         // when not.
@@ -1149,6 +1168,7 @@ const App = struct {
             error.BadArguments => "arguments that don't fit the command (list_commands has their schema)",
             error.NotSaved => "not saved (see swala's log)",
             error.Untitled => "untitled: not saved; swala's window asks where to save it",
+            error.NotAnImage => "the file shown isn't an image (an SVG, for image_toggle_text)",
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",
@@ -1171,6 +1191,12 @@ const App = struct {
     }
 
     fn apply(app: *App) !void {
+        // The panel's place copied only when the config's changes (#495
+        // review): a move since, saved or not, outlives files shown.
+        if (app.panel_seen != app.config.options.panel_position) {
+            app.panel_seen = app.config.options.panel_position;
+            app.view.dock.position = app.config.options.panel_position;
+        }
         var o = app.config.options;
         o.tab_width = app.config.tabWidthFor(app.language);
         o.line_height = app.config.lineHeightFor(app.language);
@@ -1297,6 +1323,12 @@ const App = struct {
         try app.takeThemePick();
         try app.takeFontPick();
         try app.takeUse();
+        // The view wrote settings (#537: a TypeScript version): read again,
+        // the servers started anew where they changed.
+        if (app.view.settings_wrote) {
+            app.view.settings_wrote = false;
+            try app.reload();
+        }
         // A plugin installed from the suggestion bar: used at once (#100).
         if (app.view.suggestion.changed) {
             app.view.suggestion.changed = false;
@@ -1523,6 +1555,27 @@ const App = struct {
         if (app.view.aboutShownAnywhere()) try app.fillAbout(f);
         try app.view.build(f);
         app.saveDiffLayout();
+        app.savePanelPosition();
+    }
+
+    /// `move_panel` moved the panel (#495): kept as `panel.position` in
+    /// the user's config.json; in force now unless a folder sets its own.
+    fn savePanelPosition(app: *App) void {
+        if (!app.view.panel_moved) return;
+        app.view.panel_moved = false;
+        const p = app.view.dock.position;
+        var buf: [16]u8 = undefined;
+        const value = std.fmt.bufPrint(&buf, "\"{t}\"", .{p}) catch unreachable;
+        @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "panel.position", value) catch |e| {
+            std.log.scoped(.swala).warn("panel.position not written: {t}", .{e});
+            return app.view.say(.warning, "The panel moved, but config.json couldn't be written ({t}): it's back where it was next time.", .{e});
+        };
+        if (layoutAbove(app.config.from.panel_position)) {
+            app.view.say(.info, "This folder sets its own panel position: written for other folders.", .{});
+        } else {
+            app.config.options.panel_position = p;
+            app.panel_seen = p;
+        }
     }
 
     /// The diff view's layout switch moved (#418): kept as `diff.layout`
@@ -2222,6 +2275,73 @@ test "the diff layout picked is in force at once, before config.json is read aga
     try std.testing.expectEqual(configMod.DiffLayout.guided, config.options.diff_layout);
 }
 
+test "move_panel (#495): the position written to the user's config.json and in force at once" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    view.movePanel(.left);
+    app.savePanelPosition();
+    // A file shown after: the move kept (the config's copied only when it changes).
+    try app.apply();
+    try std.testing.expectEqual(configMod.PanelPosition.left, view.dock.position);
+    try std.testing.expect(!view.panel_moved);
+    try std.testing.expectEqual(configMod.PanelPosition.left, config.options.panel_position);
+    var buf: [256]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"panel.position\": \"left\"") != null);
+}
+
+test "move_panel (#556 review): a move in a folder that sets its own position doesn't follow into another folder setting the same" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "a", "b" }) |d| {
+        var pb: [32]u8 = undefined;
+        const sub = try std.fmt.bufPrint(&pb, "{s}/.swala", .{d});
+        try tmp.dir.createDirPath(io, sub);
+        const file = try std.fmt.bufPrint(&pb, "{s}/.swala/config.json", .{d});
+        try tmp.dir.writeFile(io, .{ .sub_path = file, .data = "{ \"panel.position\": \"right\" }" });
+    }
+    try tmp.dir.createDirPath(io, "user");
+    var ub: [std.fs.max_path_bytes]u8 = undefined;
+    const user = ub[0..try tmp.dir.realPathFile(io, "user", &ub)];
+    var ab: [std.fs.max_path_bytes]u8 = undefined;
+    const a = ab[0..try tmp.dir.realPathFile(io, "a", &ab)];
+    var bb: [std.fs.max_path_bytes]u8 = undefined;
+    const b = bb[0..try tmp.dir.realPathFile(io, "b", &bb)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    defer app.project.deinit(io, gpa);
+    try view.setProject(null, a);
+    try app.followProject();
+    try std.testing.expectEqual(configMod.PanelPosition.right, view.dock.position);
+    view.movePanel(.left);
+    app.savePanelPosition();
+    try app.apply();
+    try std.testing.expectEqual(configMod.PanelPosition.left, view.dock.position);
+    try view.setProject(null, b);
+    try app.followProject();
+    try std.testing.expectEqual(configMod.PanelPosition.right, view.dock.position);
+}
+
 test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {
     const gpa = std.testing.allocator;
     var view: View = undefined;
@@ -2486,8 +2606,10 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // edit_breakpoint_here, add_watch; kill_terminal, toggle_panel,
     // toggle_maximized_panel (#369: the panel's last tab may be the
     // terminal); the composer's new session, send, answer, mode (#514), undo of
-    // its write (#515), reopening a session (#517).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6, gated);
+    // its write (#515), reopening a session (#517); a terminal in a
+    // folder, cut, copy, paste, rename and delete of files (#531); the
+    // TypeScript version, which picks a program (#537).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -2946,6 +3068,8 @@ test {
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
+    _ = @import("lsp/schemas.zig");
+    _ = @import("schemas.zig");
     _ = @import("lsp/minisign.zig");
     _ = @import("lsp/catalog.zig");
     _ = @import("lsp/runtime.zig");
@@ -2983,6 +3107,7 @@ test {
     _ = @import("Buffer.zig");
     _ = @import("selection.zig");
     _ = @import("Editor.zig");
+    _ = @import("file_ops.zig");
     _ = @import("text_commands.zig");
     _ = @import("Document.zig");
     _ = @import("keymap.zig");
@@ -3297,13 +3422,17 @@ test "settings in its own window (#407): a click there hits the row under it; Mo
     defer s.deinit();
     var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path };
     defer app.settings.deinit(gpa);
-    var w: zui.headless.Window = try .open(gpa, 900, 700, 2);
+    var w: zui.headless.Window = try .open(gpa, 1600, 1000, 2);
     defer w.close();
     const T = struct {
         fn center(nodes: anytype, comptime role: anytype, label: []const u8) !zui.Event.Point {
             for (nodes) |n| if (n.role == role and std.mem.eql(u8, n.label, label))
                 return .{ .x = n.bounds.x + n.bounds.w / 2, .y = n.bounds.y + n.bounds.h / 2 };
             return error.TestNoNode;
+        }
+        fn selected(nodes: anytype, label: []const u8) bool {
+            for (nodes) |n| if (n.role == .treeitem and std.mem.eql(u8, n.label, label)) return n.state.selected;
+            return false;
         }
         fn click(win: *zui.headless.Window, at: zui.Event.Point) void {
             win.inject(.{ .pointer_motion = at });
@@ -3320,11 +3449,23 @@ test "settings in its own window (#407): a click there hits the row under it; Mo
     w.inject(.{ .key = .{ .sym = .comma, .code = 0, .mods = .{ .ctrl = true }, .pressed = true } });
     try T.turn(&ui, io, &w, &app);
     try T.turn(&ui, io, &w, &app);
+    // A section picked, the page scrolled to it: kept through both moves.
+    T.click(&w, try T.center(ui.semantics, .treeitem, "Terminal"));
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
+    try T.turn(&ui, io, &w, &app);
     T.click(&w, try T.center(ui.semantics, .button, "Move into New Window"));
     try T.turn(&ui, io, &w, &app);
     try T.turn(&ui, io, &w, &app);
     try std.testing.expectEqual(1, w.others.items.len);
     const sw = w.others.items[0];
+    try T.turn(&ui, io, &w, &app);
+    try std.testing.expect(T.selected(ui.windows.open.items[0].state.semantics, "Terminal"));
+    // Still scrolled to it: in view, where unscrolled it's far below.
+    const in_win = (try T.center(ui.windows.open.items[0].state.semantics, .spinbutton, "Terminal font size")).y;
+    try std.testing.expect(in_win > 0 and in_win < @as(f32, @floatFromInt(sw.bitmap().height)));
+    T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .treeitem, "Editor"));
+    try T.turn(&ui, io, &w, &app);
     try T.turn(&ui, io, &w, &app);
     // The row under the pointer reacts: Line numbers turned off.
     T.click(sw, try T.center(ui.windows.open.items[0].state.semantics, .@"switch", "Line numbers"));
@@ -3339,6 +3480,7 @@ test "settings in its own window (#407): a click there hits the row under it; Mo
     try T.turn(&ui, io, &w, &app);
     try std.testing.expect(s.view.settings_shown);
     _ = try T.center(ui.semantics, .button, "Move into New Window");
+    try std.testing.expect(T.selected(ui.semantics, "Editor"));
 }
 
 test "a plugin in the data folder gives a server; turning it off in config.json takes it away on reload" {
