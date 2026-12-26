@@ -2486,8 +2486,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // edit_breakpoint_here, add_watch; kill_terminal, toggle_panel,
     // toggle_maximized_panel (#369: the panel's last tab may be the
     // terminal); the composer's new session, send, answer, mode (#514), undo of
-    // its write (#515), reopening a session (#517).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6, gated);
+    // its write (#515), reopening a session (#517); a terminal in a
+    // folder, paste, rename and delete of files (#531).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 4, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -2983,6 +2984,7 @@ test {
     _ = @import("Buffer.zig");
     _ = @import("selection.zig");
     _ = @import("Editor.zig");
+    _ = @import("file_ops.zig");
     _ = @import("text_commands.zig");
     _ = @import("Document.zig");
     _ = @import("keymap.zig");

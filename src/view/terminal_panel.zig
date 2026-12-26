@@ -220,6 +220,9 @@ pub const Terminals = struct {
     /// A new terminal asked for, opened in the next build (it needs the
     /// grid's size).
     want_new: bool = false,
+    /// The next terminal's folder (`openIn`), once.
+    next_cwd: [std.fs.max_path_bytes]u8 = undefined,
+    next_cwd_len: usize = 0,
     /// The grid takes the keys in the next frame.
     focus_grid: bool = false,
     /// Paste chosen from the menu (#487): the clipboard read by the view,
@@ -335,6 +338,15 @@ pub const Terminals = struct {
         p.openNew();
     }
 
+    /// Another terminal started in `dir` (absolute; #531's Open in
+    /// Integrated Terminal), shown and given the keys.
+    pub fn openIn(p: *Terminals, dir: []const u8) void {
+        if (dir.len > p.next_cwd.len) return p.openNew();
+        @memcpy(p.next_cwd[0..dir.len], dir);
+        p.next_cwd_len = dir.len;
+        p.openNew();
+    }
+
     /// `new_terminal`: another terminal, shown and given the keys.
     pub fn openNew(p: *Terminals) void {
         p.shown = true;
@@ -442,6 +454,12 @@ pub const Terminals = struct {
     fn spawn(p: *Terminals, rows: u16, cols: u16) !void {
         const gpa = p.gpa.?;
         const io = p.io.?;
+        // A folder asked for (`openIn`), taken whatever happens next.
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const asked_len = p.next_cwd_len;
+        p.next_cwd_len = 0;
+        @memcpy(cwd_buf[0..asked_len], p.next_cwd[0..asked_len]);
+        const asked_cwd: ?[]const u8 = if (asked_len > 0) cwd_buf[0..asked_len] else null;
         // The profile picked, taken whatever happens next: a later
         // new_terminal opens the default (#353 review).
         const picked = p.want_profile;
@@ -492,7 +510,7 @@ pub const Terminals = struct {
             try argv.appendSlice(gpa, x.args);
         } else try argv.append(gpa, pty_mod.shell(&env));
         const sh = argv.items[0];
-        const cwd = (if (prof) |x| x.cwd else null) orelse p.root orelse env.get("HOME");
+        const cwd = (if (prof) |x| x.cwd else null) orelse asked_cwd orelse p.root orelse env.get("HOME");
         const colors = p.colors orelse @import("../terminal/colors.zig").forUi(&zui.Theme.dark);
         const screen = try vt.Screen.create(gpa, io, rows, cols, colors);
         errdefer screen.destroy();

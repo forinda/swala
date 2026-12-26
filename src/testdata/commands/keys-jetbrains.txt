@@ -15,9 +15,11 @@ Ctrl+3	focus_group_3
 Ctrl+4	focus_group_4
 Ctrl+A	{"select_all":{}}
 Ctrl+Alt+A	stage_change
+Ctrl+Alt+C	copy_path
 Ctrl+Alt+Down	{"add_cursor":{"up":false}}
 Ctrl+Alt+I	toggle_composer
 Ctrl+Alt+L	format_document
+Ctrl+Alt+R	reveal_in_file_manager
 Ctrl+Alt+S	open_settings
 Ctrl+Alt+Up	{"add_cursor":{"up":true}}
 Ctrl+Alt+Z	revert_change
@@ -81,6 +83,7 @@ Ctrl+S	save
 Ctrl+Shift+0	window_zoom_reset
 Ctrl+Shift+A	open_palette
 Ctrl+Shift+Alt+A	unstage_change
+Ctrl+Shift+Alt+C	copy_relative_path
 Ctrl+Shift+Alt+N	go_to_workspace_symbol
 Ctrl+Shift+E	focus_explorer
 Ctrl+Shift+End	{"move":{"motion":"doc_end","extend":true}}
@@ -120,6 +123,7 @@ Home	{"move":{"motion":"line_start","extend":false}}
 Left	{"move":{"motion":"left","extend":false}}
 Right	{"move":{"motion":"right","extend":false}}
 Shift+Alt+Down	{"add_cursor":{"up":false}}
+Shift+Alt+F	find_in_folder
 Shift+Alt+F1	show_accessibility_help
 Shift+Alt+F5	previous_change
 Shift+Alt+I	{"split_lines":{}}
@@ -152,9 +156,12 @@ shortcut code_actions	Alt+Enter
 shortcut collapse	Escape
 shortcut continue_debugging	F9
 shortcut copy	Ctrl+C
+shortcut copy_path	Ctrl+Alt+C
+shortcut copy_relative_path	Ctrl+Shift+Alt+C
 shortcut cut	Ctrl+X
 shortcut delete	Backspace
 shortcut drop_matching	Ctrl+K Shift+K
+shortcut find_in_folder	Shift+Alt+F
 shortcut find_next	F3
 shortcut find_previous	Shift+F3
 shortcut find_references	Alt+F7
@@ -200,6 +207,7 @@ shortcut redo	Ctrl+Shift+Z
 shortcut reopen_closed_tab	Ctrl+Shift+T
 shortcut replace_in_selections	Ctrl+K R
 shortcut restart_debugging	Ctrl+F5
+shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S

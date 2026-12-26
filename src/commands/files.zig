@@ -13,6 +13,118 @@ const Buffer = @import("../Buffer.zig");
 
 pub const commands = [_]Spec{
     .{
+        .name = "reveal_in_file_manager",
+        .title = "Reveal in File Manager",
+        .description = "Show the file or folder in the desktop's file manager (the OpenURI portal). `path` (from the folder open, or absolute inside it) else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+        .keys = &.{"ctrl+alt+r"},
+    },
+    .{
+        .name = "open_in_terminal",
+        .title = "Open in Integrated Terminal",
+        .description = "A new terminal in the folder, or the folder holding the file: `path` else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .person,
+        .in_fields = true,
+    },
+    .{
+        .name = "find_in_folder",
+        .title = "Find in Folder…",
+        .description = "Project search shown, its files field set to the folder (or the file's folder): `path` else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+        .keys = &.{"shift+alt+f"},
+    },
+    .{
+        .name = "open_changes",
+        .title = "Open Changes",
+        .description = "Open the file with its diff against Git's HEAD: `path` else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+    },
+    .{
+        .name = "mention_in_composer",
+        .title = "Mention in Composer",
+        .description = "The file or folder put in the composer's message as an @-mention, the composer shown: `path` else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+    },
+    .{
+        .name = "cut_file",
+        .title = "Cut File",
+        .description = "Take the file or folder for Paste to move: `path` else the explorer's selected row while it has the keys, else the file shown. Ctrl+X in the explorer.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+    },
+    .{
+        .name = "copy_file",
+        .title = "Copy File",
+        .description = "Take the file or folder for Paste to copy: `path` else the explorer's selected row while it has the keys, else the file shown. Ctrl+C in the explorer.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+    },
+    .{
+        .name = "paste_file",
+        .title = "Paste File",
+        .description = "Move what Cut File took, or copy what Copy File took, into the folder (`path`, else the selected row's folder): a name taken there asks Replace or Keep Both (a copy into its own folder is named … copy); a move carries open tabs, breakpoints and language servers along. Replace sends what was there to the trash. Ctrl+V in the explorer. An agent's only in a trusted folder.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .trusted_folder,
+        .in_fields = true,
+    },
+    .{
+        .name = "copy_path",
+        .title = "Copy Path",
+        .description = "Copy the file's or folder's absolute path: `path` else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+        .keys = &.{"ctrl+alt+c"},
+    },
+    .{
+        .name = "copy_relative_path",
+        .title = "Copy Relative Path",
+        .description = "Copy the file's or folder's path from the folder open: `path` else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+        .keys = &.{"ctrl+shift+alt+c"},
+    },
+    .{
+        .name = "rename_file",
+        .title = "Rename File…",
+        .description = "Rename the file or folder (`path`, else the explorer's selected row while it has the keys, else the file shown) to `name`; none: the explorer's name field asks. Open tabs, breakpoints and language servers follow. F2 in the explorer. An agent's only in a trusted folder.",
+        .args = spec.schema(struct { path: []const u8 = "", name: []const u8 = "" }),
+        .run = fileItem,
+        .who = .trusted_folder,
+        .in_fields = true,
+    },
+    .{
+        .name = "delete_file",
+        .title = "Delete File",
+        .description = "Move the file or folder to the trash, asked first (`path`, else the explorer's selected row while it has the keys, else the file shown); its tabs close. Refused while an open file in it has unsaved edits, or when the trash is on another disk. Delete in the explorer. An agent's only in a trusted folder.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .trusted_folder,
+        .in_fields = true,
+    },
+    .{
         .name = "save",
         .title = "Save",
         .description = "Save the file (refused when it changed on disk since); an untitled one asks where, in the window's save dialog.",
@@ -115,4 +227,43 @@ fn save(v: *View, c: Call) Error!?[]const u8 {
 
 fn keySave(v: *View, _: []const u8) Error!void {
     v.save(); // the dialog for an untitled one
+}
+
+/// The file and folder menu's items (#531): `path` (and `rename_file`'s
+/// `name`) checked here, the rest in `view/file_menu.zig`.
+fn fileItem(v: *View, c: Call) Error!?[]const u8 {
+    const fm = @import("../view/file_menu.zig");
+    var path: []const u8 = "";
+    var name: ?[]const u8 = null;
+    var it = c.args.iterator();
+    while (it.next()) |e| {
+        const k = e.key_ptr.*;
+        const x = switch (e.value_ptr.*) {
+            .string => |t| t,
+            else => return error.BadArguments,
+        };
+        if (std.mem.eql(u8, k, "path")) path = x else if (std.mem.eql(u8, k, "name") and std.mem.eql(u8, c.name, "rename_file")) name = x else return error.BadArguments;
+    }
+    const item: fm.Item = for (std.enums.values(fm.Item)) |i| {
+        if (std.mem.eql(u8, i.command(), c.name)) break i;
+    } else return error.UnknownCommand;
+    if (c.author != Buffer.local) keepKeys(v);
+    const t = (try fm.targetOf(v, c.arena, path)) orelse {
+        fm.ran(v);
+        return try refused(c.arena, "no file or folder inside the folder open");
+    };
+    if (name) |n| {
+        fm.ran(v);
+        if (t.rel.len == 0) return try refused(c.arena, "the folder open itself");
+        if (try fm.renamed(v, t.rel, n)) |why| return try refused(c.arena, why);
+        return null;
+    }
+    if (try fm.run(v, item, t)) |why| return try refused(c.arena, why);
+    return null;
+}
+
+const keepKeys = spec.keepKeys;
+
+fn refused(a: std.mem.Allocator, why: []const u8) error{OutOfMemory}![]const u8 {
+    return std.json.Stringify.valueAlloc(a, .{ .refused = why }, .{});
 }

@@ -504,6 +504,16 @@ pub fn show(v: *View) error{OutOfMemory}!void {
     (try of(v)).focus_input = true;
 }
 
+/// `@<rel>` put in the box at its caret as a chip, the composer shown
+/// (#531's Mention in Composer).
+pub fn mentionPath(v: *View, rel: []const u8) !void {
+    try show(v);
+    if (!available(v)) return;
+    const cm = try of(v);
+    const at = @min(cm.pick.caret, cm.input.items.len);
+    try insertPick(v, cm, at, at, false, if (rel.len == 0) "." else rel);
+}
+
 /// Whether the agent's session still runs where it may: the folder it
 /// started in still open and trusted, its backend still on.
 fn stillHome(v: *View, c: *Composer) bool {
