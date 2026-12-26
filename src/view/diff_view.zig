@@ -809,12 +809,18 @@ fn hunkHead(v: *View, f: *zui.Ui.Frame, area: Rect, node: anytype, h: diff.Hunk,
         .{ .text = "Stage", .label = "Stage change", .color = c.accent, .act = .stage },
         .{ .text = "Roll back", .label = "Roll back change", .color = dc.removed, .act = .roll_back },
     };
+    // Outlined in their color (an edge 3:1 on the header, text 4.5:1): a
+    // flat text button doesn't read as one until hovered.
+    const inset = @round(3 * s);
+    const between = @round(f.theme.spacing.sm * s);
     for (btns, 0..) |b, i| {
         const w = @ceil(zui.text.width(f.faces, b.text, body)) + 2 * pad;
         right -= w;
-        const r: Rect = .{ .x = right, .y = area.y, .w = w, .h = area.h };
+        const r: Rect = .{ .x = right, .y = area.y + inset, .w = w, .h = @max(0, area.h - 2 * inset) };
+        right -= between;
         const key = @as(u64, k) * 2 + i;
-        if (try zui.widgets.button(f, @src(), r, b.text, .{ .key = key, .variant = .flat, .style = .{ .text_size = f.theme.text_sizes.caption, .colors = .{ .text = flatInk(f.theme, b.color) } } })) act = b.act;
+        const edge = @import("../theme.zig").raised(b.color, c.surface, if (f.theme.level == .aaa) 4.5 else 3);
+        if (try zui.widgets.button(f, @src(), r, b.text, .{ .key = key, .variant = .outline, .style = .{ .text_size = f.theme.text_sizes.caption, .colors = .{ .text = flatInk(f.theme, b.color), .border = edge } } })) act = b.act;
         // Its name says which change (its text alone, "Stage", doesn't).
         const nodes = f.semantics.nodes.items;
         if (nodes.len > 0 and nodes[nodes.len - 1].role == .button) nodes[nodes.len - 1].label = if (lines > 0) b.label else try std.fmt.allocPrint(f.arena, "{s} {d}", .{ b.label, k + 1 });
