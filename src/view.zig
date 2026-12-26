@@ -293,6 +293,8 @@ pub const View = struct {
     /// The file and folder menu's state (#531): its target, what's cut
     /// or copied, a question asked.
     file_menu: @import("view/file_menu.zig").State = .{},
+    /// Drag and drop (#542).
+    drop: @import("view/dropping.zig").State = .{},
     /// Syntax colors raised for high contrast (`contrasted`), for this
     /// background and theme.
     contrast_cache: std.AutoHashMapUnmanaged(@import("theme.zig").Style, zui.Color) = .empty,
@@ -1486,6 +1488,7 @@ pub const View = struct {
         v.worktrees.deinit(v.editor.gpa);
         v.scm.deinit();
         v.file_menu.deinit(v.editor.gpa);
+        v.drop.deinit(v.editor.gpa);
         if (v.scm_ask) |*a| a.deinit(v.editor.gpa);
         v.branches.deinit(v.editor.gpa);
         v.remotes.deinit(v.editor.gpa);
@@ -1506,6 +1509,7 @@ pub const View = struct {
         try @import("view/breakpoints.zig").syncAll(v);
         try @import("view/debugging.zig").poll(v, f);
         try @import("view/composer.zig").poll(v, f);
+        try @import("view/dropping.zig").pending(v, f);
         @import("view/fetching.zig").poll(v, f);
         @import("view/stashes.zig").poll(v);
         @import("view/rebasing.zig").poll(v);
@@ -1700,6 +1704,7 @@ pub const View = struct {
             if (v.explorer.shown) {
                 const fm = @import("view/file_menu.zig");
                 try fm.explorer(v, f, r);
+                try @import("view/dropping.zig").explorer(v, f, r);
                 // Rename's field submitted (#531): done, or why not under it.
                 if (v.explorer.rename_wanted) |w| {
                     v.explorer.rename_wanted = null;
@@ -1810,6 +1815,7 @@ pub const View = struct {
             if (!taken) f.focus(here_id);
         }
         f.popId();
+        try @import("view/dropping.zig").targets(v, f, cols);
         // After the text: it comes first in the Tab order.
         if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {
             v.menu_action = a;
@@ -2118,6 +2124,7 @@ test {
     _ = @import("view/tests/file_menu_test.zig");
     _ = @import("view/tests/explorer_test.zig");
     _ = @import("view/tests/explorer_menu_test.zig");
+    _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
 }
 

@@ -197,6 +197,10 @@ fn sameSep(a: []const u8, b: []const u8) bool {
 
 /// The folder open's real path (documents' `target`s are real), kept
 /// until the folder changes.
+pub fn realRootOf(v: *View) ?[]const u8 {
+    return realRoot(v);
+}
+
 fn realRoot(v: *View) ?[]const u8 {
     const st = &v.file_menu;
     if (st.real_of.items.len > 0 and std.mem.eql(u8, st.real_of.items, v.project.root)) return st.real_root[0..st.real_len];
@@ -448,7 +452,7 @@ fn under(path: []const u8, dir: []const u8) bool {
 }
 
 /// Moves (`cut`) or copies `clip` into `into`; a name taken asks.
-fn paste(v: *View, clip_in: []const u8, cut: bool, into: []const u8, taken: file_ops.Taken) !?[]const u8 {
+pub fn paste(v: *View, clip_in: []const u8, cut: bool, into: []const u8, taken: file_ops.Taken) !?[]const u8 {
     const gpa = v.editor.gpa;
     // Owned here: the clip may be dropped below, and the question may
     // be what passed it.
@@ -503,6 +507,59 @@ pub fn follow(v: *View, from: []const u8, to: []const u8) !void {
         };
         v.breakpoints.rename(old, o.doc.target) catch {};
     }
+}
+
+/// Files and folders from outside the folder (absolute `paths`, a drop
+/// from another app, #542) copied into `into`; a name taken there keeps
+/// both. What was copied and what wasn't said in one notice.
+// ponytail: a taken name keeps both, never asked (Replace, Skip) as a
+// paste is: the question holds one path from inside the folder.
+pub fn copyIn(v: *View, paths: []const []const u8, into: []const u8) !void {
+    const gpa = v.editor.gpa;
+    const io = ioOf(v) orelse return;
+    var root = rootDir(v) orelse return;
+    defer root.close(io);
+    var tbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const trash = trashOf(v, &tbuf, io);
+    var copied: usize = 0;
+    var last: ?[]u8 = null;
+    defer if (last) |l| gpa.free(l);
+    var failed: ?struct { name: []const u8, why: []const u8 } = null;
+    // Where it lands, real, for the into-itself check.
+    const real_root = realRoot(v) orelse return;
+    const into_real = try std.fs.path.join(gpa, &.{ real_root, into });
+    defer gpa.free(into_real);
+    for (paths) |p| {
+        const name = std.fs.path.basename(p);
+        // A folder that holds where it would go: it'd copy into itself
+        // (the folder open, or one above it, too).
+        var rbuf: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.Io.Dir.cwd().realPathFile(io, p, &rbuf)) |n| {
+            const real = rbuf[0..n];
+            if (std.mem.eql(u8, real, into_real) or (std.mem.startsWith(u8, into_real, real) and (real.len == 1 or into_real[real.len] == '/'))) {
+                failed = .{ .name = name, .why = "it holds the folder it was dropped on" };
+                continue;
+            }
+        } else |_| {}
+        const dir = std.fs.path.dirname(p) orelse {
+            failed = .{ .name = name, .why = "it can't be copied" };
+            continue;
+        };
+        var src = std.Io.Dir.cwd().openDir(io, dir, .{}) catch {
+            failed = .{ .name = name, .why = "it can't be read" };
+            continue;
+        };
+        defer src.close(io);
+        const to = file_ops.copyFrom(gpa, io, root, trash, src, name, into, .keep_both) catch |e| {
+            failed = .{ .name = name, .why = whyOf(e) };
+            continue;
+        };
+        if (last) |l| gpa.free(l);
+        last = to;
+        copied += 1;
+    }
+    if (failed) |x| v.say(.warning, "Copied {d} of {d}; {f} not: {s}.", .{ copied, paths.len, std.unicode.fmtUtf8(x.name), x.why });
+    if (copied > 0) try changed(v, last);
 }
 
 /// The explorer and Source Control read again, `rel` shown.

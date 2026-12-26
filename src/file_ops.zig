@@ -166,7 +166,32 @@ pub fn copy(gpa: std.mem.Allocator, io: Io, root: Io.Dir, trash_dir: ?Trash, rel
     const taken: Taken = if (std.mem.eql(u8, parentOf(rel), into)) .keep_both else taken_in;
     const to = try place(gpa, io, root, trash_dir, rel, into, taken);
     errdefer gpa.free(to);
-    try copyTree(io, root, rel, to);
+    try copyTree(io, root, rel, root, to);
+    return to;
+}
+
+/// Copies `name` from the folder `src` (outside the folder open: a drop
+/// from another app, #542) into `into`; the copy's path, owned by
+/// `gpa`. As `copy`: a link as a link, a folder whole, a name taken by
+/// `taken`; a copy that fails partway leaves what it copied. The caller
+/// refuses a folder that holds `into` (it would copy into itself).
+// ponytail: a relative link keeps its target as written, so from
+// another folder it may point elsewhere; resolving or refusing links
+// from outside when that matters. The copy runs on the caller's thread,
+// unbounded: a worker with progress and Cancel for big folders.
+pub fn copyFrom(gpa: std.mem.Allocator, io: Io, root: Io.Dir, trash_dir: ?Trash, src: Io.Dir, name: []const u8, into: []const u8, taken: Taken) Error![]u8 {
+    if (refusal(name) != null) return if (@import("acp/fs.zig").guarded(name) != null) error.Git else error.BadName;
+    try checkFolder(io, root, into);
+    // A file, a link or a folder: not a pipe or a device, which would
+    // block or never end.
+    const st = src.statFile(io, name, .{ .follow_symlinks = false }) catch return error.NotFound;
+    switch (st.kind) {
+        .file, .sym_link, .directory => {},
+        else => return error.Failed,
+    }
+    const to = try place(gpa, io, root, trash_dir, name, into, taken);
+    errdefer gpa.free(to);
+    try copyTree(io, src, name, root, to);
     return to;
 }
 
@@ -212,12 +237,12 @@ pub fn freeName(gpa: std.mem.Allocator, io: Io, root: Io.Dir, dir: []const u8, n
     return error.Exists;
 }
 
-fn copyTree(io: Io, root: Io.Dir, from: []const u8, to: []const u8) Error!void {
-    const st = root.statFile(io, from, .{ .follow_symlinks = false }) catch return error.Failed;
+fn copyTree(io: Io, src: Io.Dir, from: []const u8, root: Io.Dir, to: []const u8) Error!void {
+    const st = src.statFile(io, from, .{ .follow_symlinks = false }) catch return error.Failed;
     switch (st.kind) {
         .sym_link => {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
-            const n = root.readLink(io, from, &buf) catch return error.Failed;
+            const n = src.readLink(io, from, &buf) catch return error.Failed;
             root.symLink(io, buf[0..n], to, .{}) catch |e| return switch (e) {
                 error.PathAlreadyExists => error.Exists,
                 else => error.Failed,
@@ -228,7 +253,7 @@ fn copyTree(io: Io, root: Io.Dir, from: []const u8, to: []const u8) Error!void {
                 error.PathAlreadyExists => error.Exists,
                 else => error.Failed,
             };
-            var dir = root.openDir(io, from, .{ .iterate = true }) catch return error.Failed;
+            var dir = src.openDir(io, from, .{ .iterate = true }) catch return error.Failed;
             defer dir.close(io);
             var it = dir.iterate();
             var a_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -236,13 +261,15 @@ fn copyTree(io: Io, root: Io.Dir, from: []const u8, to: []const u8) Error!void {
             while (it.next(io) catch return error.Failed) |e| {
                 const a = std.fmt.bufPrint(&a_buf, "{s}/{s}", .{ from, e.name }) catch return error.Failed;
                 const b = std.fmt.bufPrint(&b_buf, "{s}/{s}", .{ to, e.name }) catch return error.Failed;
-                try copyTree(io, root, a, b);
+                try copyTree(io, src, a, root, b);
             }
         },
-        else => {
+        .file => {
             if (try exists(io, root, to)) return error.Exists;
-            Io.Dir.copyFile(root, from, root, to, io, .{}) catch return error.Failed;
+            Io.Dir.copyFile(src, from, root, to, io, .{}) catch return error.Failed;
         },
+        // Pipes, sockets, devices: left out (they'd block or never end).
+        else => {},
     }
 }
 
