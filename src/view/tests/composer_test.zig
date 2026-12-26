@@ -161,6 +161,22 @@ test "composer (#514): on: the activity bar's button shows it; an untrusted fold
     try testing.expect(r.node(.text_input, "Message Fake") != null or r.node(.document, "Message Fake") != null);
 }
 
+test "composer: what to install named with its program, whole, wrapped in a narrow side bar" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    r.comp.install_hint = "install it with npm install -g @agentclientprotocol/fake-agent@1.2.3 (Node.js 22 or later)";
+    try r.trust();
+    _ = try r.run(Buffer.local, "toggle_composer", "{}");
+    try r.frames(2);
+    const start = r.node(.button, "Start Fake").?;
+    const hint = harness.nodeNamed(&r.h.ui, "Needs fake-agent: install it with npm install -g @agentclientprotocol/fake-agent@1.2.3 (Node.js 22 or later)") orelse return error.TestUnexpectedResult;
+    try testing.expect(hint.bounds.y >= start.bounds.y + start.bounds.h);
+    // Wider than the side bar: on more than one line, not cut short.
+    try testing.expect(hint.bounds.h > start.bounds.h * 1.5);
+}
+
 test "composer (#514): Enter sends, its chunks and a tool card drawn; a permission answered by its button, one cancelled by Stop" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
