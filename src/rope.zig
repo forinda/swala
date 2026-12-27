@@ -24,11 +24,15 @@
 //!
 //! Lines end at '\n'; "\r\n" counts as one line ending (`lineEndAt`
 //! leaves the '\r' out of the line).
-// ponytail: a mapped file changed by another program while open shows
-// through: rewritten in place, lines come out wrong (never read past a
-// leaf); truncated, bytes past its new end read as NULs (`mapped.zig`
-// catches the faults; `truncated` tells). Saving checks size and mtime
-// first (#192). Windows reads the file into memory instead of mapping it.
+// Files under `map_from` are read into memory, so another program
+// rewriting one in place (an editor's or an agent's write) can't change
+// the text under its tree, line counts and language server.
+// ponytail: a mapped file (`map_from` or more) changed by another
+// program while open shows through: rewritten in place, lines come out
+// wrong (never read past a leaf); truncated, bytes past its new end read
+// as NULs (`mapped.zig` catches the faults; `truncated` tells). Saving
+// checks size and mtime first (#192). Copy-on-open, or reloading on a
+// change, when big files need it. Windows reads every file into memory.
 // ponytail: scanning for a line's start or end is linear in the line's
 // length; a 1 GB line takes as long as reading it.
 
@@ -38,6 +42,10 @@ const mapped = @import("mapped.zig");
 
 /// Bytes per newline-count block of a backing.
 pub const block_size = 1 << 20;
+
+/// Files of at least this many bytes are mapped; smaller ones read into
+/// memory (a source file, nearly always).
+pub const map_from = 4 << 20;
 /// Owned leaves smaller than this are merged with a small neighbour when
 /// joined, so typing doesn't leave one leaf per key.
 pub const small_leaf = 1024;
@@ -249,22 +257,36 @@ pub const Rope = struct {
     pub const FileError = error{ OutOfMemory, FileTooBig, ReadFailed } || std.Io.File.StatError ||
         std.posix.MMapError || std.Thread.SpawnError;
 
-    /// A rope over `file`'s contents, mapped read-only: nothing is read
-    /// until looked at. The file can be closed after; the mapping stays.
+    /// A rope over `file`'s contents: under `map_from` bytes read into
+    /// memory now, else mapped read-only (nothing read until looked at).
+    /// The file can be closed after; the mapping stays.
     pub fn fromFile(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File, counting: Counting) FileError!Rope {
         const stat = try file.stat(io);
         const size = std.math.cast(usize, stat.size) orelse return error.FileTooBig;
         if (size == 0) return .{ .gpa = gpa, .root = null };
-        if (builtin.os.tag == .windows) return readWhole(gpa, io, file, size);
-        const mapping = mapped.map(file.handle, size) catch |err| switch (err) {
-            error.TooManyMappings => return readWhole(gpa, io, file, size),
+        // Small, or on Windows, or out of mappings: read into memory.
+        const mapping: ?mapped.Mapping = if (builtin.os.tag == .windows or size < map_from) null else mapped.map(file.handle, size) catch |err| switch (err) {
+            error.TooManyMappings => null,
             else => |e| return e,
         };
-        const b = Backing.create(gpa, mapping.bytes) catch |err| {
-            mapping.unmap();
+        var owned: ?[]u8 = null;
+        if (mapping == null) {
+            const o = try gpa.alloc(u8, size);
+            var reader = file.reader(io, &.{});
+            reader.interface.readSliceAll(o) catch {
+                gpa.free(o);
+                return error.ReadFailed;
+            };
+            owned = o;
+        }
+        // From here the backing lets go of them.
+        const b = Backing.create(gpa, if (mapping) |m| m.bytes else owned.?) catch |err| {
+            if (owned) |o| gpa.free(o);
+            if (builtin.os.tag != .windows) if (mapping) |m| m.unmap();
             return err;
         };
         b.mapping = mapping;
+        b.owned = owned;
         defer b.release(gpa);
         switch (counting) {
             .now => b.count(),
@@ -278,14 +300,7 @@ pub const Rope = struct {
     }
 
     // ponytail: no mapping on Windows yet (CreateFileMapping); the file
-    // is read whole.
-    fn readWhole(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File, size: usize) FileError!Rope {
-        const text = try gpa.alloc(u8, size);
-        defer gpa.free(text);
-        var reader = file.reader(io, &.{});
-        reader.interface.readSliceAll(text) catch return error.ReadFailed;
-        return init(gpa, text);
-    }
+    // is read into memory there.
 
     /// Whether a file this rope maps was found truncated by another
     /// program: bytes past its new end read as NULs.
@@ -933,12 +948,22 @@ fn testFile(tmp: *std.testing.TmpDir, text: []const u8) !std.Io.File {
     return tmp.dir.openFile(testing.io, "f", .{});
 }
 
+/// A file of `head` then `z`s (no line break) up to `map_from`: mapped.
+fn testMapped(tmp: *std.testing.TmpDir, head: []const u8) !std.Io.File {
+    const big = try testing.allocator.alloc(u8, map_from);
+    defer testing.allocator.free(big);
+    @memset(big, 'z');
+    @memcpy(big[0..head.len], head);
+    return testFile(tmp, big);
+}
+
 test "a file is mapped, not read: one leaf over it, lines counted per block" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    // 3.5 blocks of lines, so counts cross block edges.
-    const size = 3 * block_size + block_size / 2;
+    // Mapped (at least `map_from`), and blocks and a half of lines, so
+    // counts cross block edges.
+    const size = map_from + block_size / 2;
     const text = try testing.allocator.alloc(u8, size);
     defer testing.allocator.free(text);
     for (text, 0..) |*c, i| c.* = if (i % 97 == 96) '\n' else 'q';
@@ -964,8 +989,7 @@ test "lines counted in the background: unknown, then known; local moves work bef
     if (builtin.os.tag == .windows or builtin.single_threaded) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const text = "first\nsecond\r\nthird";
-    const file = try testFile(&tmp, text);
+    const file = try testMapped(&tmp, "first\nsecond\r\nthird");
     defer file.close(testing.io);
     var r = try Rope.fromFile(testing.allocator, testing.io, file, .{ .background = null });
     defer r.deinit();
@@ -984,7 +1008,7 @@ test "the background count says when it's done (to wake the frame loop), once, w
     if (builtin.os.tag == .windows or builtin.single_threaded) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const file = try testFile(&tmp, "a\nb\nc");
+    const file = try testMapped(&tmp, "a\nb\nc");
     defer file.close(testing.io);
     const Seen = struct {
         calls: std.atomic.Value(u32) = .init(0),
@@ -1100,7 +1124,7 @@ test "a file truncated by another program reads as NULs past its new end, never 
     if (builtin.os.tag == .windows) return error.SkipZigTest; // read whole there
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const size = 3 * block_size;
+    const size = map_from; // mapped
     {
         const f = try tmp.dir.createFile(testing.io, "f", .{});
         defer f.close(testing.io);
@@ -1131,7 +1155,7 @@ test "saving a file truncated by another program writes NULs for what's gone, ne
     if (builtin.os.tag == .windows) return error.SkipZigTest; // read whole there
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const size = 3 * block_size;
+    const size = map_from; // mapped
     {
         const f = try tmp.dir.createFile(testing.io, "f", .{});
         defer f.close(testing.io);
@@ -1190,4 +1214,34 @@ test "snapshots are taken and dropped from several threads at once" {
     for (&threads) |*t| t.* = try std.Thread.spawn(.{}, Churn.run, .{&r});
     for (threads) |t| t.join();
     try testing.expectEqual(@as(u32, 1), r.root.?.refs.load(.monotonic));
+}
+
+test "a file under map_from rewritten in place by another program: the rope keeps the text it read" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "f.zig", .data = "/// one\nconst a = 1;\n" });
+    const file = try tmp.dir.openFile(testing.io, "f.zig", .{});
+    var r = try Rope.fromFile(testing.allocator, testing.io, file, .now);
+    defer r.deinit();
+    file.close(testing.io);
+    // As an editor's or an agent's write does: truncated, written again.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "f.zig", .data = "/// two\n/// three\nconst b = 22;\n" });
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("/// one\nconst a = 1;\n", r.copy(0, buf[0..r.len()]));
+    try testing.expectEqual(3, r.lineCount().?);
+}
+
+test "a file read into memory is one leaf, counted in the background like a mapped one" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try testFile(&tmp, "a\nb\nc");
+    defer file.close(testing.io);
+    var r = try Rope.fromFile(testing.allocator, testing.io, file, .{ .background = null });
+    defer r.deinit();
+    try testing.expect(r.root.?.isLeaf());
+    try testing.expect(r.root.?.backing.?.mapping == null);
+    r.root.?.backing.?.thread.?.join();
+    r.root.?.backing.?.thread = null;
+    try testing.expectEqual(3, r.lineCount());
 }
