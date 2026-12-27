@@ -482,7 +482,7 @@ test "a file truncated by another program says so in the title" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const big = try testing.allocator.alloc(u8, 64 << 10);
+    const big = try testing.allocator.alloc(u8, @import("rope.zig").map_from); // mapped
     defer testing.allocator.free(big);
     @memset(big, 'x');
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "log.txt", .data = big });
@@ -530,7 +530,7 @@ test "text read from a file cut short while saving isn't saved over the good one
     if (!mapped.faults) return error.SkipZigTest; // only seen where reads fault
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const big = try testing.allocator.alloc(u8, 256 << 10);
+    const big = try testing.allocator.alloc(u8, @import("rope.zig").map_from); // mapped
     defer testing.allocator.free(big);
     @memset(big, 'x');
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = big });
@@ -558,7 +558,7 @@ test "text already read as cut short isn't saved over the good file either" {
     if (!mapped.faults) return error.SkipZigTest; // only seen where reads fault
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const big = try testing.allocator.alloc(u8, 256 << 10);
+    const big = try testing.allocator.alloc(u8, @import("rope.zig").map_from); // mapped
     defer testing.allocator.free(big);
     @memset(big, 'x');
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = big });
