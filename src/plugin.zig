@@ -226,6 +226,8 @@ pub const Plugin = struct {
     off_by_default: bool = false,
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
+    /// Snippet files (#558): VS Code's format, by language.
+    snippets: []const SnippetFile = &.{},
     icon_sets: []const IconSet = &.{},
     /// Its WebAssembly code (#234), run by `code_plugin.zig`.
     code: ?Code = null,
@@ -401,6 +403,14 @@ pub const Theme = struct {
     light: []const u8,
     dark: []const u8,
 };
+
+/// A snippet file a plugin contributes (#558): `path` absolute, inside
+/// its folder; `language` its snippets' (null: a global file, each
+/// entry's `scope` saying).
+pub const SnippetFile = struct { language: ?[]const u8 = null, path: []const u8 };
+
+/// Most snippet files a plugin contributes.
+pub const max_snippet_files = 32;
 
 /// An icon set a plugin contributes (#103): an Iconify JSON set in its
 /// folder (`set`, absolute) and which of its icons files get.
@@ -663,6 +673,33 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try themeOf(a, p.path, i, item)) |t| try out.append(a, t);
             }
             p.themes = out.items;
+        } else if (std.mem.eql(u8, k, "snippets")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.snippets: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(SnippetFile) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_snippet_files) {
+                    warn("{s}/plugin.json: contributes.snippets: over {d}; the rest left out", .{ p.path, max_snippet_files });
+                    break;
+                }
+                const o = if (item == .object) item.object else {
+                    warn("{s}/plugin.json: snippets[{d}]: not an object; left out", .{ p.path, i });
+                    continue;
+                };
+                const lang = str(o, "language");
+                if (lang) |l| if (!@import("snippets.zig").validLanguage(l)) {
+                    warn("{s}/plugin.json: snippets[{d}]: language: not a language's name; left out", .{ p.path, i });
+                    continue;
+                };
+                const file = (if (o.get("path")) |x| try inside(a, p.path, x) else null) orelse {
+                    warn("{s}/plugin.json: snippets[{d}]: path: not a file inside the plugin's folder; left out", .{ p.path, i });
+                    continue;
+                };
+                try out.append(a, .{ .language = lang, .path = file });
+            }
+            p.snippets = out.items;
         } else if (std.mem.eql(u8, k, "icon_sets")) {
             if (v != .array) {
                 warn("{s}/plugin.json: contributes.icon_sets: not a list; left out", .{p.path});
@@ -2304,6 +2341,29 @@ test "a manifest's themes (#86): both variants, inside its folder, else left out
     // No title: its name.
     try testing.expectEqualStrings("plain", p.themes[1].title);
     try testing.expectEqual(before + 5, problems);
+}
+
+test "a manifest's snippets (#558): files inside its folder, by language or global; wrong ones left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "snippets": [
+        \\    { "language": "rust", "path": "snippets/rust.json" },
+        \\    { "path": "snippets/all.code-snippets" },
+        \\    { "language": "rust", "path": "../out.json" },
+        \\    { "language": "a/b", "path": "x.json" },
+        \\    "nope" ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.snippets.len);
+    try testing.expectEqualStrings("rust", p.snippets[0].language.?);
+    try testing.expectEqualStrings("/p/rust/snippets/rust.json", p.snippets[0].path);
+    try testing.expectEqual(null, p.snippets[1].language);
+    try testing.expectEqual(before + 3, problems);
 }
 
 test "a manifest's icon sets (#103): an Iconify file inside its folder, and a map; wrong entries left out" {

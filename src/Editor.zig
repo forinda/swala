@@ -17,6 +17,8 @@ const std = @import("std");
 pub const Buffer = @import("Buffer.zig");
 const selection = @import("selection.zig");
 const find = @import("find.zig");
+const snippet = @import("snippet.zig");
+const snippet_session = @import("snippet_session.zig");
 const Regex = @import("regex/Regex.zig");
 const text_commands = @import("text_commands.zig");
 const lines = @import("lines.zig");
@@ -88,6 +90,20 @@ pub const Command = union(enum) {
     /// Each one holding a caret becomes its current side, then its incoming.
     accept_both: struct {},
 
+    // Snippets (#558): VS Code's snippet syntax (`snippet.zig`).
+    /// Put `body` in at each selection, one undo step, and fill in its
+    /// tab stops (`snippet_session.zig`); `back` bytes before each
+    /// selection replaced too (a completion's typed prefix). `file_name`,
+    /// `clipboard`, `now_s` and `zone_min` fill its variables; `crlf` its
+    /// line breaks; `extra` edits made with it (a completion's imports).
+    expand_snippet: struct { body: []const u8, back: usize = 0, file_name: []const u8 = "", clipboard: ?[]const u8 = null, now_s: ?i64 = null, zone_min: i16 = 0, crlf: bool = false, extra: []const Buffer.Edit = &.{} },
+    /// The snippet's next tab stop (Tab); `$0` ends it.
+    next_tab_stop: struct {},
+    /// Its tab stop before (Shift+Tab).
+    previous_tab_stop: struct {},
+    /// Stops filling in the snippet (Escape); the text stays.
+    end_snippet: struct {},
+
     // Selection commands (#3): Kakoune's and Helix's "select, then act".
     // Each acts on all of the author's selections; one that edits is one
     // undo step. A `pattern` is a regular expression (regex/Regex.zig,
@@ -151,7 +167,7 @@ pub const Command = union(enum) {
 /// `transform_limit` bytes, or a number past an `i64`. `NothingLeft`: a
 /// command that would leave no selection. `NoConflict`: an `accept_*`
 /// with no merge conflict at a caret. Each changes nothing.
-pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft, NoConflict, NoCommentMarker };
+pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft, NoConflict, NoCommentMarker, InvalidSnippet };
 
 /// Most selections a command makes.
 pub const max_selections = 100_000;
@@ -230,6 +246,7 @@ pub fn refusal(err: Error) ?[]const u8 {
         error.InvalidPattern => "Not a pattern, or no find query to use",
         error.NoConflict => "No merge conflict at the caret",
         error.NoCommentMarker => "This file's language has no comment marker for that",
+        error.InvalidSnippet => "Not a snippet body; nothing changed",
         else => null,
     };
 }
@@ -258,6 +275,8 @@ comments: Comments = .{},
 decorations: decoration.Decorations,
 /// The values its language conceals shown (#220): Show Values, per file.
 values_shown: bool = false,
+/// Each author's snippet being filled in (#558).
+snippet_sessions: std.AutoHashMapUnmanaged(Buffer.Author, snippet_session.Session) = .empty,
 
 pub fn init(gpa: std.mem.Allocator, initial: []const u8) error{OutOfMemory}!Editor {
     return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
@@ -271,6 +290,7 @@ pub fn fromRope(gpa: std.mem.Allocator, initial: Buffer.Rope) Editor {
 pub fn deinit(e: *Editor) void {
     var it = e.selections.valueIterator();
     while (it.next()) |s| s.deinit(&e.buffer);
+    snippet_session.deinitAll(e);
     e.selections.deinit(e.gpa);
     e.finder.deinit();
     e.decorations.deinit();
@@ -289,6 +309,7 @@ pub fn run(e: *Editor, author: Buffer.Author, command: Command) Error!void {
 pub fn runSummary(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, command: Command) Error!Summary {
     const before = (try e.selectionsOf(author)).list.items.len;
     var sum = try e.runCommand(arena, author, command);
+    snippet_session.check(e, author, command);
     sum.selections_before = before;
     sum.selections = (try e.selectionsOf(author)).list.items.len;
     return sum;
@@ -371,6 +392,17 @@ fn runCommand(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, comma
         .accept_current => return e.acceptConflicts(author, s, b, .current),
         .accept_incoming => return e.acceptConflicts(author, s, b, .incoming),
         .accept_both => return e.acceptConflicts(author, s, b, .both),
+        .expand_snippet => |x| {
+            var diag: snippet.Diagnostic = .{};
+            const parsed = snippet.parse(arena, x.body, &diag) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.InvalidSnippet => error.InvalidSnippet,
+            };
+            try snippet_session.insert(e, author, parsed, .{ .back = x.back, .extra = x.extra, .vars = .{ .file_name = x.file_name, .clipboard = x.clipboard, .now_s = x.now_s, .zone_min = x.zone_min, .crlf = x.crlf } });
+        },
+        .next_tab_stop => try snippet_session.step(e, author, true),
+        .previous_tab_stop => try snippet_session.step(e, author, false),
+        .end_snippet => snippet_session.end(e, author),
         .select_matches, .split_selections, .split_lines, .keep_matching, .drop_matching => try e.reselect(author, command),
         .replace_in_selections => |r| return e.replaceInSelections(arena, author, r.pattern, r.with, r.preview),
         .upper_case, .lower_case, .title_case, .trim_selections, .number_selections, .align_selections => return e.eachSelection(author, command),

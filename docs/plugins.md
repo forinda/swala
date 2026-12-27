@@ -49,6 +49,10 @@ sets for now (formatters and linters come later):
       { "name": "rustfmt", "languages": ["rust"],  // "formatters": { "rust": "rust:rustfmt" } picks one of several
         "command": ["rustfmt", "--emit=stdout"] }  // on PATH, or "bin/<name>"; the text on stdin, formatted on stdout
     ],
+    "snippets": [
+      { "language": "rust", "path": "snippets/rust.json" }, // VS Code's snippet files, in the plugin's folder
+      { "path": "snippets/all.code-snippets" }              // no language: each entry's "scope" says
+    ],
     "themes": [
       { "name": "ocean", "title": "Ocean",      // "theme": "rust:ocean"
         "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" } // both, in the plugin's folder

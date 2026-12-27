@@ -22,11 +22,15 @@ fn text(r: *LspRig) ![]u8 {
     return r.view.editor.buffer.text.dupe(std.testing.allocator, 0, r.view.editor.buffer.len());
 }
 
-test "completion (#226): a trigger character asks the server; its items listed, refiltered as typed; Enter puts in the edit and its import, one undo" {
+test "completion (#226): a trigger character asks the server; its items listed, refiltered as typed; Enter puts in the edit and its import, one undo; a snippet item's tab stops (#558)" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("std");
     defer r.deinit();
+    // The text has the keys (Tab is its own, not zui's focus move).
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = r.at(0, 1).x, .y = r.at(0, 1).y } });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = r.at(0, 1).x, .y = r.at(0, 1).y } });
+    try r.frame();
     try r.view.runLocal(.{ .select = .{ .tail = 3, .head = 3 } });
     r.w.inject(.{ .text = .init(".") });
     try r.frame();
@@ -60,6 +64,11 @@ test "completion (#226): a trigger character asks the server; its items listed, 
     const got = try text(&r);
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("xstd.debug()", got);
+    // #558: its tab stops to fill in, `$1` inside the parentheses; Tab
+    // goes on to `$0`, the end.
+    try std.testing.expectEqual([2]usize{ 11, 11 }, r.range());
+    r.key(.tab, .{});
+    try r.frame();
     try std.testing.expectEqual([2]usize{ 12, 12 }, r.range());
     try std.testing.expectEqual(null, nodeOf(&r.ui, .list_item, "debug"));
     // One undo step takes the edit and the import back.

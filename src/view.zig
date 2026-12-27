@@ -80,7 +80,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -452,6 +452,12 @@ pub const View = struct {
     // ponytail: also set when there was nothing to paste at all; a
     // later paste event (only Ctrl+V starts reads) then pastes.
     paste_wanted: bool = false,
+    /// The snippets offered (#558), the app's.
+    snippet_set: ?*const @import("snippets.zig").Set = null,
+    /// A snippet using `$CLIPBOARD` waiting for the clipboard's text.
+    snippet_pending: ?@import("view/snippeting.zig").Pending = null,
+    /// What the text's node last said of a snippet (#558 review).
+    snippet_said: @import("view/snippeting.zig").Said = .{},
     /// Where the selection being dragged started, while the left button
     /// is held on the text.
     // ponytail: an offset, not an anchor: an edit during a drag (another
@@ -1323,6 +1329,12 @@ pub const View = struct {
     /// A page (Welcome, Settings) is the tab shown, not a file.
     /// Whether the shown file's language conceals values (#220) and
     /// the `conceal` setting is on: Show Values is offered.
+    /// Whether a paste event is the text's: Ctrl+V's, or a snippet's
+    /// `$CLIPBOARD` (#558).
+    pub fn pasteWaits(v: *const View) bool {
+        return v.paste_wanted or v.snippet_pending != null;
+    }
+
     pub fn concealable(v: *const View) bool {
         const sy = v.syntax orelse return false;
         return v.options.conceal and !v.pageShown() and sy.highlights.language.lexer.conceal;
@@ -1599,6 +1611,7 @@ pub const View = struct {
         v.committing.deinit(v.editor.gpa);
         v.sequencing.deinit();
         v.worktrees.deinit(v.editor.gpa);
+        @import("view/snippeting.zig").dropPending(v);
         v.ts_version.deinit(v.editor.gpa);
         v.scm.deinit();
         v.file_menu.deinit(v.editor.gpa);
@@ -2220,6 +2233,7 @@ test {
     _ = @import("view/tests/dock_test.zig");
     _ = @import("view/tests/secondary_side_bar_test.zig");
     _ = @import("view/tests/panel_position_test.zig");
+    _ = @import("view/tests/snippets_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");

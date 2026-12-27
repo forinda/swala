@@ -8,9 +8,11 @@
 //! fuzzy ranking); Up/Down/Page move, Enter or Tab accept, Escape, a
 //! character that ends the word or the caret leaving it close it. The
 //! text keeps the focus, as zui's combobox does.
+//! The snippets offered in the file's language (#558) are rows too, after
+//! the others, by their prefixes; a snippet row, or a server's snippet
+//! item, goes in with its tab stops to fill in (`snippeting.zig`).
 // ponytail: documentation is the item's as it came (no
-// completionItem/resolve); snippets go in as their defaults, with no tab
-// stops; the minimum is a constant, not a setting.
+// completionItem/resolve); the minimum is a constant, not a setting.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -52,13 +54,21 @@ pub const State = struct {
     /// A word that came up empty (or grew past `max_word`): typing on in
     /// it doesn't open it again, so a keystroke there asks nothing.
     spent: ?struct { doc: *Document, start: usize } = null,
+    /// The snippets offered when it opened (#558), a row per prefix,
+    /// after the others; copied, as the set may be read again.
+    snips: []const Snip = &.{},
+    snips_arena: ?std.heap.ArenaAllocator = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.shown.deinit(gpa);
         if (s.words_arena) |*a| a.deinit();
+        if (s.snips_arena) |*a| a.deinit();
         s.* = .{};
     }
 };
+
+/// A snippet's row: one of its prefixes.
+pub const Snip = struct { prefix: []const u8, name: []const u8, body: []const u8 };
 
 fn wordChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c >= 0x80;
@@ -87,6 +97,22 @@ pub fn open(v: *View, by: ?u8) error{OutOfMemory}!void {
     s.query_hash = 0;
     s.server = if (v.servers) |sv| try sv.askCompletion(doc, caret, by) else false;
     if (!s.server) try gatherWords(v);
+    try gatherSnips(v);
+}
+
+fn gatherSnips(v: *View) error{OutOfMemory}!void {
+    const s = &v.completion;
+    const gpa = v.editor.gpa;
+    if (s.snips_arena) |*a| a.deinit();
+    s.snips_arena = .init(gpa);
+    s.snips = &.{};
+    const a = s.snips_arena.?.allocator();
+    var list: std.ArrayList(*const @import("../snippets.zig").Snippet) = .empty;
+    try @import("snippeting.zig").offered(v, a, &list);
+    var out: std.ArrayList(Snip) = .empty;
+    for (list.items) |sn| for (sn.prefixes) |p| if (out.items.len < max_words)
+        try out.append(a, .{ .prefix = try a.dupe(u8, p), .name = try a.dupe(u8, sn.name), .body = try a.dupe(u8, sn.body) });
+    s.snips = out.items;
 }
 
 /// Closes it.
@@ -197,30 +223,37 @@ fn gatherWords(v: *View) error{OutOfMemory}!void {
     s.words = out.items;
 }
 
-/// The candidates: the server's items or the words.
+/// The candidates: the server's items or the words, then the snippets.
 const Candidates = struct {
     items: []const Servers.Completion.Item = &.{},
     words: []const []const u8 = &.{},
+    snips: []const Snip = &.{},
     query: []const u8,
 
     pub fn label(c: Candidates, k: usize) ?[]const u8 {
+        if (k >= c.base()) return c.snips[k - c.base()].prefix;
         if (c.items.len > 0) return c.items[k].filter;
         const w = c.words[k];
         return if (std.mem.eql(u8, w, c.query)) null else w;
     }
 
-    fn count(c: Candidates) usize {
+    /// How many rows come before the snippets'.
+    fn base(c: Candidates) usize {
         return if (c.items.len > 0) c.items.len else c.words.len;
+    }
+
+    fn count(c: Candidates) usize {
+        return c.base() + c.snips.len;
     }
 };
 
 fn candidates(v: *View, query: []const u8) ?Candidates {
     const s = &v.completion;
-    if (!s.server) return .{ .words = s.words, .query = query };
+    if (!s.server) return .{ .words = s.words, .snips = s.snips, .query = query };
     const sv = v.servers orelse return null;
     const c = &sv.completion;
     if (c.doc != s.doc) return null;
-    return .{ .items = c.items, .query = query };
+    return .{ .items = c.items, .snips = s.snips, .query = query };
 }
 
 /// The rows' kind icon (LSP's CompletionItemKind).
@@ -284,8 +317,10 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
     const icon_w = @round(16 * sc);
     while (try l.next()) |row| {
         const k = s.shown.items[row.index];
-        const name, const detail, const kind = if (cands.items.len > 0) .{ cands.items[k].label, cands.items[k].detail, cands.items[k].kind } else .{ cands.words[k], "", @as(u8, 1) };
+        const name, const detail, const kind = if (k >= cands.base()) .{ cands.snips[k - cands.base()].prefix, cands.snips[k - cands.base()].name, @as(u8, 15) } else if (cands.items.len > 0) .{ cands.items[k].label, cands.items[k].detail, cands.items[k].kind } else .{ cands.words[k], "", @as(u8, 1) };
         f.semantics.nodes.items[row.node].label = name;
+        // A snippet's row says so, and which (#558 review): prefixes repeat.
+        if (k >= cands.base()) f.semantics.nodes.items[row.node].description = try std.fmt.allocPrint(f.arena, "Snippet: {s}", .{detail});
         const r = row.inner();
         try zui.widgets.icon(f, .{ .x = r.x + pad_x, .y = r.y, .w = icon_w, .h = r.h }, kindIcon(kind), .{ .size = 16, .color = c.text_muted });
         const text_x = r.x + 2 * pad_x + icon_w;
@@ -298,7 +333,7 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
     try pop.end();
     if (res.pressed) |k| if (k < n) try accept(v, k);
     // The chosen item's documentation beside the list.
-    if (s.open and cands.items.len > 0 and s.selected < s.shown.items.len) {
+    if (s.open and cands.items.len > 0 and s.selected < s.shown.items.len and s.shown.items[s.selected] < cands.items.len) {
         const item = cands.items[s.shown.items[s.selected]];
         if (item.doc.len > 0) try docPopup(f, item.doc, .{ .x = anchor.x, .y = anchor.y + anchor.h, .w = w, .h = rows * row_h + 2 * pad });
     }
@@ -336,8 +371,12 @@ pub fn json(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const rows = try arena.alloc(Row, s.shown.items.len);
     const items: []const Servers.Completion.Item = if (s.server) if (v.servers) |sv| sv.completion.items else &.{} else &.{};
     var n: usize = 0;
+    const base = if (s.server) items.len else s.words.len;
     for (s.shown.items) |k| {
-        if (s.server) {
+        if (k >= base) {
+            if (k - base >= s.snips.len) continue;
+            rows[n] = .{ .label = s.snips[k - base].prefix, .kind = 15, .detail = s.snips[k - base].name };
+        } else if (s.server) {
             if (k >= items.len) continue;
             rows[n] = .{ .label = items[k].label, .kind = items[k].kind, .detail = items[k].detail };
         } else {
@@ -367,18 +406,24 @@ pub fn accept(v: *View, row: usize) Editor.Error!void {
     const a = arena.allocator();
     var edits: std.ArrayList(Buffer.Edit) = .empty;
     var main: Buffer.Edit = .{ .from = s.start, .to = caret, .text = "" };
-    var stop: ?usize = null;
+    var body: ?[]const u8 = null;
+    const base = if (s.server) if (v.servers) |sv| sv.completion.items.len else 0 else s.words.len;
+    if (k >= base) {
+        // A snippet (#558): in place of the word typed, its tab stops next.
+        if (k - base >= s.snips.len) return close(v);
+        const sn = s.snips[k - base];
+        const owned = try a.dupe(u8, sn.body);
+        close(v);
+        try v.run(.{ .select = .{ .tail = caret, .head = caret } });
+        return @import("snippeting.zig").expand(v, null, owned, caret - s.start);
+    }
     if (s.server) {
         const sv = v.servers orelse return close(v);
         const items = sv.completion.items;
         if (k >= items.len) return close(v);
         const it = items[k];
         if (it.range) |r| main = .{ .from = @min(r.from, caret), .to = @max(@min(r.to, b.len()), caret), .text = "" };
-        if (it.snippet) {
-            const plain = try snippetText(a, it.text);
-            main.text = plain.text;
-            stop = plain.stop;
-        } else main.text = it.text;
+        if (it.snippet) body = try a.dupe(u8, it.text) else main.text = it.text;
         for (it.extra) |x| if (x.to <= b.len() and x.from <= x.to and (x.to <= main.from or x.from >= main.to)) try edits.append(a, x);
     } else {
         if (k >= s.words.len) return close(v);
@@ -402,8 +447,16 @@ pub fn accept(v: *View, row: usize) Editor.Error!void {
     for (edits.items) |e| if (e.from < main.from) {
         shift += @as(isize, @intCast(e.text.len)) - @as(isize, @intCast(e.to - e.from));
     };
-    const at: usize = @intCast(@as(isize, @intCast(main.from)) + shift + @as(isize, @intCast(stop orelse main.text.len)));
     close(v);
+    if (body) |text| {
+        // A server's snippet over the item's range, its tab stops to fill
+        // in, the extra edits in the same undo step.
+        var others: std.ArrayList(Buffer.Edit) = .empty;
+        for (edits.items) |e| if (e.from != main.from or e.to != main.to) try others.append(a, e);
+        try v.run(.{ .select = .{ .tail = main.to, .head = main.to } });
+        return @import("snippeting.zig").expandWith(v, null, text, main.to - main.from, others.items);
+    }
+    const at: usize = @intCast(@as(isize, @intCast(main.from)) + shift + @as(isize, @intCast(main.text.len)));
     b.edit(Buffer.local, edits.items) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return,
@@ -411,63 +464,4 @@ pub fn accept(v: *View, row: usize) Editor.Error!void {
     try v.run(.{ .select = .{ .tail = at, .head = at } });
 }
 
-/// A snippet's text with its placeholders as their defaults (`${1:x}` →
-/// `x`, `$1` → ``, `\$` → `$`), and where `$0` was (else null: the end).
-pub fn snippetText(a: std.mem.Allocator, snippet: []const u8) error{OutOfMemory}!struct { text: []const u8, stop: ?usize } {
-    var out: std.ArrayList(u8) = .empty;
-    var stop: ?usize = null;
-    var depth: usize = 0;
-    var i: usize = 0;
-    while (i < snippet.len) {
-        const ch = snippet[i];
-        if (ch == '\\' and i + 1 < snippet.len and std.mem.indexOfScalar(u8, "$}\\", snippet[i + 1]) != null) {
-            try out.append(a, snippet[i + 1]);
-            i += 2;
-        } else if (ch == '$' and i + 1 < snippet.len and std.ascii.isDigit(snippet[i + 1])) {
-            var j = i + 1;
-            while (j < snippet.len and std.ascii.isDigit(snippet[j])) j += 1;
-            if (std.mem.eql(u8, snippet[i + 1 .. j], "0") and stop == null) stop = out.items.len;
-            i = j;
-        } else if (ch == '$' and i + 2 < snippet.len and snippet[i + 1] == '{' and std.ascii.isDigit(snippet[i + 2])) {
-            var j = i + 2;
-            while (j < snippet.len and std.ascii.isDigit(snippet[j])) j += 1;
-            if (std.mem.eql(u8, snippet[i + 2 .. j], "0") and stop == null) stop = out.items.len;
-            if (j < snippet.len and snippet[j] == ':') {
-                depth += 1;
-                i = j + 1;
-            } else if (j < snippet.len and snippet[j] == '|') {
-                // A choice: its first option.
-                const end = std.mem.indexOfAnyPos(u8, snippet, j + 1, ",|") orelse snippet.len;
-                try out.appendSlice(a, snippet[j + 1 .. end]);
-                const close_at = std.mem.indexOfScalarPos(u8, snippet, end, '}') orelse snippet.len;
-                i = @min(snippet.len, close_at + 1);
-            } else i = @min(snippet.len, j + 1); // ${1}
-        } else if (ch == '}' and depth > 0) {
-            depth -= 1;
-            i += 1;
-        } else {
-            try out.append(a, ch);
-            i += 1;
-        }
-    }
-    return .{ .text = out.items, .stop = stop };
-}
-
 const testing = std.testing;
-
-test "snippets (#226): placeholders as their defaults, $0 the caret, escapes, choices" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const one = try snippetText(a, "debug(${1:fmt}, ${2:.{}})$0");
-    try testing.expectEqualStrings("debug(fmt, .{})", one.text);
-    try testing.expectEqual(15, one.stop.?);
-    const two = try snippetText(a, "for ($1) |${2:x}| {\n\t$0\n}");
-    try testing.expectEqualStrings("for () |x| {\n\t\n}", two.text);
-    try testing.expectEqual(14, two.stop.?);
-    const three = try snippetText(a, "\\$x ${1|a,b|} ${3}");
-    try testing.expectEqualStrings("$x a ", three.text);
-    try testing.expectEqual(null, three.stop);
-    // Cut short or hostile: never past the end.
-    for ([_][]const u8{ "$", "${", "${1", "${1:", "${1|", "${1|a", "\\", "}}}", "${1:${2:${3:x}}}" }) |t| _ = try snippetText(a, t);
-}
