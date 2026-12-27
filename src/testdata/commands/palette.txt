@@ -66,6 +66,7 @@ new_file_in_explorer	Explorer: New File
 new_folder_in_explorer	Explorer: New Folder
 new_terminal	Terminal: Create New Terminal
 new_terminal_with_profile	Terminal: Create New Terminal (With Profile)…
+new_window	New Window
 next_change	Go to Next Change
 next_conflict	Merge Conflict: Next Conflict
 next_problem	Next Problem
@@ -92,6 +93,7 @@ open_diff	Open Changes
 open_file	Open File…
 open_file_from_diff	Open File from Changes
 open_folder	Open Folder…
+open_folder_in_new_window	Open Folder in New Window…
 open_in_terminal	Open in Integrated Terminal
 open_launch_json	Open launch.json
 open_settings	Open Settings

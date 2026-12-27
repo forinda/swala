@@ -105,6 +105,8 @@ with its description and a JSON Schema of its arguments.
 | `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
 | `reopen_closed_tab` | Open again the file whose tab was closed last |
 | `new_file` | An untitled file in a new tab; saving it asks where |
+| `new_window` | Start another swala window with nothing open (the Welcome tab), a process of its own; only from swala's own window, not for agents or `--remote`; Linux only |
+| `open_folder_in_new_window` | Open a folder in a new swala window: `path` (absolute or inside the folder open), else the explorer menu's folder row, else the folder dialog; the folder this window has open is refused; only from swala's own window; Linux only |
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
 | `toggle_secondary_side_bar` | Show or hide the secondary side bar, right of the editor (View › Secondary Side Bar); hidden, the text gets the keys; whether it shows and its width come back with the folder |
