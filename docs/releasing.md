@@ -52,10 +52,11 @@ notes by hand. zui releases the same way (its `docs/releasing.md`); `tools/chang
    `propose` doesn't run. Fix the cause and re-run the workflow. A tag pushed by a run that failed before its release
    is picked up: the files are built from the tagged commit and the release is created for it.
 4. **Afterwards.** Download an archive and run it (the README's install steps) and close the milestone. The website
-   needs nothing: once a release is published the job calls its Netlify build hook (`NETLIFY_BUILD_HOOK`, a
-   repository secret: Netlify's Site settings, Build & deploy, Build hooks), and its install page is built for the
+   needs nothing: once a release is published the job sends forinda/swala-website a `swala-release` repository dispatch
+   (`WEBSITE_DISPATCH_TOKEN`, a repository secret: a fine-grained token for that repository alone with Contents read
+   and write), its Pages workflow builds and deploys it to GitHub Pages, and its install page is built for the
    newest release, with a picker for the others (read from GitHub's releases at its build). Without the secret the
-   step says so and the website is rebuilt by hand (Netlify's Trigger deploy).
+   step says so and the website is rebuilt by hand (its Actions tab, Pages, Run workflow).
 
 A tag is never moved once pushed: a fix ships as the next patch version.
 
