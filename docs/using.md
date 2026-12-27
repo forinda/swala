@@ -30,12 +30,20 @@ swala ~/code/app      # a folder: the project (File › Open Folder… changes i
 swala .               # the folder you're in, as the project
 swala -- -notes.md    # a file whose name starts with -
 swala --wait COMMIT_EDITMSG  # a file, returning once you've closed it (git's editor, below)
+swala -n ~/code/other # a new window (--new-window): the folder, or the Welcome tab with none
 swala --version
 swala --info          # swala, its build and your system, beside the impala (see below)
 swala --help          # every option and environment variable (also -h)
 ```
 
 An option swala doesn't have is an error naming it, exit status 2.
+
+`swala --new-window` (`-n`) opens what it's given in a window of its own and, given nothing, the Welcome tab: the last
+folder isn't reopened. In swala, File › New Window (Ctrl+Shift+N) does the same, and File › Open Folder in New Window…
+(or Open in New Window on an explorer folder's menu, or the button beside a recent folder on the Welcome tab) opens a
+folder there; the folder this window has open is refused. Each window is a swala of its own (its settings, fonts,
+plugins and language servers loaded again) and stays open when the first closes. Linux only. Don't open the same
+folder in two windows: they share its session and unsaved-text backups, so one can overwrite the other's.
 
 Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
 work on it, and say so when there's none. The folder you start swala in isn't taken for one. With no arguments swala

@@ -54,6 +54,7 @@ new_file_in_explorer
 new_folder_in_explorer
 new_terminal
 new_terminal_with_profile
+new_window
 next_change
 next_tab
 open_changes
@@ -62,6 +63,7 @@ open_file
 open_file_from_diff
 open_find
 open_folder
+open_folder_in_new_window
 open_in_terminal
 open_launch_json
 open_palette

@@ -158,6 +158,27 @@ pub const commands = [_]Spec{
         .keys = &.{"ctrl+k ctrl+o"},
     },
     .{
+        .name = "new_window",
+        .title = "New Window",
+        .description = "Start another swala window with nothing open (the Welcome tab), as a process of its own. Only from swala's own window: refused for agents and `--remote`; Linux only.",
+        .run = simple(View.newWindow),
+        .who = .person,
+        .in_fields = true,
+        .over_terminal = true,
+        .keys = &.{"ctrl+shift+n"},
+        .shown = View.canStartWindows,
+    },
+    .{
+        .name = "open_folder_in_new_window",
+        .title = "Open Folder in New Window…",
+        .description = "Open a folder in a new swala window (`path`: absolute or inside the folder open; else the explorer menu's folder row; else ask the folder dialog). This window's own folder is refused. Only from swala's own window; Linux only.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = folderWindow,
+        .who = .person,
+        .in_fields = true,
+        .shown = View.canStartWindows,
+    },
+    .{
         .name = "toggle_explorer",
         .title = "Toggle Explorer",
         .description = "Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab.",
@@ -313,6 +334,37 @@ fn fileItem(v: *View, c: Call) Error!?[]const u8 {
 }
 
 const keepKeys = spec.keepKeys;
+
+/// `open_folder_in_new_window` (#552): the path, the explorer's folder
+/// row, else the folder dialog.
+fn folderWindow(v: *View, c: Call) Error!?[]const u8 {
+    var path: []const u8 = "";
+    var it = c.args.iterator();
+    while (it.next()) |e| {
+        if (!std.mem.eql(u8, e.key_ptr.*, "path") or e.value_ptr.* != .string) return error.BadArguments;
+        path = e.value_ptr.string;
+    }
+    // The explorer menu's row; File's item (no row) always asks.
+    const fm = @import("../view/file_menu.zig");
+    defer fm.ran(v);
+    if (path.len == 0 and v.file_menu.target != null) {
+        const t = (try fm.targetOf(v, c.arena, "")) orelse return try noWindow(v, c, "that folder isn't there any more");
+        if (!t.folder) return try noWindow(v, c, "only a folder opens in a new window");
+        path = t.rel;
+        if (path.len == 0) return try noWindow(v, c, "that folder is open in this window");
+    }
+    if (path.len == 0) {
+        try v.openFolderInNewWindow();
+        return null;
+    }
+    if (try v.newWindowFor(path)) |why| return try noWindow(v, c, why);
+    return null;
+}
+
+fn noWindow(v: *View, c: Call, why: []const u8) Error!?[]const u8 {
+    @import("../view/input.zig").sayNoWindow(v, why);
+    return try refused(c.arena, why);
+}
 
 fn refused(a: std.mem.Allocator, why: []const u8) error{OutOfMemory}![]const u8 {
     return std.json.Stringify.valueAlloc(a, .{ .refused = why }, .{});

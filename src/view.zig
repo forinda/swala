@@ -308,6 +308,8 @@ pub const View = struct {
     open_dialog: ?u32 = null,
     /// File › Open… chosen: the dialog asked for in the frame.
     open_wanted: ?OpenKind = null,
+    /// How a new window is started (#552), set by main; none: refused.
+    window_launcher: ?@import("new_window.zig").Launcher = null,
     /// What the open dialog up is for.
     open_kind: OpenKind = .files,
     /// The project's folder when Open Folder chose it (owned;
@@ -877,13 +879,18 @@ pub const View = struct {
     pub const openFile_ = input.openFile_;
     /// Asks for the folder dialog in the next frame (File › Open Folder…).
     pub const openFolder = input.openFolder;
+    pub const newWindow = input.newWindow;
+    pub const newWindowFor = input.newWindowFor;
+    pub const canStartWindows = input.canStartWindows;
+    pub const openFolderInNewWindow = input.openFolderInNewWindow;
     pub const hasProject = input.hasProject;
     /// Makes a folder the project: search, quick open, the explorer and
     /// the language servers follow it; the old tabs close first (`switchFolder`).
     pub const setProject = input.setProject;
     /// What the open dialog asks for: files to open in tabs, or a folder
     /// to make the project.
-    pub const OpenKind = enum { files, folder };
+    /// `folder_window` (#552): the folder chosen opens in a new window.
+    pub const OpenKind = enum { files, folder, folder_window };
     pub const openChosen = input.openChosen;
     pub const buildChrome = input.buildChrome;
 
@@ -956,7 +963,7 @@ pub const View = struct {
         if (v.settings_shown or v.plugin_tab_shown) return;
         if (v.welcome_shown) {
             const page = v.pageRect(col, notice_h);
-            _ = try welcome.build(f, page, &v.keymap, &v.recent);
+            _ = try welcome.build(f, page, &v.keymap, &v.recent, v.canStartWindows());
             return;
         }
         if (v.about_shown) {
@@ -1884,7 +1891,7 @@ pub const View = struct {
         try f.pushId(groups.scopeOf(v, v.group));
         if (v.welcome_shown) {
             const page = v.pageRect(here, notice_h);
-            if (try welcome.build(f, page, &v.keymap, &v.recent)) |c| try v.followWelcome(f, c);
+            if (try welcome.build(f, page, &v.keymap, &v.recent, v.canStartWindows())) |c| try v.followWelcome(f, c);
         } else if (v.about_shown) {
             const page = v.pageRect(here, notice_h);
             try v.buildAbout(f, page);
@@ -2001,6 +2008,10 @@ pub const View = struct {
                 f.redrawIn(0);
             },
             .website => _ = f.openUri(welcome.website) catch |e| v.say(.warning, "The website didn't open: {t}.", .{e}),
+            .recent_window => |i| {
+                const path = try f.arena.dupe(u8, v.recent.items()[i].path());
+                if (try v.newWindowFor(path)) |why| input.sayNoWindow(v, why);
+            },
             .recent => |i| {
                 const e = v.recent.items()[i];
                 const path = try f.arena.dupe(u8, e.path());
@@ -2287,6 +2298,7 @@ test {
     _ = @import("view/tests/image_test.zig");
     _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
+    _ = @import("view/tests/new_window_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {
