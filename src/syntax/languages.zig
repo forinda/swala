@@ -139,7 +139,7 @@ pub const zig: Language = .{ .names = &.{"zig"}, .extensions = &.{ ".zig", ".zon
 pub const markdown: Language = .{ .names = &.{ "markdown", "md" }, .extensions = &.{ ".md", ".markdown" }, .grammar = ts.Language.markdown, .highlights = ts.highlights_markdown, .injections = ts.injections_markdown, .later_wins = true, .lexer = markdown_lexer };
 /// Only ever embedded: Markdown's `inline` nodes.
 pub const markdown_inline: Language = .{ .names = &.{"markdown_inline"}, .extensions = &.{}, .grammar = ts.Language.markdownInline, .highlights = ts.highlights_markdown_inline, .injections = ts.injections_markdown_inline, .later_wins = true, .lexer = markdown_lexer };
-const markdown_lexer: lexer.Rules = .{ .quotes = &.{.{ .char = '`', .name = "markup.raw" }}, .heading = '#' };
+const markdown_lexer: lexer.Rules = .{ .quotes = &.{.{ .char = '`', .name = "markup.raw" }}, .heading = '#', .block_comments = .{ "<!--", "-->" } };
 
 /// The message git asks its editor for (#427): a commit's, a merge's,
 /// a tag's, a squash's; its comment lines muted.
@@ -156,6 +156,7 @@ pub const git_rebase: Language = .{ .names = &.{ "git-rebase", "gitrebase" }, .e
 // line at a time) and no tag names; a tree-sitter XML grammar as a
 // plugin when one is wanted.
 pub const xml: Language = .{ .names = &.{ "xml", "svg" }, .extensions = &.{ ".xml", ".svg" }, .highlights = "", .injections = "", .lexer = .{
+    .block_comments = .{ "<!--", "-->" },
     .quotes = &.{ .{ .char = '"' }, .{ .char = '\'' } },
     .numbers = true,
 } };

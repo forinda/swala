@@ -2127,9 +2127,9 @@ pub const View = struct {
                 return .{ .selections_before = 0, .selections = 0 };
             },
             else => |e| {
-                if (Editor.summarizes(cmd)) if (Editor.refusal(e)) |why| {
+                if (Editor.refusal(e)) |why| {
                     _ = v.toasts.show(why, .{});
-                };
+                }
                 return e;
             },
         };

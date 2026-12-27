@@ -82,7 +82,7 @@ pub const Effect = union(enum) {
     message: []const u8,
 };
 
-const Op = enum(u8) { delete = 'd', change = 'c', yank = 'y', indent = '>', outdent = '<' };
+const Op = enum(u8) { delete = 'd', change = 'c', yank = 'y', indent = '>', outdent = '<', comment = 'g' };
 
 const Wait = enum { none, g, f, t, F, T, register };
 
@@ -261,6 +261,20 @@ pub const Vim = struct {
             .g => {
                 v.wait = .none;
                 if (c == 'g') return v.motionKey(e, author, .gg, 0);
+                // #557: `gc` comments over a motion, `gcc` lines, a
+                // visual selection's lines.
+                if (c == 'c') {
+                    if (v.mode == .visual or v.mode == .visual_line) {
+                        v.mode = .visual_line;
+                        return v.visualOp(e, author, .comment);
+                    }
+                    if (v.op != null) {
+                        try v.done(false);
+                        return .none;
+                    }
+                    v.op = .comment;
+                    return .none;
+                }
                 try v.done(false);
                 return .none;
             },
@@ -312,6 +326,7 @@ pub const Vim = struct {
                 if (visual) return v.visualOp(e, author, op);
                 if (v.op) |pending| {
                     if (pending == op) return v.lines(e, author, op);
+                    if (pending == .comment and op == .change) return v.lines(e, author, .comment);
                     try v.done(false);
                     return .none;
                 }
@@ -598,8 +613,9 @@ pub const Vim = struct {
         const r = &b.text;
         const merged = merge(ranges);
         const plus = v.plus;
-        if (op != .indent and op != .outdent) try v.yank(r, merged, linewise);
-        const effect: Effect = if (plus and op != .indent and op != .outdent) .{ .copy = v.text.items } else .none;
+        const yanks = op != .indent and op != .outdent and op != .comment;
+        if (yanks) try v.yank(r, merged, linewise);
+        const effect: Effect = if (plus and yanks) .{ .copy = v.text.items } else .none;
         switch (op) {
             .yank => {
                 const to = try v.gpa.alloc(usize, merged.len);
@@ -648,6 +664,29 @@ pub const Vim = struct {
                     try setCarets(e, author, to);
                     try v.done(true);
                 }
+            },
+            .comment => {
+                // Each range's lines, through the editor's toggle.
+                const s = try e.selectionsOf(author);
+                try s.setAll(b, merged);
+                try e.run(author, .{ .toggle_line_comment = .{} });
+                const to = try v.gpa.alloc(usize, s.list.items.len);
+                defer v.gpa.free(to);
+                // Each caret on its first line's text, past the marker.
+                const m = e.comments.line;
+                for (to, 0..) |*t, i| {
+                    var p = firstNonBlank(r, r.lineStartAt(s.range(b, i)[0]));
+                    const marked = p + m.len <= r.len() and for (m, 0..) |ch, k| {
+                        if (at(r, p + k) != ch) break false;
+                    } else true;
+                    if (marked) {
+                        p += m.len;
+                        if (p < r.len() and at(r, p) == ' ') p += 1;
+                    }
+                    t.* = p;
+                }
+                try setCarets(e, author, to);
+                try v.done(true);
             },
             .indent, .outdent => {
                 var edits: std.ArrayList(Buffer.Edit) = .empty;
@@ -1198,6 +1237,7 @@ const Rig = struct {
 
     fn init(r: *Rig, text: []const u8) !void {
         r.* = .{ .e = try Editor.init(testing.allocator, text), .v = .init(testing.allocator) };
+        r.e.comments = .{ .line = "//" };
     }
 
     fn deinit(r: *Rig) void {
@@ -1378,6 +1418,15 @@ test "vim (#144): . repeats the last change, typed text and all; motions in betw
     try check("one two three", 0, "cwX<esc>w.", "X X three", 2);
     try check("a\nb\nc\n", 0, "dd.", "c\n", 0);
     try check("ab", 0, "iq<bs>Z<esc>l.", "ZZab", 1);
+}
+
+test "vim (#557): gc comments over a motion, gcc lines, with counts, in visual mode; again uncomments; one undo step" {
+    try check("a\nb\nc\n", 0, "gcc", "// a\nb\nc\n", 3);
+    try check("a\nb\nc\n", 0, "gcj", "// a\n// b\nc\n", 3);
+    try check("a\nb\nc\n", 0, "2gcc", "// a\n// b\nc\n", 3);
+    try check("a\nb\nc\n", 0, "Vjgc", "// a\n// b\nc\n", 3);
+    try check("  // a\nb\n", 0, "gcc", "  a\nb\n", 2);
+    try check("a\nb\n", 0, "gccu", "a\nb\n", 0);
 }
 
 test "vim (#144): visual and visual line: motions extend, operators act on the selection; Escape leaves" {

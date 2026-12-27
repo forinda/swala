@@ -39,6 +39,8 @@ command sort_selections	fields=false terminal=false edits=true
 command split_lines	fields=false terminal=false edits=true
 command split_selections	fields=false terminal=false edits=true
 command title_case	fields=false terminal=false edits=true
+command toggle_block_comment	fields=false terminal=false edits=true
+command toggle_line_comment	fields=false terminal=false edits=true
 command trim_selections	fields=false terminal=false edits=true
 command undo	fields=false terminal=false edits=true
 command unique_selections	fields=false terminal=false edits=true

@@ -99,6 +99,7 @@ Ctrl+Shift+V	markdown_preview_toggle
 Ctrl+Shift+X	show_plugins
 Ctrl+Shift+Y	toggle_debug_console
 Ctrl+Shift+Z	{"redo":{}}
+Ctrl+Slash	{"toggle_line_comment":{}}
 Ctrl+Space	trigger_completion
 Ctrl+T	go_to_workspace_symbol
 Ctrl+Tab	switch_tab
@@ -123,6 +124,7 @@ F9	toggle_breakpoint
 Home	{"move":{"motion":"line_start","extend":false}}
 Left	{"move":{"motion":"left","extend":false}}
 Right	{"move":{"motion":"right","extend":false}}
+Shift+Alt+A	{"toggle_block_comment":{}}
 Shift+Alt+Down	{"add_cursor":{"up":false}}
 Shift+Alt+F	find_in_folder
 Shift+Alt+F1	show_accessibility_help
@@ -235,10 +237,12 @@ shortcut stop_debugging	Shift+F5
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
+shortcut toggle_block_comment	Shift+Alt+A
 shortcut toggle_breakpoint	F9
 shortcut toggle_composer	Ctrl+Alt+I
 shortcut toggle_debug_console	Ctrl+Shift+Y
 shortcut toggle_explorer	Ctrl+B
+shortcut toggle_line_comment	Ctrl+Slash
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J
 shortcut toggle_pin_tab	Ctrl+K Shift+Enter

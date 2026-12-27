@@ -162,11 +162,13 @@ switch_tab_back	Switch to Least Recently Used Tab
 switch_worktree	Switch Worktree…
 sync	Git: Sync
 title_case	Title Case
+toggle_block_comment	Toggle Block Comment
 toggle_breakpoint	Toggle Breakpoint
 toggle_composer	Toggle Composer
 toggle_conceal	Toggle Concealed Values
 toggle_debug_console	Toggle Debug Console
 toggle_explorer	Toggle Explorer
+toggle_line_comment	Toggle Line Comment
 toggle_maximized_panel	Toggle Maximized Panel
 toggle_outline	Toggle Outline
 toggle_output	Toggle Output
