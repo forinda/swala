@@ -122,7 +122,8 @@ A server's `untrusted_settings` (an object) are laid over its `settings` while t
 runs none of the folder's code; the typescript plugin's point `tsserver.path` at its own TypeScript
 (`"untrusted_settings": { "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } }`). They win over
 your own settings for that server there. A package they name that isn't installed keeps the server from starting in
-such a folder, whichever program would run, and its download is offered.
+such a folder, whichever program would run, and its download is offered; one that nothing fills (the server
+has no download, as one of your own) keeps it from starting there.
 
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 The file is checked against its SHA-256 again as it's unpacked. Once it's installed, the bar's notice says whether the

@@ -1439,6 +1439,20 @@ fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
 /// `v` copied into an arena of its own: written out and read back
 /// (config.zig keeps settings within `max_settings_depth`, so the writer's
 /// depth limit isn't reached).
+/// Whether a `${download:` is left in any string of `v` (#547).
+fn unfilled(v: std.json.Value) bool {
+    return switch (v) {
+        .string => |t| std.mem.indexOf(u8, t, "${download:") != null,
+        .array => |a| for (a.items) |x| {
+            if (unfilled(x)) break true;
+        } else false,
+        .object => |o| for (o.values()) |x| {
+            if (unfilled(x)) break true;
+        } else false,
+        else => false,
+    };
+}
+
 fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.json.Parsed(std.json.Value) {
     const text = try std.json.Stringify.valueAlloc(gpa, v, .{});
     defer gpa.free(text);
@@ -1472,11 +1486,24 @@ fn start(s: *Servers, sv: *Server) void {
     // #547: in an untrusted folder its settings point at a package it
     // brings (its own TypeScript): there, or it isn't started (else the
     // folder's own would run).
+    // #547: fail closed: a `${download:…}` its untrusted settings name
+    // that nothing filled (no download, a user's own server) could let it
+    // fall back to the folder's own.
+    if (sv.untrusted != null) if (sv.init_options) |o| if (unfilled(o.value)) {
+        log.warn("{s}: its settings for a folder not trusted name a package swala doesn't have; not started until the folder is trusted", .{sv.language});
+        s.notice = .{ .severity = .warning, .text = s.say("The {s} language server isn't started: this folder isn't trusted and swala's own copy of what it runs isn't there.", .{sv.language}) };
+        sv.gave_up = true;
+        return;
+    };
     const own = sv.untrusted orelse sv.argv[0];
     if (sv.download) |d| if (d.with.len > 0 and std.fs.path.isAbsolute(own) and (sv.untrusted != null or sv.tool.bundled and !sv.tool.explicit and s.regularFile(sv.argv[0]) and !s.onPath(sv))) {
         var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
         for (d.with) |p| {
-            const dir = download.packageDir(&dir_buf, std.fs.path.dirname(own).?, std.fs.path.basename(own), p.name) catch continue;
+            const dir = download.packageDir(&dir_buf, std.fs.path.dirname(own).?, std.fs.path.basename(own), p.name) catch {
+                if (sv.untrusted == null) continue;
+                sv.gave_up = true;
+                return;
+            };
             const there = if (s.files.dir.statFile(s.files.io, dir, .{})) |st| st.kind == .directory else |_| false;
             if (!there) {
                 log.info("{s}: {s} it brings isn't installed; its plugin can download it", .{ sv.argv[0], p.name });
@@ -4399,6 +4426,31 @@ test "untrusted settings (#547): a package they name not installed: not started 
     try testing.expectEqual(0, r.f.launches);
     _ = r.s.offer() orelse return error.TestNotOffered;
     // Trusted: its own settings, nothing missing.
+    r.s.trusted = true;
+    try r.s.restart(null);
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+}
+
+test "untrusted settings (#547): a ${download:...} left unfilled (no download to fill it) keeps the server from starting in an untrusted folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const untrusted = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
+        \\{ "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{ "typescript-language-server", "--stdio" }, .file_types = &.{".ts"}, .plugin = "typescript", .untrusted_settings = untrusted },
+    };
+    r.config.language_servers = &servers;
+    r.s.trusted = false;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
     r.s.trusted = true;
     try r.s.restart(null);
     try r.frame(0);
