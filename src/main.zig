@@ -647,6 +647,8 @@ pub fn main(init: std.process.Init) !u8 {
     var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env), .env = env };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
+    // Its watch stopped before the Ui it wakes goes (#483).
+    defer app.project.deinit(io, gpa);
     if (waiting) {
         app.wait = wait_for;
         wait_for = .empty;
@@ -760,6 +762,8 @@ const App = struct {
     watch: ?*Watch = null,
     /// keymap.json's.
     watch_keys: ?*Watch = null,
+    /// How often the folder's `.swala/config.json` is looked at (#483).
+    project_watch_ms: i64 = 1000,
     /// The plugins folders (#275).
     watch_plugins: ?*Watch = null,
     /// Plugins changed while config.json didn't read (#298 review): the
@@ -830,6 +834,10 @@ const App = struct {
         // mistakes logged twice; `loadWith` keeping each layer's values
         // would serve both tabs from one read.
         user_config: ?configMod.Config = null,
+        /// The folder itself, and the watch on its `.swala/config.json`
+        /// (#483).
+        root_dir: ?[1]std.Io.Dir = null,
+        watch: ?*Watch = null,
 
         fn dropUserConfig(p: *ProjectLayer) void {
             if (p.user_config) |*c| c.deinit();
@@ -838,6 +846,8 @@ const App = struct {
 
         fn deinit(p: *ProjectLayer, io: std.Io, gpa: std.mem.Allocator) void {
             p.dropUserConfig();
+            if (p.watch) |w| w.stop(gpa); // before its folder closes
+            if (p.root_dir) |*d| d[0].close(io);
             if (p.dir) |*d| d.close(io);
             if (p.root) |r| gpa.free(r);
             p.* = .{};
@@ -845,10 +855,6 @@ const App = struct {
     };
 
     /// The layers config.json is read from: the folder open's last.
-    // ponytail (#483): the folder's config.json isn't watched: a hand edit
-    // applies at the next reload (a change from the settings, to the
-    // user's config, the folder opened again); a watch on `.swala/`,
-    // restarted by `followProject`, when that matters.
     fn layersNow(app: *App) []const configMod.Layer {
         // A `.swala/` made since the folder opened (#345: the settings'
         // Folder tab writes it): read from now on.
@@ -969,6 +975,7 @@ const App = struct {
                 if (std.fmt.bufPrint(&buf, "{s}/.swala", .{r})) |sub| {
                     app.project.dir = std.Io.Dir.cwd().openDir(app.io, sub, .{}) catch null;
                 } else |_| {}
+                app.watchFolderConfig();
             }
         }
         app.project.trusted = if (now) |r| v.trusts(r) else false;
@@ -1544,8 +1551,38 @@ const App = struct {
         f.redrawIn(0);
     }
 
+    /// The folder's `.swala/config.json` read again when its watch saw it
+    /// change (#483); whether it did. A file that doesn't read leaves the
+    /// settings in use, said as the user's own is.
+    fn followFolderConfig(app: *App) !bool {
+        const w = app.project.watch orelse return false;
+        if (!w.take()) return false;
+        _ = try app.reloadWith(.edit);
+        return true;
+    }
+
+    /// The folder open's `.swala/config.json` watched (#483), from its
+    /// root so a file made or removed is seen too.
+    fn watchFolderConfig(app: *App) void {
+        const r = app.project.root orelse return;
+        const dir = std.Io.Dir.cwd().openDir(app.io, r, .{}) catch return;
+        app.project.root_dir = .{dir};
+        const name = ".swala/" ++ configMod.file_name;
+        const done: ?watchMod.Done = if (app.ui) |u| .{ .ctx = u, .call = struct {
+            fn call(ctx: *anyopaque) void {
+                @as(*zui.Ui, @ptrCast(@alignCast(ctx))).wake();
+            }
+        }.call } else null;
+        const seen = watchMod.stamp(app.io, &app.project.root_dir.?, name);
+        app.project.watch = Watch.start(app.gpa, app.io, &app.project.root_dir.?, name, app.project_watch_ms, seen, done) catch |e| {
+            std.log.info("{s}: its .swala/config.json not watched: {t}", .{ r, e });
+            return;
+        };
+    }
+
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
         if (app.watch) |w| if (w.take()) try app.reload();
+        _ = try app.followFolderConfig();
         if (app.watch_keys) |w| if (w.take()) try app.reloadKeys();
         if (app.watch_plugins) |w| if (w.take()) {
             _ = try app.followPlugins(false);
@@ -2340,6 +2377,59 @@ test "move_panel (#556 review): a move in a folder that sets its own position do
     try view.setProject(null, b);
     try app.followProject();
     try std.testing.expectEqual(configMod.PanelPosition.right, view.dock.position);
+}
+
+test "folder settings (#483): a hand edit of .swala/config.json applies with no other reload; another folder stops the old watch" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "a");
+    try tmp.dir.createDirPath(io, "b");
+    var ab: [std.fs.max_path_bytes]u8 = undefined;
+    const a = ab[0..try tmp.dir.realPathFile(io, "a", &ab)];
+    var bb: [std.fs.max_path_bytes]u8 = undefined;
+    const b = bb[0..try tmp.dir.realPathFile(io, "b", &bb)];
+    var config: configMod.Config = .{};
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = io, .view = &view, .config = &config, .layers = &.{}, .language = null, .project_watch_ms = 10 };
+    defer app.project.deinit(io, gpa);
+    try view.setProject(null, a);
+    try app.followProject();
+    try app.apply();
+    try std.testing.expectEqual(configMod.PanelPosition.bottom, view.dock.position);
+    // Made by hand while the folder is open: taken in.
+    try tmp.dir.createDirPath(io, "a/.swala");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a/.swala/config.json", .data = "{ \"panel.position\": \"right\" }" });
+    try waitFolderConfig(&app);
+    try app.apply();
+    try std.testing.expectEqual(configMod.PanelPosition.right, view.dock.position);
+    // Another folder: a's edits no longer seen.
+    try view.setProject(null, b);
+    try app.followProject();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a/.swala/config.json", .data = "{ \"panel.position\": \"left\" }" });
+    var k: usize = 0;
+    while (k < 20) : (k += 1) {
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+        try std.testing.expect(!try app.followFolderConfig());
+    }
+}
+
+/// Until the folder's watch tells a change and it's taken in (2 s at most).
+fn waitFolderConfig(app: *App) !void {
+    var k: usize = 0;
+    while (k < 200) : (k += 1) {
+        if (try app.followFolderConfig()) return;
+        try std.Io.sleep(app.io, .fromMilliseconds(10), .awake);
+    }
+    return error.TestNotSeen;
 }
 
 test "Settings' terminal profiles (#353 review): the config's in force, not the dock's list from before a reload" {

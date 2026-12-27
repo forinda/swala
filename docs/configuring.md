@@ -46,9 +46,9 @@ With a folder open the settings have two tabs, User and Folder. User shows and c
 folder sets too noting "this folder sets its own". Folder shows what's in force in that folder: "Set by this folder"
 for its own settings, "Inherited: set by you" (or built in, shipped) for the rest. Its changes and Reset go to the
 folder's `.swala/config.json`, made when first needed; a `.swala` that's a link isn't written through. While the
-folder isn't trusted, the settings that run programs are off on its tab, each saying why. A hand edit of the folder's
-`.swala/config.json` applies at the next reload (a change in the settings, to your `config.json`, or the folder opened
-again).
+folder isn't trusted, the settings that run programs are off on its tab, each saying why. The folder's
+`.swala/config.json` is watched as your own is: an edit applies within a second, and one that doesn't read keeps the
+settings in use and says why.
 
 A change is saved at once into the tab's `config.json`: only that key, set where it is or added after the last one,
 so the other settings and comments stay. A `config.json` that can't be read is never written over: the window says
