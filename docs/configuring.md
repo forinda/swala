@@ -54,6 +54,39 @@ A change is saved at once into the tab's `config.json`: only that key, set where
 so the other settings and comments stay. A `config.json` that can't be read is never written over: the window says
 so and offers to open it.
 
+### Snippets
+
+Snippets are VS Code's snippet files, read from a `snippets/` folder in each settings folder: yours
+(`~/.config/swala/snippets/`), a trusted folder's (`.swala/snippets/`), the machine's and a distribution's, and from
+plugins. `<language>.json` holds one language's snippets (`zig.json`, by swala's language names); `global.json` and any
+`*.code-snippets` file hold snippets for every language, or for those an entry's `scope` names (`"scope": "python,zig"`).
+
+```jsonc
+// ~/.config/swala/snippets/zig.json
+{
+  "Test": {
+    "prefix": "test",                       // a string or a list; typed, it's a suggestion
+    "body": ["test \"${1:name}\" {", "\t$0", "}"], // a string or a list of lines
+    "description": "A test block"
+  }
+}
+```
+
+A body has tab stops `$1`, `$2`…, `$0` the end (the end when it has none); `${1:default}` (nested, a default can hold
+other stops), `${1|one,two|}` (its first choice), and the same number twice is filled in together. Variables:
+`$TM_SELECTED_TEXT`, `$TM_FILENAME`, `$TM_FILENAME_BASE`, `$TM_LINE_NUMBER`, `$TM_LINE_INDEX`, `$CLIPBOARD`,
+`$CURRENT_YEAR`, `$CURRENT_YEAR_SHORT`, `$CURRENT_MONTH`, `$CURRENT_DATE`, `$CURRENT_HOUR`, `$CURRENT_MINUTE`,
+`$CURRENT_SECOND`; `${NAME:default}` when it's empty; one swala doesn't know is its name. `\$`, `\}` and `\\` are
+the characters themselves. A transform (`${TM_FILENAME/(.*)/${1:/upcase}/}`) is read and its value put in
+unchanged, and a choice puts in its first option.
+
+A snippet's prefix shows among the suggestions as you type, and Insert Snippet… in the palette lists them all. Once one
+is in, Tab and Shift+Tab move between its tab stops, typing in a stop types in every place it's used, and the last stop,
+Escape, an undo or moving the caret out of it stops filling it in. Of two snippets with one name in one language, the
+first read is kept: the folder's, then yours, then plugins', then the machine's and a distribution's. An untrusted
+folder's snippets aren't read. A file that isn't JSON, or an entry that doesn't read (a body that doesn't parse, a
+prefix with spaces), is left out and said in the log. Changes are read within a second.
+
 ### Launch configurations
 
 A folder's debug configurations are in `.swala/launch.json`, as VS Code's `launch.json` (Open launch.json in the

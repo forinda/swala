@@ -44,6 +44,8 @@ with its description and a JSON Schema of its arguments.
 | `format_document`, `format_selection` | The file formatted by its language's formatter (a plugin's, else the server's), or the selection by its server, in one undo step of the author that asked |
 | `find_references`, `rename_symbol`, `code_actions` | Where what's at the caret is used (the References list), rename it across files (a prompt for the new name), the server's fixes and refactors there (a menu) |
 | `trigger_completion`, `complete`, `accept_completion` | Open suggestions at the caret, read the rows shown, put row `index` in |
+| `insert_snippet`, `snippets` | Put the snippet called `name` in at each selection and fill in its tab stops; with no name, the palette lists the snippets offered in the file's language (Insert Snippet…). `snippets`: those offered, each one's name, prefixes, description, where it comes from (`folder`, `user`, `plugin:<id>`, `machine`, `shipped`) and body |
+| `expand_snippet`, `next_tab_stop`, `previous_tab_stop`, `end_snippet` | Put a snippet `body` in at each selection (one undo step, each selection its own copy: its text as `$TM_SELECTED_TEXT`, its line's indentation after each line break) and select its first tab stop; the next stop, the one before, or stop filling it in. A body that doesn't parse is refused and nothing changes |
 | `toggle_problems`, `problems` | The problems panel; the problems as JSON |
 | `toggle_output` | The bottom panel on Output (what swala, its language servers and its grammars said), or closed when it shows Output |
 | `toggle_terminal`, `new_terminal` | The terminal dock shown (a terminal opened if none is) or hidden; another terminal |

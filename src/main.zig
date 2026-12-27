@@ -647,6 +647,7 @@ pub fn main(init: std.process.Init) !u8 {
     var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env), .env = env };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
+    defer if (app.snippet_set) |*ss| ss.deinit();
     if (waiting) {
         app.wait = wait_for;
         wait_for = .empty;
@@ -762,6 +763,10 @@ const App = struct {
     watch_keys: ?*Watch = null,
     /// The plugins folders (#275).
     watch_plugins: ?*Watch = null,
+    /// The snippets offered (#558), read again when their files change
+    /// (looked at once a second: `followSnippets`).
+    snippet_set: ?@import("snippets.zig").Set = null,
+    snippets_checked_ms: i64 = 0,
     /// Plugins changed while config.json didn't read (#298 review): the
     /// settings and servers refreshed once it does.
     plugins_pending: bool = false,
@@ -1544,7 +1549,26 @@ const App = struct {
         f.redrawIn(0);
     }
 
+    /// The snippets read at first and again when their files, the
+    /// folder, its trust or the plugins enabled change (#558).
+    fn followSnippets(app: *App) !void {
+        const snippets = @import("snippets.zig");
+        const now = nowMs(app.io);
+        if (app.snippet_set != null and now - app.snippets_checked_ms < 1000) return;
+        app.snippets_checked_ms = now;
+        var files: std.ArrayList(snippets.PluginFile) = .empty;
+        defer files.deinit(app.gpa);
+        for (app.config.enabled) |p| for (p.snippets) |sf| try files.append(app.gpa, .{ .plugin = p.id, .language = sf.language, .path = sf.path });
+        const layers = app.layersNow();
+        if (app.snippet_set) |*old| if (!old.stale(app.io, layers, files.items)) return;
+        const fresh = try snippets.Set.load(app.gpa, app.io, layers, files.items);
+        if (app.snippet_set) |*old| old.deinit();
+        app.snippet_set = fresh;
+        app.view.snippet_set = &app.snippet_set.?;
+    }
+
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
+        try app.followSnippets();
         if (app.watch) |w| if (w.take()) try app.reload();
         if (app.watch_keys) |w| if (w.take()) try app.reloadKeys();
         if (app.watch_plugins) |w| if (w.take()) {
@@ -3030,6 +3054,9 @@ test {
     _ = @import("bench/suite.zig");
     _ = @import("bench/budget.zig");
     _ = @import("find.zig");
+    _ = @import("snippet.zig");
+    _ = @import("snippets.zig");
+    _ = @import("snippet_session.zig");
     _ = @import("menu_bar.zig");
     _ = @import("git/object.zig");
     _ = @import("git/delta.zig");

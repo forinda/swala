@@ -129,7 +129,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             v.terminal_paste = null;
             const t = v.terminals.current();
             if (t != null and t.?.number == asked) if (try f.paste()) |text| v.terminals.paste(text);
-            if (!v.paste_wanted) continue;
+            if (!v.pasteWaits()) continue;
         };
         if (on_term) switch (e) {
             .key => |k| {
@@ -222,7 +222,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             },
             // The text's paste asked before the terminal took the focus:
             // on to the text, below.
-            .paste => if (!v.paste_wanted) continue,
+            .paste => if (!v.pasteWaits()) continue,
             .scroll => |sc| {
                 // The program's when it took the mouse (but with Shift):
                 // a wheel press per notch, at the pointer.
@@ -294,7 +294,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             // A paste the text asked for before the grid took the keys
             // is still the text's.
             .preedit => continue,
-            .paste => if (!v.paste_wanted) continue,
+            .paste => if (!v.pasteWaits()) continue,
             // A press on the grid, in order with its keys.
             .pointer_button => |pb| if (pb.pressed and pb.button == .left) {
                 const k = if (pointer_scale > 0) v.geometry.outputScale() / pointer_scale else 1;
@@ -302,7 +302,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             },
             else => {},
         };
-        const bar_event = e == .key or e == .text or e == .preedit or (e == .paste and !v.paste_wanted);
+        const bar_event = e == .key or e == .text or e == .preedit or (e == .paste and !v.pasteWaits());
         // A panel turned off: what was sent to its grid is the text's.
         if (bar_event and !on_grid) if (@import("../find_bar.zig").FindBar.took(f, ei, click_id)) {
             if (e == .key) {
@@ -388,6 +388,12 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     if (k.sym == .escape) f.escape_taken = true;
                     continue;
                 }
+                // A snippet's tab stops (#558), before Vim's and the keymap's.
+                if (try @import("snippeting.zig").key(v, k)) {
+                    took = true;
+                    moved = true;
+                    continue;
+                }
                 // Vim's keys before the keymap's (#144).
                 if (k.pressed and v.options.vim_mode and !textHidden(v)) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
                     const effect = try v.vim.feed(v.editor, Buffer.local, in);
@@ -436,7 +442,11 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             },
             // Only text coming back answers the Ctrl+V: a paste event
             // for a read the selection changed under starts another.
-            .paste => if (v.paste_wanted) if (try f.paste()) |text| {
+            .paste => if (v.snippet_pending != null) {
+                // A snippet waiting for `$CLIPBOARD` (#558): its default when none.
+                _ = try @import("snippeting.zig").pasted(v, try f.paste());
+                moved = true;
+            } else if (v.paste_wanted) if (try f.paste()) |text| {
                 v.paste_wanted = false;
                 try v.run(.{ .insert = .{ .text = text } });
                 moved = true;
@@ -1324,6 +1334,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("worktrees.zig").buildPalette(v, f);
             return false;
         },
+        .snippets => {
+            try @import("snippeting.zig").buildPalette(v, f);
+            return false;
+        },
         .typescript => {
             try @import("ts_version.zig").buildPalette(v, f);
             return false;
@@ -1618,6 +1632,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try @import("stashes.zig").dialogs(v, f);
     try @import("edit_breakpoint.zig").dialog(v, f);
     try @import("worktrees.zig").frame(v, f);
+    try @import("snippeting.zig").frame(v, f);
     try @import("branches.zig").build(v, f);
     try @import("remotes.zig").build(v, f);
     // Where to save an untitled document: asked, then answered.
