@@ -2962,6 +2962,9 @@ test "a project's layer (#484 review): its config.json a link isn't read" {
 
 test "the window's pieces (#533): each a bool, shown by default, where it came from kept; a non-bool left out" {
     const gpa = std.testing.allocator;
+    const level = std.testing.log_level;
+    std.testing.log_level = .err; // the non-bool's warning is expected (#62)
+    defer std.testing.log_level = level;
     var c = try Config.parse(gpa, "{}", "config.json");
     defer c.deinit();
     for (0..Options.chrome_keys.len) |i| try std.testing.expect(c.options.chromeAt(i));
