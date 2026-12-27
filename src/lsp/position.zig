@@ -251,7 +251,13 @@ test "a text over several leaves, and one whose lines aren't counted yet" {
 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "f", .data = "ab\nc\u{e9}\u{1F600}d\nlast" });
+    // Mapped (at least `map_from`), so its lines aren't counted yet.
+    const big = try testing.allocator.alloc(u8, @import("../rope.zig").map_from);
+    defer testing.allocator.free(big);
+    @memset(big, 'z');
+    const head = "ab\nc\u{e9}\u{1F600}d\nlast";
+    @memcpy(big[0..head.len], head);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "f", .data = big });
     const file = try tmp.dir.openFile(testing.io, "f", .{});
     defer file.close(testing.io);
     var uncounted = try Rope.fromFile(testing.allocator, testing.io, file, .never);
@@ -261,7 +267,7 @@ test "a text over several leaves, and one whose lines aren't counted yet" {
     try testing.expectEqual(Position{ .line = 1, .character = 4 }, of(&uncounted, 10, .utf16));
     try testing.expectEqual(10, offset(&uncounted, .{ .line = 1, .character = 4 }, .utf16));
     try testing.expectEqual(13, offset(&uncounted, .{ .line = 2, .character = 1 }, .utf16));
-    try testing.expectEqual(16, offset(&uncounted, .{ .line = 7, .character = 1 }, .utf16));
+    try testing.expectEqual(big.len, offset(&uncounted, .{ .line = 7, .character = 1 }, .utf16));
 }
 
 test "a sweep walking forward a few lines at a time lands where a lookup does" {

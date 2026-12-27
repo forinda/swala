@@ -82,7 +82,7 @@ pub const Effect = union(enum) {
     message: []const u8,
 };
 
-const Op = enum(u8) { delete = 'd', change = 'c', yank = 'y', indent = '>', outdent = '<' };
+const Op = enum(u8) { delete = 'd', change = 'c', yank = 'y', indent = '>', outdent = '<', comment = 'g' };
 
 const Wait = enum { none, g, f, t, F, T, register };
 
@@ -261,6 +261,22 @@ pub const Vim = struct {
             .g => {
                 v.wait = .none;
                 if (c == 'g') return v.motionKey(e, author, .gg, 0);
+                // #557: `gc` comments over a motion, `gcc` lines, a
+                // visual selection's lines.
+                if (c == 'c') {
+                    if (v.mode == .visual or v.mode == .visual_line) {
+                        v.mode = .visual_line;
+                        return v.visualOp(e, author, .comment);
+                    }
+                    // `gcgc`: as `gcc`.
+                    if (v.op == .comment) return v.lines(e, author, .comment);
+                    if (v.op != null) {
+                        try v.done(false);
+                        return .none;
+                    }
+                    v.op = .comment;
+                    return .none;
+                }
                 try v.done(false);
                 return .none;
             },
@@ -312,6 +328,7 @@ pub const Vim = struct {
                 if (visual) return v.visualOp(e, author, op);
                 if (v.op) |pending| {
                     if (pending == op) return v.lines(e, author, op);
+                    if (pending == .comment and op == .change) return v.lines(e, author, .comment);
                     try v.done(false);
                     return .none;
                 }
@@ -598,8 +615,9 @@ pub const Vim = struct {
         const r = &b.text;
         const merged = merge(ranges);
         const plus = v.plus;
-        if (op != .indent and op != .outdent) try v.yank(r, merged, linewise);
-        const effect: Effect = if (plus and op != .indent and op != .outdent) .{ .copy = v.text.items } else .none;
+        const yanks = op != .indent and op != .outdent and op != .comment;
+        if (yanks) try v.yank(r, merged, linewise);
+        const effect: Effect = if (plus and yanks) .{ .copy = v.text.items } else .none;
         switch (op) {
             .yank => {
                 const to = try v.gpa.alloc(usize, merged.len);
@@ -648,6 +666,62 @@ pub const Vim = struct {
                     try setCarets(e, author, to);
                     try v.done(true);
                 }
+            },
+            .comment => {
+                // Each range's lines, through the editor's toggle.
+                const s = try e.selectionsOf(author);
+                // The carets as they were: put back on a refusal, and
+                // those whose motion went nowhere kept where they are
+                // (#568 review), followed through the edit by anchors.
+                const before = try v.gpa.alloc(usize, s.list.items.len);
+                defer v.gpa.free(before);
+                for (before, 0..) |*c, i| c.* = s.caret(b, i);
+                var kept: usize = 0;
+                var idle: std.ArrayList(Buffer.Anchor) = .empty;
+                defer {
+                    for (idle.items) |an| b.removeAnchor(an);
+                    idle.deinit(v.gpa);
+                }
+                // Room first: an anchor made is always in the list to go.
+                try idle.ensureTotalCapacity(v.gpa, merged.len);
+                for (merged) |rg| if (rg[1] > rg[0]) {
+                    merged[kept] = rg;
+                    kept += 1;
+                } else idle.appendAssumeCapacity(try b.addAnchor(rg[0], .right));
+                if (kept == 0) {
+                    try v.done(false);
+                    return effect;
+                }
+                try s.setAll(b, merged[0..kept]);
+                var scratch: std.heap.ArenaAllocator = .init(v.gpa);
+                defer scratch.deinit();
+                const sum = e.runSummary(scratch.allocator(), author, .{ .toggle_line_comment = .{} }) catch |err| {
+                    // Refused: the carets back, nothing pending.
+                    try setCarets(e, author, before);
+                    try v.done(false);
+                    return err;
+                };
+                const to = try v.gpa.alloc(usize, s.list.items.len + idle.items.len);
+                defer v.gpa.free(to);
+                // Each caret on its first line's text, past the marker:
+                // the line marker, else the block opener (Markdown, XML).
+                const m = if (e.comments.line.len > 0) e.comments.line else if (e.comments.block) |bl| bl[0] else "";
+                for (to[0..s.list.items.len], 0..) |*t, i| {
+                    var p = firstNonBlank(r, r.lineStartAt(s.range(b, i)[0]));
+                    const marked = m.len > 0 and p + m.len <= r.len() and for (m, 0..) |ch, k| {
+                        if (at(r, p + k) != ch) break false;
+                    } else true;
+                    if (marked) {
+                        p += m.len;
+                        if (p < r.len() and at(r, p) == ' ') p += 1;
+                    }
+                    t.* = p;
+                }
+                for (to[s.list.items.len..], idle.items) |*t, an| t.* = b.offset(an);
+                try setCarets(e, author, to);
+                // Nothing changed (blank lines only): `.` keeps the change
+                // before (#568 review).
+                try v.done(sum.changed > 0);
             },
             .indent, .outdent => {
                 var edits: std.ArrayList(Buffer.Edit) = .empty;
@@ -1198,6 +1272,7 @@ const Rig = struct {
 
     fn init(r: *Rig, text: []const u8) !void {
         r.* = .{ .e = try Editor.init(testing.allocator, text), .v = .init(testing.allocator) };
+        r.e.comments = .{ .line = "//" };
     }
 
     fn deinit(r: *Rig) void {
@@ -1380,6 +1455,20 @@ test "vim (#144): . repeats the last change, typed text and all; motions in betw
     try check("ab", 0, "iq<bs>Z<esc>l.", "ZZab", 1);
 }
 
+test "vim (#557): gc comments over a motion, gcc lines, with counts, in visual mode; again uncomments; one undo step" {
+    try check("a\nb\nc\n", 0, "gcc", "// a\nb\nc\n", 3);
+    try check("a\nb\nc\n", 0, "gcj", "// a\n// b\nc\n", 3);
+    try check("a\nb\nc\n", 0, "2gcc", "// a\n// b\nc\n", 3);
+    try check("a\nb\nc\n", 0, "Vjgc", "// a\n// b\nc\n", 3);
+    try check("  // a\nb\n", 0, "gcc", "  a\nb\n", 2);
+    try check("a\nb\n", 0, "gccu", "a\nb\n", 0);
+    // #557 review: a motion that goes nowhere comments nothing; gcgc is gcc.
+    try check("a\nb\n", 0, "gch", "a\nb\n", 0);
+    try check("a\nb\n", 0, "gcgc", "// a\nb\n", 3);
+    // #568 review: a gcc that changed nothing leaves `.` the change before.
+    try check("ab\n\nc\n", 0, "xjgccj.", "b\n\n\n", 3);
+}
+
 test "vim (#144): visual and visual line: motions extend, operators act on the selection; Escape leaves" {
     var r: Rig = undefined;
     try r.init("one two three\nfour\n");
@@ -1468,4 +1557,19 @@ test "vim (#144): \"+ yanks to and pastes from the system clipboard; Escape in n
     try r.keys("d<esc>");
     try testing.expectEqual(Effect.none, r.effects.items[r.effects.items.len - 1]);
     try r.expect("one two");
+}
+
+test "vim (#568 review): gc with block markers only puts the caret past the opener; a refusal puts the carets back where they were" {
+    var r: Rig = undefined;
+    try r.init("ab\na--b\n");
+    defer r.deinit();
+    r.e.comments = .{ .line = "", .block = .{ "<!--", "-->" } };
+    try r.e.run(Buffer.local, .{ .select = .{ .tail = 1, .head = 1 } });
+    try r.keys("gcc");
+    try r.expect("<!-- ab -->\na--b\n");
+    try testing.expectEqual(5, try r.caret(0));
+    try r.e.run(Buffer.local, .{ .select = .{ .tail = 14, .head = 14 } });
+    try testing.expectError(error.CommentWouldBreak, r.keys("gcc"));
+    try r.expect("<!-- ab -->\na--b\n");
+    try testing.expectEqual(14, try r.caret(0));
 }

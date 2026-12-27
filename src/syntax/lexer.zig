@@ -18,6 +18,10 @@ const std = @import("std");
 pub const Rules = struct {
     /// Where a comment runs to the end of the line: `//`, `#`.
     line_comments: []const []const u8 = &.{},
+    /// A block comment's opening and closing markers (`/*`, `*/`), for
+    /// Toggle Block Comment (#557); not colored (the lexer reads one line
+    /// at a time).
+    block_comments: ?[2][]const u8 = null,
     /// Quoted text: the quote, and the capture name it's drawn as.
     quotes: []const Quote = &.{},
     /// A prefix that makes the rest of the line a string (Zig's `\\`).

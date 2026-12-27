@@ -630,3 +630,26 @@ test "F10 then the arrows into Edit: the text still has the keys, so Cut is enab
     _ = nodeOf(&h.ui, .menu, "Edit") orelse return error.TestExpectedMenu;
     try std.testing.expect(!(nodeOf(&h.ui, .menuitem, "Cut") orelse return error.TestExpectedItem).state.disabled);
 }
+
+test "#557 review: Ctrl+/ and Shift+Alt+A in a file with no comment markers say so; the frame goes on; Vim's gcc too, its state reset" {
+    var h: Harness = undefined;
+    try h.init("ab\n");
+    defer h.deinit();
+    try h.frame();
+    h.key(.slash, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("This file's language has no comment marker for that", h.view.toasts.entries[h.view.toasts.len - 1].text());
+    h.key(.a, .{ .shift = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.toasts.len);
+    try expectContents(&h, "ab\n");
+    h.view.options.vim_mode = true;
+    try h.frame();
+    h.w.inject(.{ .text = .init("gcc") });
+    try h.frame();
+    try std.testing.expectEqual(3, h.view.toasts.len);
+    // Nothing pending after it: `x` deletes a character.
+    h.w.inject(.{ .text = .init("x") });
+    try h.frame();
+    try expectContents(&h, "b\n");
+}

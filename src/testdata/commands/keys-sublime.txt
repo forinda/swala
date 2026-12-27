@@ -91,6 +91,7 @@ Ctrl+Shift+Minus	window_zoom_out
 Ctrl+Shift+O	go_to_symbol
 Ctrl+Shift+P	open_palette
 Ctrl+Shift+Right	{"move":{"motion":"word_right","extend":true}}
+Ctrl+Shift+Slash	{"toggle_block_comment":{}}
 Ctrl+Shift+Space	trigger_signature_help
 Ctrl+Shift+T	reopen_closed_tab
 Ctrl+Shift+Tab	switch_tab_back
@@ -98,6 +99,7 @@ Ctrl+Shift+V	markdown_preview_toggle
 Ctrl+Shift+X	show_plugins
 Ctrl+Shift+Y	toggle_debug_console
 Ctrl+Shift+Z	{"redo":{}}
+Ctrl+Slash	{"toggle_line_comment":{}}
 Ctrl+Space	trigger_completion
 Ctrl+T	go_to_workspace_symbol
 Ctrl+Tab	switch_tab
@@ -232,9 +234,11 @@ shortcut stop_debugging	Shift+F5
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
+shortcut toggle_block_comment	Ctrl+Shift+Slash
 shortcut toggle_composer	Ctrl+Alt+I
 shortcut toggle_debug_console	Ctrl+Shift+Y
 shortcut toggle_explorer	Ctrl+K Ctrl+B
+shortcut toggle_line_comment	Ctrl+Slash
 shortcut toggle_output	Ctrl+K Ctrl+H
 shortcut toggle_panel	Ctrl+J
 shortcut toggle_pin_tab	Ctrl+K Shift+Enter

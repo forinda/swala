@@ -91,6 +91,10 @@ pub const Server = struct {
     /// `"json_schemas": true` (#505): VS Code's JSON server, which swala
     /// tells to fetch no schema itself and answers its requests for them.
     json_schemas: bool = false,
+    /// `"untrusted_settings"` (#547): laid over `settings` while the
+    /// folder isn't trusted, so the server runs none of the folder's code
+    /// (typescript's own tsserver, not the project's).
+    untrusted_settings: ?std.json.Value = null,
 };
 
 pub const Download = @import("lsp/download.zig").Download;
@@ -222,6 +226,8 @@ pub const Plugin = struct {
     off_by_default: bool = false,
     grammars: []const Grammar = &.{},
     themes: []const Theme = &.{},
+    /// Snippet files (#558): VS Code's format, by language.
+    snippets: []const SnippetFile = &.{},
     icon_sets: []const IconSet = &.{},
     /// Its WebAssembly code (#234), run by `code_plugin.zig`.
     code: ?Code = null,
@@ -397,6 +403,14 @@ pub const Theme = struct {
     light: []const u8,
     dark: []const u8,
 };
+
+/// A snippet file a plugin contributes (#558): `path` absolute, inside
+/// its folder; `language` its snippets' (null: a global file, each
+/// entry's `scope` saying).
+pub const SnippetFile = struct { language: ?[]const u8 = null, path: []const u8 };
+
+/// Most snippet files a plugin contributes.
+pub const max_snippet_files = 32;
 
 /// An icon set a plugin contributes (#103): an Iconify JSON set in its
 /// folder (`set`, absolute) and which of its icons files get.
@@ -659,6 +673,39 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try themeOf(a, p.path, i, item)) |t| try out.append(a, t);
             }
             p.themes = out.items;
+        } else if (std.mem.eql(u8, k, "snippets")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.snippets: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(SnippetFile) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_snippet_files) {
+                    warn("{s}/plugin.json: contributes.snippets: over {d}; the rest left out", .{ p.path, max_snippet_files });
+                    break;
+                }
+                const o = if (item == .object) item.object else {
+                    warn("{s}/plugin.json: snippets[{d}]: not an object; left out", .{ p.path, i });
+                    continue;
+                };
+                // Given but not a string: refused, not taken as global
+                // (#568 review).
+                if (o.get("language")) |x| if (x != .string) {
+                    warn("{s}/plugin.json: snippets[{d}]: language: not a string; left out", .{ p.path, i });
+                    continue;
+                };
+                const lang = str(o, "language");
+                if (lang) |l| if (!@import("snippets.zig").validLanguage(l)) {
+                    warn("{s}/plugin.json: snippets[{d}]: language: not a language's name; left out", .{ p.path, i });
+                    continue;
+                };
+                const file = (if (o.get("path")) |x| try inside(a, p.path, x) else null) orelse {
+                    warn("{s}/plugin.json: snippets[{d}]: path: not a file inside the plugin's folder; left out", .{ p.path, i });
+                    continue;
+                };
+                try out.append(a, .{ .language = lang, .path = file });
+            }
+            p.snippets = out.items;
         } else if (std.mem.eql(u8, k, "icon_sets")) {
             if (v != .array) {
                 warn("{s}/plugin.json: contributes.icon_sets: not a list; left out", .{p.path});
@@ -1094,10 +1141,14 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
                 },
             };
             if (k[0] == 'c') s.command = list else s.file_types = list;
-        } else if (std.mem.eql(u8, k, "settings")) {
+        } else if (std.mem.eql(u8, k, "settings") or std.mem.eql(u8, k, "untrusted_settings")) {
             if (config.deeperThan(e.value_ptr.*, config.max_settings_depth)) {
-                warn("{s}/plugin.json: language_servers.{s}.settings: nested over {d} deep; left out", .{ path, name, config.max_settings_depth });
-            } else s.settings = e.value_ptr.*;
+                warn("{s}/plugin.json: language_servers.{s}.{s}: nested over {d} deep; left out", .{ path, name, k, config.max_settings_depth });
+            } else if (k[0] == 's') {
+                s.settings = e.value_ptr.*;
+            } else if (e.value_ptr.* == .object) {
+                s.untrusted_settings = e.value_ptr.*;
+            } else warn("{s}/plugin.json: language_servers.{s}.untrusted_settings: not an object; left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "install_hint")) {
             const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
@@ -1572,6 +1623,11 @@ fn lexerRules(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?lexer
             const out = try a.alloc([]const u8, val.array.items.len);
             for (out, val.array.items) |*o, item| o.* = if (item == .string and item.string.len > 0 and item.string.len <= 8 and printable(item.string)) item.string else return null;
             r.line_comments = out;
+        } else if (std.mem.eql(u8, k, "block_comments")) {
+            // #557: an opening and a closing marker.
+            if (val != .array or val.array.items.len != 2) return null;
+            for (val.array.items) |item| if (item != .string or item.string.len == 0 or item.string.len > 8 or !printable(item.string)) return null;
+            r.block_comments = .{ val.array.items[0].string, val.array.items[1].string };
         } else if (std.mem.eql(u8, k, "quotes")) {
             if (val != .array or val.array.items.len > 4) return null;
             const out = try a.alloc(lexer.Rules.Quote, val.array.items.len);
@@ -2293,6 +2349,30 @@ test "a manifest's themes (#86): both variants, inside its folder, else left out
     try testing.expectEqual(before + 5, problems);
 }
 
+test "a manifest's snippets (#558): files inside its folder, by language or global; wrong ones left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err; // the warnings are what's tested
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const before = problems;
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "snippets": [
+        \\    { "language": "rust", "path": "snippets/rust.json" },
+        \\    { "path": "snippets/all.code-snippets" },
+        \\    { "language": "rust", "path": "../out.json" },
+        \\    { "language": "a/b", "path": "x.json" },
+        \\    { "language": 123, "path": "snippets/num.json" },
+        \\    "nope" ] } }
+    , "rust")).?;
+    try testing.expectEqual(2, p.snippets.len);
+    try testing.expectEqualStrings("rust", p.snippets[0].language.?);
+    try testing.expectEqualStrings("/p/rust/snippets/rust.json", p.snippets[0].path);
+    try testing.expectEqual(null, p.snippets[1].language);
+    try testing.expectEqual(before + 4, problems);
+}
+
 test "a manifest's icon sets (#103): an Iconify file inside its folder, and a map; wrong entries left out" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -2811,7 +2891,7 @@ test "grammars (#215): each one's language, its library for this system, and def
     const p = (try parseTest(a, try withGrammars(a,
         \\{ "name": "rust", "names": ["rs"], "file_types": [".rs"], "files": ["Cargo.lock"],
         \\  "highlights": "queries/highlights.scm", "injections": "queries/injections.scm", "later_wins": true,
-        \\  "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } },
+        \\  "lexer": { "line_comments": ["//"], "block_comments": ["/*", "*/"], "quotes": ["\"", "'"], "numbers": true } },
         \\{ "name": "ron-lang", "symbol": "tree_sitter_ron2", "highlights": "q/h.scm" }
     ), "rust")).?;
     try testing.expectEqual(2, p.grammars.len);
@@ -2828,6 +2908,7 @@ test "grammars (#215): each one's language, its library for this system, and def
     try testing.expectEqualStrings("/p/rust/queries/highlights.scm", g.highlights);
     try testing.expectEqualStrings("/p/rust/queries/injections.scm", g.injections.?);
     try testing.expectEqualStrings("//", l.lexer.line_comments[0]);
+    try testing.expectEqualStrings("*/", l.lexer.block_comments.?[1]); // #557
     try testing.expectEqual(2, l.lexer.quotes.len);
     try testing.expectEqual('\'', l.lexer.quotes[1].char);
     try testing.expect(l.lexer.numbers);
@@ -3443,6 +3524,11 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
         try testing.expectEqualStrings(want, sv.command[0]);
         if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings("package/lib/cli.mjs", sv.download.?.program);
         try testing.expectEqual(.node, sv.runtime.?); // #259
+        // #547: swala's own tsserver in a folder not trusted.
+        if (std.mem.startsWith(u8, sv.name, "typescript-language-server")) {
+            const p = sv.untrusted_settings.?.object.get("tsserver").?.object.get("path").?.string;
+            try testing.expectEqualStrings("${download:typescript}/lib/tsserver.js", p);
+        }
     }
     const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
     try testing.expectEqual(5, em.language_servers.len);

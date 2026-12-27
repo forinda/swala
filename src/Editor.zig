@@ -17,6 +17,8 @@ const std = @import("std");
 pub const Buffer = @import("Buffer.zig");
 const selection = @import("selection.zig");
 const find = @import("find.zig");
+const snippet = @import("snippet.zig");
+const snippet_session = @import("snippet_session.zig");
 const Regex = @import("regex/Regex.zig");
 const text_commands = @import("text_commands.zig");
 const lines = @import("lines.zig");
@@ -88,6 +90,20 @@ pub const Command = union(enum) {
     /// Each one holding a caret becomes its current side, then its incoming.
     accept_both: struct {},
 
+    // Snippets (#558): VS Code's snippet syntax (`snippet.zig`).
+    /// Put `body` in at each selection, one undo step, and fill in its
+    /// tab stops (`snippet_session.zig`); `back` bytes before each
+    /// selection replaced too (a completion's typed prefix). `file_name`,
+    /// `clipboard`, `now_s` and `zone_min` fill its variables; `crlf` its
+    /// line breaks; `extra` edits made with it (a completion's imports).
+    expand_snippet: struct { body: []const u8, back: usize = 0, file_name: []const u8 = "", clipboard: ?[]const u8 = null, now_s: ?i64 = null, zone_min: i16 = 0, crlf: bool = false, extra: []const Buffer.Edit = &.{} },
+    /// The snippet's next tab stop (Tab); `$0` ends it.
+    next_tab_stop: struct {},
+    /// Its tab stop before (Shift+Tab).
+    previous_tab_stop: struct {},
+    /// Stops filling in the snippet (Escape); the text stays.
+    end_snippet: struct {},
+
     // Selection commands (#3): Kakoune's and Helix's "select, then act".
     // Each acts on all of the author's selections; one that edits is one
     // undo step. A `pattern` is a regular expression (regex/Regex.zig,
@@ -134,6 +150,13 @@ pub const Command = union(enum) {
     /// Replace each selection (and type at each caret) `start`, then
     /// `start + step`, ..., with zeros in front up to `width` digits.
     number_selections: struct { start: i64 = 1, step: i64 = 1, width: u8 = 0 },
+    /// Each line holding a caret or selection commented out with the
+    /// language's line marker at the block's smallest indentation, or
+    /// uncommented when all of them already are (#557).
+    toggle_line_comment: struct {},
+    /// Each selection (an empty one: its line) wrapped in the language's
+    /// block markers, or unwrapped when it already is (#557).
+    toggle_block_comment: struct {},
 };
 
 /// `InvalidPattern`: a `find` query or a pattern that doesn't compile (or
@@ -144,7 +167,7 @@ pub const Command = union(enum) {
 /// `transform_limit` bytes, or a number past an `i64`. `NothingLeft`: a
 /// command that would leave no selection. `NoConflict`: an `accept_*`
 /// with no merge conflict at a caret. Each changes nothing.
-pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft, NoConflict };
+pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft, NoConflict, NoCommentMarker, CommentWouldBreak, InvalidSnippet };
 
 /// Most selections a command makes.
 pub const max_selections = 100_000;
@@ -162,6 +185,12 @@ pub const Summary = struct {
     changed: usize = 0,
     /// A preview's first `max_preview` edits.
     preview: []const PreviewEdit = &.{},
+};
+
+/// A language's comment markers (#557): `//`, `/* */`.
+pub const Comments = struct {
+    line: []const u8 = "",
+    block: ?[2][]const u8 = null,
 };
 
 /// An edit a preview would make: `old` (at `from`..`to`) becomes `new`.
@@ -216,6 +245,9 @@ pub fn refusal(err: Error) ?[]const u8 {
         error.TooLarge => "Too much text, or a number too big; nothing changed",
         error.InvalidPattern => "Not a pattern, or no find query to use",
         error.NoConflict => "No merge conflict at the caret",
+        error.NoCommentMarker => "This file's language has no comment marker for that",
+        error.CommentWouldBreak => "The text holds \"--\", which can't be inside an XML or HTML comment; nothing changed",
+        error.InvalidSnippet => "Not a snippet body; nothing changed",
         else => null,
     };
 }
@@ -237,10 +269,15 @@ last_added: ?LastAdded = null,
 /// A `find_next` or `find_previous` waiting for a background search to
 /// reach its match (`syncFind`).
 find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = null,
+/// The language's comment markers (#557), set by whoever knows its
+/// language (`Files.open`); none: the comment commands refuse.
+comments: Comments = .{},
 /// Underlines, highlights and hints others put on the text (`decorate`).
 decorations: decoration.Decorations,
 /// The values its language conceals shown (#220): Show Values, per file.
 values_shown: bool = false,
+/// Each author's snippet being filled in (#558).
+snippet_sessions: std.AutoHashMapUnmanaged(Buffer.Author, snippet_session.Session) = .empty,
 
 pub fn init(gpa: std.mem.Allocator, initial: []const u8) error{OutOfMemory}!Editor {
     return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
@@ -254,6 +291,7 @@ pub fn fromRope(gpa: std.mem.Allocator, initial: Buffer.Rope) Editor {
 pub fn deinit(e: *Editor) void {
     var it = e.selections.valueIterator();
     while (it.next()) |s| s.deinit(&e.buffer);
+    snippet_session.deinitAll(e);
     e.selections.deinit(e.gpa);
     e.finder.deinit();
     e.decorations.deinit();
@@ -272,6 +310,7 @@ pub fn run(e: *Editor, author: Buffer.Author, command: Command) Error!void {
 pub fn runSummary(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, command: Command) Error!Summary {
     const before = (try e.selectionsOf(author)).list.items.len;
     var sum = try e.runCommand(arena, author, command);
+    snippet_session.check(e, author, command);
     sum.selections_before = before;
     sum.selections = (try e.selectionsOf(author)).list.items.len;
     return sum;
@@ -349,15 +388,269 @@ fn runCommand(e: *Editor, arena: std.mem.Allocator, author: Buffer.Author, comma
             if (best orelse wrap) |r| try s.set(b, r[0], r[1]);
         },
         .next_conflict, .previous_conflict => try e.goToConflict(s, b, command == .next_conflict),
+        .toggle_line_comment => return e.toggleLineComment(author),
+        .toggle_block_comment => return e.toggleBlockComment(author),
         .accept_current => return e.acceptConflicts(author, s, b, .current),
         .accept_incoming => return e.acceptConflicts(author, s, b, .incoming),
         .accept_both => return e.acceptConflicts(author, s, b, .both),
+        .expand_snippet => |x| {
+            var diag: snippet.Diagnostic = .{};
+            const parsed = snippet.parse(arena, x.body, &diag) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.InvalidSnippet => error.InvalidSnippet,
+            };
+            try snippet_session.insert(e, author, parsed, .{ .back = x.back, .extra = x.extra, .vars = .{ .file_name = x.file_name, .clipboard = x.clipboard, .now_s = x.now_s, .zone_min = x.zone_min, .crlf = x.crlf } });
+        },
+        .next_tab_stop => try snippet_session.step(e, author, true),
+        .previous_tab_stop => try snippet_session.step(e, author, false),
+        .end_snippet => snippet_session.end(e, author),
         .select_matches, .split_selections, .split_lines, .keep_matching, .drop_matching => try e.reselect(author, command),
         .replace_in_selections => |r| return e.replaceInSelections(arena, author, r.pattern, r.with, r.preview),
         .upper_case, .lower_case, .title_case, .trim_selections, .number_selections, .align_selections => return e.eachSelection(author, command),
         .sort_selections, .unique_selections, .reverse_selections, .rotate_selections => return e.items(author, command),
     }
     return none;
+}
+
+/// Whether `text` is at `at` in `r`.
+fn holdsAt(r: *const Buffer.Rope, at: usize, want: []const u8) bool {
+    if (at + want.len > r.len()) return false;
+    for (want, 0..) |c, i| if (r.byteAt(at + i) != c) return false;
+    return true;
+}
+
+/// A line's text without its indentation and trailing whitespace (a
+/// CRLF's CR too); empty when blank.
+fn lineText(r: *const Buffer.Rope, start: usize) [2]usize {
+    var end = r.lineEndAt(start);
+    var from = start;
+    while (from < end and (r.byteAt(from) == ' ' or r.byteAt(from) == '\t')) from += 1;
+    while (end > from and (r.byteAt(end - 1) == ' ' or r.byteAt(end - 1) == '\t' or r.byteAt(end - 1) == '\r')) end -= 1;
+    return .{ from, end };
+}
+
+/// How many bytes to take away at each end of `from..to` to unwrap it,
+/// the markers inside it with a space after `open` and before `close`;
+/// null when it isn't wrapped.
+fn wrappedIn(r: *const Buffer.Rope, from: usize, to: usize, open: []const u8, close: []const u8) ?[2]usize {
+    if (to - from < open.len + close.len or !holdsAt(r, from, open) or !holdsAt(r, to - close.len, close)) return null;
+    const after = open.len + @intFromBool(to - from > open.len + close.len and holdsAt(r, from + open.len, " "));
+    const inner_end = to - close.len;
+    const before = close.len + @intFromBool(inner_end > from + after and holdsAt(r, inner_end - 1, " "));
+    return .{ after, before };
+}
+
+/// How many bytes before `from` and after `to` are the markers around
+/// it (`/* ` and ` */` just outside a selection); null when they aren't.
+fn wrappedAround(r: *const Buffer.Rope, from: usize, to: usize, open: []const u8, close: []const u8) ?[2]usize {
+    const sp_open = from > open.len and r.byteAt(from - 1) == ' ' and holdsAt(r, from - 1 - open.len, open);
+    const before = if (sp_open) open.len + 1 else if (from >= open.len and holdsAt(r, from - open.len, open)) open.len else return null;
+    const sp_close = to < r.len() and r.byteAt(to) == ' ' and holdsAt(r, to + 1, close);
+    const after = if (sp_close) close.len + 1 else if (holdsAt(r, to, close)) close.len else return null;
+    return .{ before, after };
+}
+
+/// `toggle_line_comment` (#557): each caret's lines a block (blocks
+/// sharing a line joined), commented at its smallest indentation unless
+/// every line holding text already is, then uncommented; one edit. A
+/// language with block markers only wraps each line's text in them.
+fn toggleLineComment(e: *Editor, author: Buffer.Author) Error!Summary {
+    const marker = e.comments.line;
+    const pair = e.comments.block;
+    if (marker.len == 0 and pair == null) return error.NoCommentMarker;
+    const s = try e.selectionsOf(author);
+    const b = &e.buffer;
+    const r = &b.text;
+    var scratch: std.heap.ArenaAllocator = .init(e.gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    // Each block's first and last line starts, in order, joined.
+    const spans = try a.alloc([2]usize, s.list.items.len);
+    for (spans, 0..) |*sp, i| {
+        const from, const to = s.range(b, i);
+        // A selection ending at a line's start leaves that line out.
+        const last = if (to > from and r.byteAt(to - 1) == '\n') to - 1 else to;
+        sp.* = .{ r.lineStartAt(from), r.lineStartAt(last) };
+    }
+    std.mem.sort([2]usize, spans, {}, struct {
+        fn lt(_: void, x: [2]usize, y: [2]usize) bool {
+            return x[0] < y[0];
+        }
+    }.lt);
+    var blocks: std.ArrayList([2]usize) = try .initCapacity(a, spans.len);
+    var read: usize = 0;
+    for (spans) |sp| {
+        if (blocks.items.len > 0 and sp[0] <= blocks.items[blocks.items.len - 1][1]) {
+            const last = &blocks.items[blocks.items.len - 1];
+            last[1] = @max(last[1], sp[1]);
+        } else blocks.appendAssumeCapacity(sp);
+    }
+    for (blocks.items) |bl| read += r.lineEndAt(bl[1]) - bl[0];
+    if (read > e.transform_limit) return error.TooLarge;
+    const with_space = try std.mem.concat(a, u8, &.{ marker, " " });
+    const opening = if (pair) |p| try std.mem.concat(a, u8, &.{ p[0], " " }) else "";
+    const closing = if (pair) |p| try std.mem.concat(a, u8, &.{ " ", p[1] }) else "";
+    var edits: std.ArrayList(Buffer.Edit) = .empty;
+    var changed: usize = 0;
+    for (blocks.items) |bl| {
+        // First pass: the smallest indentation, and whether all are.
+        var least: usize = std.math.maxInt(usize);
+        var all = true;
+        var any = false;
+        var start = bl[0];
+        while (true) {
+            const t = lineText(r, start);
+            if (t[1] > t[0]) {
+                any = true;
+                least = @min(least, t[0] - start);
+                const done = if (marker.len > 0) holdsAt(r, t[0], marker) else wrappedIn(r, t[0], t[1], pair.?[0], pair.?[1]) != null;
+                if (!done) all = false;
+            }
+            if (start >= bl[1]) break;
+            start = r.nextLineStart(start) orelse break;
+        }
+        if (!any) continue;
+        changed += 1;
+        start = bl[0];
+        while (true) {
+            const t = lineText(r, start);
+            if (t[1] > t[0]) {
+                if (marker.len == 0) {
+                    if (all) {
+                        const cut = wrappedIn(r, t[0], t[1], pair.?[0], pair.?[1]).?;
+                        try edits.append(a, .{ .from = t[0], .to = t[0] + cut[0], .text = "" });
+                        try edits.append(a, .{ .from = t[1] - cut[1], .to = t[1], .text = "" });
+                    } else {
+                        try refuseBreaking(a, r, t[0], t[1], pair.?[1]);
+                        try edits.append(a, .{ .from = t[0], .to = t[0], .text = opening });
+                        try edits.append(a, .{ .from = t[1], .to = t[1], .text = closing });
+                    }
+                } else if (all) {
+                    const n = marker.len + @intFromBool(holdsAt(r, t[0] + marker.len, " "));
+                    try edits.append(a, .{ .from = t[0], .to = t[0] + n, .text = "" });
+                } else try edits.append(a, .{ .from = start + least, .to = start + least, .text = with_space });
+            }
+            if (start >= bl[1]) break;
+            start = r.nextLineStart(start) orelse break;
+        }
+    }
+    if (edits.items.len > 0) try b.edit(author, edits.items);
+    return .{ .selections_before = 0, .selections = 0, .changed = changed };
+}
+
+/// `toggle_block_comment` (#557): each selection, or an empty one's
+/// line without its indentation, wrapped in the block markers, or
+/// unwrapped when it starts and ends with them (or, for a selection,
+/// they're just around it); ranges sharing text joined; one edit. A
+/// selection stays on its text; a caret on its character.
+fn toggleBlockComment(e: *Editor, author: Buffer.Author) Error!Summary {
+    const pair = e.comments.block orelse return error.NoCommentMarker;
+    const open, const close = pair;
+    const s = try e.selectionsOf(author);
+    const b = &e.buffer;
+    const r = &b.text;
+    var scratch: std.heap.ArenaAllocator = .init(e.gpa);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const opening = try std.mem.concat(a, u8, &.{ open, " " });
+    const closing = try std.mem.concat(a, u8, &.{ " ", close });
+    // Each range, and the caret of an empty selection it came from.
+    const Item = struct { from: usize, to: usize, caret: ?usize };
+    var picked: std.ArrayList(Item) = try .initCapacity(a, s.list.items.len);
+    for (0..s.list.items.len) |i| {
+        const from, const to = s.range(b, i);
+        if (from < to) {
+            picked.appendAssumeCapacity(.{ .from = from, .to = to, .caret = null });
+        } else {
+            const t = lineText(r, r.lineStartAt(from));
+            picked.appendAssumeCapacity(.{ .from = t[0], .to = t[1], .caret = from });
+        }
+    }
+    std.mem.sort(Item, picked.items, {}, struct {
+        fn lt(_: void, x: Item, y: Item) bool {
+            return x.from < y.from or x.from == y.from and x.to < y.to;
+        }
+    }.lt);
+    var joined: std.ArrayList(Item) = try .initCapacity(a, picked.items.len);
+    for (picked.items) |it| {
+        if (joined.items.len > 0) {
+            const last = &joined.items[joined.items.len - 1];
+            if (it.from < last.to or it.from == last.from) {
+                last.to = @max(last.to, it.to);
+                if (it.caret == null) last.caret = null;
+                continue;
+            }
+        }
+        joined.appendAssumeCapacity(it);
+    }
+    var read: usize = 0;
+    for (joined.items) |it| read += it.to - it.from;
+    if (read > e.transform_limit) return error.TooLarge;
+    var edits: std.ArrayList(Buffer.Edit) = .empty;
+    var after_sel: std.ArrayList([2]usize) = try .initCapacity(a, joined.items.len);
+    var changed: usize = 0;
+    var shift: isize = 0;
+    for (joined.items) |it| {
+        if (it.from == it.to) {
+            const c: usize = @intCast(@as(isize, @intCast(it.caret.?)) + shift);
+            after_sel.appendAssumeCapacity(.{ c, c });
+            continue;
+        }
+        changed += 1;
+        const from_i: isize = @intCast(it.from);
+        if (wrappedIn(r, it.from, it.to, open, close)) |cut| {
+            try edits.append(a, .{ .from = it.from, .to = it.from + cut[0], .text = "" });
+            try edits.append(a, .{ .from = it.to - cut[1], .to = it.to, .text = "" });
+            const inner = it.to - it.from - cut[0] - cut[1];
+            const at: usize = @intCast(from_i + shift);
+            if (it.caret) |c| {
+                // Through the edits: one outside the text (its line's
+                // trailing spaces) keeps its place (#568 review).
+                const moved: usize = if (c < it.from)
+                    @intCast(@as(isize, @intCast(c)) + shift)
+                else if (c > it.to)
+                    @intCast(@as(isize, @intCast(c)) + shift - @as(isize, @intCast(cut[0] + cut[1])))
+                else
+                    at + @min(inner, c -| (it.from + cut[0]));
+                after_sel.appendAssumeCapacity(.{ moved, moved });
+            } else after_sel.appendAssumeCapacity(.{ at, at + inner });
+            shift -= @intCast(cut[0] + cut[1]);
+        } else if (it.caret == null and wrappedAround(r, it.from, it.to, open, close) != null) {
+            const cut = wrappedAround(r, it.from, it.to, open, close).?;
+            try edits.append(a, .{ .from = it.from - cut[0], .to = it.from, .text = "" });
+            try edits.append(a, .{ .from = it.to, .to = it.to + cut[1], .text = "" });
+            const at: usize = @intCast(from_i - @as(isize, @intCast(cut[0])) + shift);
+            after_sel.appendAssumeCapacity(.{ at, at + (it.to - it.from) });
+            shift -= @intCast(cut[0] + cut[1]);
+        } else {
+            try refuseBreaking(a, r, it.from, it.to, close);
+            try edits.append(a, .{ .from = it.from, .to = it.from, .text = opening });
+            try edits.append(a, .{ .from = it.to, .to = it.to, .text = closing });
+            const at: usize = @intCast(from_i + shift + @as(isize, @intCast(opening.len)));
+            if (it.caret) |c| {
+                const moved: usize = if (c < it.from)
+                    @intCast(@as(isize, @intCast(c)) + shift)
+                else if (c > it.to)
+                    @intCast(@as(isize, @intCast(c)) + shift + @as(isize, @intCast(opening.len + closing.len)))
+                else
+                    at + (c - it.from);
+                after_sel.appendAssumeCapacity(.{ moved, moved });
+            } else after_sel.appendAssumeCapacity(.{ at, at + (it.to - it.from) });
+            shift += @intCast(opening.len + closing.len);
+        }
+    }
+    if (edits.items.len == 0) return .{ .selections_before = 0, .selections = 0 };
+    try b.edit(author, edits.items);
+    try s.setAll(b, after_sel.items);
+    return .{ .selections_before = 0, .selections = 0, .changed = changed };
+}
+
+/// An XML or HTML comment (`-->`) can't hold `--` (#568 review): text
+/// that does refused before anything changes.
+fn refuseBreaking(a: std.mem.Allocator, r: *const Buffer.Rope, from: usize, to: usize, close: []const u8) Error!void {
+    if (!std.mem.eql(u8, close, "-->")) return;
+    const t = try r.dupe(a, from, to);
+    if (std.mem.indexOf(u8, t, "--") != null) return error.CommentWouldBreak;
 }
 
 /// The caret to the next (or previous) conflict's start from the first
@@ -1723,4 +2016,142 @@ test "merge conflicts (#429): every block holding a caret, in one step; next and
     try plain.run(me, .{ .select = .{ .tail = 1, .head = 1 } });
     try plain.run(me, .{ .next_conflict = .{} });
     try testing.expectEqual(1, (try plain.selectionsOf(me)).caret(&plain.buffer, 0));
+}
+
+test "toggle line comment (#557): at the block's smallest indentation, blank lines left; again uncomments; tabs, CRLF" {
+    const me = Buffer.local;
+    inline for (.{
+        .{ "a\n  b\n\n  c\n", "// a\n//   b\n\n//   c\n" },
+        .{ "\tif x\n\t\ty\n", "\t// if x\n\t// \ty\n" },
+        .{ "a\r\nb\r\n", "// a\r\n// b\r\n" },
+        // Mixed: commented all over again.
+        .{ "// a\nb\n", "// // a\n// b\n" },
+    }) |w| {
+        var e = try Editor.init(testing.allocator, w[0]);
+        defer e.deinit();
+        e.comments = .{ .line = "//" };
+        try e.run(me, .{ .select_all = .{} });
+        try e.run(me, .{ .toggle_line_comment = .{} });
+        try expectText(&e, w[1]);
+        try e.run(me, .{ .undo = .{} });
+        try expectText(&e, w[0]);
+    }
+    // Uncommented, the space after the marker too; one without it.
+    var e = try Editor.init(testing.allocator, "//a\n  // b\n\n");
+    defer e.deinit();
+    e.comments = .{ .line = "//" };
+    try e.run(me, .{ .select_all = .{} });
+    try e.run(me, .{ .toggle_line_comment = .{} });
+    try expectText(&e, "a\n  b\n\n");
+    // Only blank lines: nothing.
+    try e.run(me, .{ .select = .{ .tail = 7, .head = 8 } });
+    try e.run(me, .{ .toggle_line_comment = .{} });
+    try expectText(&e, "a\n  b\n\n");
+}
+
+test "toggle line comment (#557): several carets each their own block, one undo step; a selection ending at a line's start leaves that line; the caret stays on its text" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "abc\nb\nc\nd\n");
+    defer e.deinit();
+    e.comments = .{ .line = "#" };
+    try e.run(me, .{ .select = .{ .tail = 1, .head = 1 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = 6 } }); // at "c"
+    try e.run(me, .{ .toggle_line_comment = .{} });
+    try expectText(&e, "# abc\nb\n# c\nd\n");
+    try testing.expectEqual(3, (try e.selectionsOf(me)).caret(&e.buffer, 0));
+    try e.run(me, .{ .undo = .{} });
+    try expectText(&e, "abc\nb\nc\nd\n");
+    // "b\n" selected whole: only line 2.
+    try e.run(me, .{ .select = .{ .tail = 4, .head = 6 } });
+    try e.run(me, .{ .toggle_line_comment = .{} });
+    try expectText(&e, "abc\n# b\nc\nd\n");
+}
+
+test "toggle comments (#557): no marker refused, nothing changed" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "a\n");
+    defer e.deinit();
+    try testing.expectError(error.NoCommentMarker, e.run(me, .{ .toggle_line_comment = .{} }));
+    e.comments = .{ .line = "#" };
+    try testing.expectError(error.NoCommentMarker, e.run(me, .{ .toggle_block_comment = .{} }));
+    try expectText(&e, "a\n");
+}
+
+test "toggle block comment (#557): a selection wrapped and unwrapped; an empty one its line's text" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "x = 1;\n  foo();\n");
+    defer e.deinit();
+    e.comments = .{ .line = "//", .block = .{ "/*", "*/" } };
+    try e.run(me, .{ .select = .{ .tail = 4, .head = 5 } });
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "x = /* 1 */;\n  foo();\n");
+    try e.run(me, .{ .select = .{ .tail = 4, .head = 11 } });
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "x = 1;\n  foo();\n");
+    try e.run(me, .{ .select = .{ .tail = 10, .head = 10 } });
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "x = 1;\n  /* foo(); */\n");
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "x = 1;\n  foo();\n");
+    try e.run(me, .{ .undo = .{} });
+    try expectText(&e, "x = 1;\n  /* foo(); */\n");
+}
+
+test "toggle block comment (#557 review): carets sharing a line wrap it once; a wrapped selection keeps its text selected and unwraps again" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "  foo();\nx = 1;\n");
+    defer e.deinit();
+    e.comments = .{ .block = .{ "/*", "*/" } };
+    try e.run(me, .{ .select = .{ .tail = 3, .head = 3 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = 5 } });
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "  /* foo(); */\nx = 1;\n");
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "  foo();\nx = 1;\n");
+    try e.run(me, .{ .select = .{ .tail = 13, .head = 14 } }); // "1"
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "  foo();\nx = /* 1 */;\n");
+    const s = try e.selectionsOf(me);
+    try testing.expectEqual(.{ 16, 17 }, s.range(&e.buffer, 0));
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "  foo();\nx = 1;\n");
+}
+
+test "toggle line comment (#557 review): a language with only block markers wraps each line" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "a\n\n  b\n");
+    defer e.deinit();
+    e.comments = .{ .block = .{ "<!--", "-->" } };
+    try e.run(me, .{ .select_all = .{} });
+    try e.run(me, .{ .toggle_line_comment = .{} });
+    try expectText(&e, "<!-- a -->\n\n  <!-- b -->\n");
+    try e.run(me, .{ .select_all = .{} });
+    try e.run(me, .{ .toggle_line_comment = .{} });
+    try expectText(&e, "a\n\n  b\n");
+}
+
+test "toggle block comment (#568 review): a caret in its line's trailing spaces keeps its place through wrapping and unwrapping" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "foo   \n");
+    defer e.deinit();
+    e.comments = .{ .line = "//", .block = .{ "/*", "*/" } };
+    try e.run(me, .{ .select = .{ .tail = 5, .head = 5 } });
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "/* foo */   \n");
+    const s = try e.selectionsOf(me);
+    try testing.expectEqual(11, s.caret(&e.buffer, 0));
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "foo   \n");
+    try testing.expectEqual(5, (try e.selectionsOf(me)).caret(&e.buffer, 0));
+}
+
+test "toggle comments (#568 review): XML's refuse text holding \"--\", line and block alike; nothing changes" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "<root>a--b</root>\n");
+    defer e.deinit();
+    e.comments = .{ .line = "", .block = .{ "<!--", "-->" } };
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 17 } });
+    try testing.expectError(error.CommentWouldBreak, e.run(me, .{ .toggle_block_comment = .{} }));
+    try testing.expectError(error.CommentWouldBreak, e.run(me, .{ .toggle_line_comment = .{} }));
+    try expectText(&e, "<root>a--b</root>\n");
 }

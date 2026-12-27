@@ -43,6 +43,10 @@ const descriptions = .{
     .accept_current = "Resolve each merge conflict holding a caret to its current side (ours, HEAD's), markers removed, as one undo step; refused with no conflict at a caret.",
     .accept_incoming = "Resolve each merge conflict holding a caret to its incoming side (theirs), markers removed, as one undo step.",
     .accept_both = "Resolve each merge conflict holding a caret to both sides, current then incoming, markers removed, as one undo step.",
+    .expand_snippet = "Put the snippet `body` (VS Code's snippet syntax: $1, ${1:default}, ${1|a,b|}, $0, variables) in at each selection as one undo step, then select its first tab stop; `back` bytes before each selection replaced too. Refused when the body doesn't parse.",
+    .next_tab_stop = "Select the snippet's next tab stop (every place it's in); its end ($0) stops filling it in.",
+    .previous_tab_stop = "Select the snippet's tab stop before.",
+    .end_snippet = "Stop filling in the snippet; its text stays.",
     .select_matches = "Within each selection, select every non-empty match of the regular expression `pattern` (empty: the find query). Returns how many selections there were and are.",
     .split_selections = "Split each selection on the matches of `pattern` (empty: the find query): the pieces between them, empty ones dropped.",
     .split_lines = "One selection per line of each selection, line breaks left out.",
@@ -53,6 +57,8 @@ const descriptions = .{
     .lower_case = "Each selection in lower case (simple case mapping).",
     .title_case = "Each word of each selection with its first letter in upper case, the rest lower.",
     .trim_selections = "Remove spaces, tabs and line breaks at both ends of each selection.",
+    .toggle_line_comment = "Comment out each line holding a caret or selection with its language's line marker, at the block's smallest indentation (blank lines left alone); uncomment them when all already are.",
+    .toggle_block_comment = "Wrap each selection (an empty one: its line's text) in its language's block comment markers, or unwrap it when it already is.",
     .sort_selections = "Sort several selections' texts among themselves, or one selection's lines: by bytes, or `numeric` by the number each starts with (those without one last); `reverse` the other way.",
     .unique_selections = "Remove repeated lines of one selection, or empty and drop selections whose text an earlier one has.",
     .reverse_selections = "Reverse the order of several selections' texts, or of one selection's lines.",
@@ -83,6 +89,9 @@ const titles = .{
     .accept_current = "Merge Conflict: Accept Current",
     .accept_incoming = "Merge Conflict: Accept Incoming",
     .accept_both = "Merge Conflict: Accept Both",
+    .next_tab_stop = "Snippet: Next Tab Stop",
+    .previous_tab_stop = "Snippet: Previous Tab Stop",
+    .end_snippet = "Snippet: Stop Filling In",
     .select_matches = "Select Matches",
     .split_selections = "Split Selections",
     .split_lines = "Split Selections into Lines",
@@ -93,6 +102,8 @@ const titles = .{
     .lower_case = "Lower Case",
     .title_case = "Title Case",
     .trim_selections = "Trim Selections",
+    .toggle_line_comment = "Toggle Line Comment",
+    .toggle_block_comment = "Toggle Block Comment",
     .sort_selections = "Sort Selections",
     .unique_selections = "Unique Selections",
     .reverse_selections = "Reverse Selections",
@@ -182,6 +193,22 @@ const view_ones = [_]Spec{
         .keys = &.{"ctrl+space"},
     },
     .{
+        .name = "insert_snippet",
+        .title = "Insert Snippet…",
+        .description = "Put the snippet called `name` (offered in the shown file's language: the folder's, the user's, plugins' snippets) in at each selection and fill in its tab stops; with none, the palette lists them (the person's window only).",
+        .args = spec.schema(struct { name: ?[]const u8 = null }),
+        .run = insertSnippet,
+        .opens_palette = true,
+        .edits_text = true,
+    },
+    .{
+        .name = "snippets",
+        .title = null,
+        .description = "The snippets offered in the shown file's language: each one's name, prefixes, description, source and body.",
+        .run = listSnippets,
+        .action = false,
+    },
+    .{
         .name = "toggle_conceal",
         .title = "Toggle Concealed Values",
         .description = "Show the shown file's concealed values (a .env file's), or hide them again.",
@@ -227,6 +254,33 @@ pub fn summaryJson(arena: std.mem.Allocator, sum: Editor.Summary, cmd: Editor.Co
     for (edits, sum.preview) |*e, p| e.* = .{ .from = p.from, .to = p.to, .old = try sanitize(arena, p.old), .new = try sanitize(arena, p.new) };
     const out: Out = .{ .selections_before = sum.selections_before, .selections = sum.selections, .changed = sum.changed, .text = Editor.describe(sum, cmd, &buf), .preview = if (is_preview) edits else null };
     return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out, .{ .emit_null_optional_fields = false })});
+}
+
+fn insertSnippet(v: *View, c: Call) Error!?[]const u8 {
+    const snippeting = @import("../view/snippeting.zig");
+    const n = c.args.get("name") orelse std.json.Value.null;
+    if (c.args.count() > 1 or (c.args.count() == 1 and c.args.get("name") == null)) return error.BadArguments;
+    // The person's, with no text showing (Settings over it): nothing, as
+    // `editorRun` (#568 review). An agent's still runs.
+    if (c.author == Buffer.local and @import("../view/input.zig").textHidden(v)) return null;
+    if (n == .null) {
+        if (c.author != Buffer.local) return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = "Name a snippet: the snippets command lists them." }, .{});
+        v.openPalette(.snippets) catch return error.OutOfMemory;
+        return null;
+    }
+    if (n != .string) return error.BadArguments;
+    if (c.author == Buffer.local) {
+        if (try snippeting.insertNamed(v, null, n.string)) return null;
+    } else if (v.snippet_set) |set| if (set.byName(snippeting.languageOf(v), n.string)) |sn| {
+        try snippeting.run(v, c.author, sn.body, 0, null, &.{});
+        return null;
+    };
+    return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = "No snippet by that name in this file's language." }, .{});
+}
+
+fn listSnippets(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return @import("../view/snippeting.zig").json(v, c.arena) catch return error.OutOfMemory;
 }
 
 fn complete(v: *View, c: Call) Error!?[]const u8 {

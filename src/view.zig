@@ -80,7 +80,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -452,6 +452,12 @@ pub const View = struct {
     // ponytail: also set when there was nothing to paste at all; a
     // later paste event (only Ctrl+V starts reads) then pastes.
     paste_wanted: bool = false,
+    /// The snippets offered (#558), the app's.
+    snippet_set: ?*const @import("snippets.zig").Set = null,
+    /// A snippet using `$CLIPBOARD` waiting for the clipboard's text.
+    snippet_pending: ?@import("view/snippeting.zig").Pending = null,
+    /// What the text's node last said of a snippet (#558 review).
+    snippet_said: @import("view/snippeting.zig").Said = .{},
     /// Where the selection being dragged started, while the left button
     /// is held on the text.
     // ponytail: an offset, not an anchor: an edit during a drag (another
@@ -1105,7 +1111,7 @@ pub const View = struct {
 
     /// Every view of the side bar hidden (#488): one shows at a time.
     pub fn hideSideViews(v: *View) void {
-        v.explorer.shown = false;
+        v.explorer.hide();
         v.scm.shown = false;
         v.outline_shown = false;
         v.debug_shown = false;
@@ -1323,6 +1329,12 @@ pub const View = struct {
     /// A page (Welcome, Settings) is the tab shown, not a file.
     /// Whether the shown file's language conceals values (#220) and
     /// the `conceal` setting is on: Show Values is offered.
+    /// Whether a paste event is the text's: Ctrl+V's, or a snippet's
+    /// `$CLIPBOARD` (#558).
+    pub fn pasteWaits(v: *const View) bool {
+        return v.paste_wanted or v.snippet_pending != null;
+    }
+
     pub fn concealable(v: *const View) bool {
         const sy = v.syntax orelse return false;
         return v.options.conceal and !v.pageShown() and sy.highlights.language.lexer.conceal;
@@ -1383,10 +1395,18 @@ pub const View = struct {
         }
         const s = f.scale;
         const margin = @round(f.theme.spacing.xl * s);
-        const w = @min(@round(440 * s), @max(0, f.client.w - 2 * margin));
-        const base = (if (bottom.h > 0) bottom.y else f.client.y + f.client.h) - margin;
+        // Clear of the dock (#506): above it when it's below the text,
+        // left of it when it's on the right, so its controls take clicks.
+        const d = v.dock.rect;
+        const docked = d.w > 0 and d.h > 0;
+        var floor = if (bottom.h > 0) bottom.y else f.client.y + f.client.h;
+        var right = f.client.x + f.client.w;
+        if (docked and v.dock.below) floor = @min(floor, d.y - v.bottom_line);
+        if (docked and !v.dock.below and v.dock.position == .right) right = @min(right, d.x);
+        const w = @min(@round(440 * s), @max(0, right - f.client.x - 2 * margin));
+        const base = floor - margin;
         const y = @max(f.client.y, base - n.card_h);
-        const rect: zui.DrawList.Rect = .{ .x = f.client.x + f.client.w - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
+        const rect: zui.DrawList.Rect = .{ .x = right - margin - w, .y = y, .w = w, .h = @max(0, base - y) };
         try f.pushLayer(.popup);
         defer f.popLayer() catch {};
         if (n.card_h > 0) {
@@ -1591,6 +1611,7 @@ pub const View = struct {
         v.committing.deinit(v.editor.gpa);
         v.sequencing.deinit();
         v.worktrees.deinit(v.editor.gpa);
+        @import("view/snippeting.zig").dropPending(v);
         v.ts_version.deinit(v.editor.gpa);
         v.scm.deinit();
         v.file_menu.deinit(v.editor.gpa);
@@ -1831,7 +1852,9 @@ pub const View = struct {
                         if (v.explorer.naming) |*n| n.why = why;
                     } else {
                         v.explorer.cancelNew(v.editor.gpa);
-                        v.explorer.focus_list = true;
+                        // Enter's: the tree again; the focus gone elsewhere
+                        // stays there (#568 review).
+                        if (!w.left) v.explorer.focus_list = true;
                     }
                 }
             }
@@ -2127,9 +2150,9 @@ pub const View = struct {
                 return .{ .selections_before = 0, .selections = 0 };
             },
             else => |e| {
-                if (Editor.summarizes(cmd)) if (Editor.refusal(e)) |why| {
+                if (Editor.refusal(e)) |why| {
                     _ = v.toasts.show(why, .{});
-                };
+                }
                 return e;
             },
         };
@@ -2144,7 +2167,15 @@ pub const View = struct {
         v.trailing = null;
         v.editor.run(Buffer.local, cmd) catch |err| switch (err) {
             error.Conflict => log.info("{t}: someone else changed that text since; skipped", .{cmd}),
-            else => |e| return e,
+            // A comment toggle's refusal (#557 review: no marker) or a
+            // snippet's (#568 review: too large) said, not passed out of
+            // the frame; others are their callers' (the find bar shows its
+            // own).
+            else => |e| {
+                const toggles = cmd == .toggle_line_comment or cmd == .toggle_block_comment or cmd == .expand_snippet;
+                const why = (if (toggles) Editor.refusal(e) else null) orelse return e;
+                _ = v.toasts.show(why, .{});
+            },
         };
     }
 
@@ -2205,6 +2236,7 @@ test {
     _ = @import("view/tests/dock_test.zig");
     _ = @import("view/tests/secondary_side_bar_test.zig");
     _ = @import("view/tests/panel_position_test.zig");
+    _ = @import("view/tests/snippets_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
     _ = @import("view/tests/notices_test.zig");

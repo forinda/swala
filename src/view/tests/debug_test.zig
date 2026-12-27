@@ -800,3 +800,42 @@ test "debugging (#484 review): what the old folder's session says while it ends 
     defer if (got) |g| std.testing.allocator.free(g.text);
     if (got) |g| try std.testing.expect(std.mem.indexOf(u8, g.text, "old words") == null);
 }
+
+test "debugging (#506): the Paused notice sits above the bottom dock: a click on the Debug Console field's right part focuses it; with the panel on the right, left of it" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try r.h.w.resize(900, 700, 1);
+    try r.h.frame();
+    try r.started();
+    _ = try r.stopAt(1, 1);
+    r.h.key(.y, .{ .ctrl = true, .shift = true });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Paused") != null and r.h.view.notice.revealed);
+    try textClick(&r); // the keys back to the text
+    const eb = says(&r, .text_input, "Debug console expression").?.bounds;
+    r.h.click(.{ .x = eb.x + eb.w - 20, .y = eb.y + eb.h / 2 });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .text_input, "Debug console expression").?.state.focused);
+    // The panel on the right: the card left of it, the field's right
+    // end reachable again.
+    _ = try r.run(Buffer.local, "move_panel", "{\"position\":\"right\"}");
+    try r.h.frame();
+    try r.h.frame();
+    try r.h.frame();
+    try textClick(&r);
+    const rb = says(&r, .text_input, "Debug console expression").?.bounds;
+    r.h.click(.{ .x = rb.x + rb.w - 20, .y = rb.y + rb.h / 2 });
+    try r.h.frame();
+    try std.testing.expect(says(&r, .text_input, "Debug console expression").?.state.focused);
+}
+
+fn textClick(r: *Rig) !void {
+    const doc = r.h.view.geometry;
+    r.h.click(.{ .x = @floatCast(doc.text_x + 30), .y = @floatCast(doc.line0_y + 5) });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(!says(r, .text_input, "Debug console expression").?.state.focused);
+}

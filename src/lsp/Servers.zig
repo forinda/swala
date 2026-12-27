@@ -362,6 +362,10 @@ pub const Server = struct {
     /// Takes swala's JSON schemas (#505): `handledSchemaProtocols: []`
     /// and its settings made VS Code's (`jsonSettings`).
     json_schemas: bool = false,
+    /// Started with its `untrusted_settings` laid over (#547): its
+    /// plugin's own program, beside which the packages they name must be,
+    /// whichever program runs; owned.
+    untrusted: ?[]u8 = null,
     client: Client,
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
@@ -559,6 +563,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     if (sv.add_on) |n| s.gpa.free(n);
     s.gpa.free(sv.inlay_source);
     s.gpa.free(sv.install_hint);
+    if (sv.untrusted) |u| s.gpa.free(u);
     if (sv.download) |d| download.free(s.gpa, d);
     s.gpa.destroy(sv);
 }
@@ -1042,7 +1047,9 @@ pub fn decline(sv: *Server) void {
 pub fn installed(s: *Servers, sv: *Server) bool {
     // Every server waiting for this program (one program serving
     // several languages, #105) starts with it.
-    for (s.servers.items) |x| if (x == sv or (x.wants_download and std.mem.eql(u8, x.argv[0], sv.argv[0]))) {
+    // Matched by the program the download put in place, the plugin's
+    // own (`untrusted`) when set (#568 review): each starts its own.
+    for (s.servers.items) |x| if (x == sv or (x.wants_download and std.mem.eql(u8, x.untrusted orelse x.argv[0], sv.untrusted orelse sv.argv[0]))) {
         x.wants_download = false;
         x.gave_up = false;
         s.start(x);
@@ -1237,7 +1244,7 @@ pub fn addOnsFor(config: *const Config, o: *const Files.Open, buf: *[max_beside]
         if (n == buf.len) break;
         if (!takes(ls, o)) continue;
         const command = ls.command orelse continue;
-        buf[n] = .{ .language = ls.language, .command = command, .settings = ls.settings, .bundled = command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .add_on = ls.add_on_name, .json_schemas = ls.json_schemas };
+        buf[n] = .{ .language = ls.language, .command = command, .settings = ls.settings, .bundled = command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .add_on = ls.add_on_name, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
         n += 1;
     }
     return buf[0..n];
@@ -1322,7 +1329,12 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     const b = set.binary orelse Binary{};
     const vars = try copyVars(s.gpa, b.env);
     errdefer freeVars(s.gpa, vars);
-    var init_options = if (set.settings) |v| try copyValue(s.gpa, v) else null;
+    // #547: in a folder not trusted, what keeps it from the folder's own
+    // code laid over its settings.
+    var merged_arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer merged_arena.deinit();
+    const given = if (!s.trusted) if (set.untrusted_settings) |u| try Config.mergeJson(merged_arena.allocator(), set.settings, u) else set.settings else set.settings;
+    var init_options = if (given) |v| try copyValue(s.gpa, v) else null;
     errdefer if (init_options) |*o| o.deinit();
     // #505: it fetches no schema itself, whatever its settings say: it
     // asks swala (`vscode/content`), which keeps to the folder's trust.
@@ -1352,6 +1364,8 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     } };
     errdefer sv.client.deinit();
     sv.client.schemas = set.json_schemas;
+    if (!s.trusted and set.untrusted_settings != null and set.command.len > 0) sv.untrusted = try s.gpa.dupe(u8, set.command[0]);
+    errdefer if (sv.untrusted) |u| s.gpa.free(u);
     sv.start_hash = try startHash(s.gpa, set);
     // Configured before it's listed: a failure leaves nothing behind.
     try s.configure(sv);
@@ -1428,6 +1442,20 @@ fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
 /// `v` copied into an arena of its own: written out and read back
 /// (config.zig keeps settings within `max_settings_depth`, so the writer's
 /// depth limit isn't reached).
+/// Whether a `${download:` is left in any string of `v` (#547).
+fn unfilled(v: std.json.Value) bool {
+    return switch (v) {
+        .string => |t| std.mem.indexOf(u8, t, "${download:") != null,
+        .array => |a| for (a.items) |x| {
+            if (unfilled(x)) break true;
+        } else false,
+        .object => |o| for (o.values()) |x| {
+            if (unfilled(x)) break true;
+        } else false,
+        else => false,
+    };
+}
+
 fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.json.Parsed(std.json.Value) {
     const text = try std.json.Stringify.valueAlloc(gpa, v, .{});
     defer gpa.free(text);
@@ -1458,10 +1486,27 @@ fn start(s: *Servers, sv: *Server) void {
     sv.tool.node = null;
     // #359: its own copy runs, but a package it brings isn't there (put
     // in before it brought one): offered again, as a whole.
-    if (sv.download) |d| if (d.with.len > 0 and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
+    // #547: in an untrusted folder its settings point at a package it
+    // brings (its own TypeScript): there, or it isn't started (else the
+    // folder's own would run).
+    // #547: fail closed: a `${download:…}` its untrusted settings name
+    // that nothing filled (no download, a user's own server) could let it
+    // fall back to the folder's own.
+    if (sv.untrusted != null) if (sv.init_options) |o| if (unfilled(o.value)) {
+        log.warn("{s}: its settings for a folder not trusted name a package swala doesn't have; not started until the folder is trusted", .{sv.language});
+        s.notice = .{ .severity = .warning, .text = s.say("The {s} language server isn't started: this folder isn't trusted and swala's own copy of what it runs isn't there.", .{sv.language}) };
+        sv.gave_up = true;
+        return;
+    };
+    const own = sv.untrusted orelse sv.argv[0];
+    if (sv.download) |d| if (d.with.len > 0 and std.fs.path.isAbsolute(own) and (sv.untrusted != null or sv.tool.bundled and !sv.tool.explicit and s.regularFile(sv.argv[0]) and !s.onPath(sv))) {
         var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
         for (d.with) |p| {
-            const dir = download.packageDir(&dir_buf, std.fs.path.dirname(sv.argv[0]).?, std.fs.path.basename(sv.argv[0]), p.name) catch continue;
+            const dir = download.packageDir(&dir_buf, std.fs.path.dirname(own).?, std.fs.path.basename(own), p.name) catch {
+                if (sv.untrusted == null) continue;
+                sv.gave_up = true;
+                return;
+            };
             const there = if (s.files.dir.statFile(s.files.io, dir, .{})) |st| st.kind == .directory else |_| false;
             if (!there) {
                 log.info("{s}: {s} it brings isn't installed; its plugin can download it", .{ sv.argv[0], p.name });
@@ -1559,7 +1604,7 @@ pub fn shownFor(s: *Servers, arena: std.mem.Allocator, doc: *const Document) err
         shown.ts_details = try std.fmt.allocPrint(arena, "TypeScript {s}: {s}", .{ t[0], switch (t[1]) {
             .workspace => "the project's (node_modules/typescript)",
             .bundled => "swala's",
-            .user_setting => "tsserver.path in the settings",
+            .user_setting => if (sv.untrusted != null) "swala's (the folder isn't trusted)" else "tsserver.path in the settings",
             .none => "from the language server",
         } });
     } else if (std.mem.eql(u8, shown.name, "tsc7") or std.mem.eql(u8, shown.name, "tsc") and sv.argv.len > 1 and std.mem.eql(u8, sv.argv[1], "--lsp")) {
@@ -2437,6 +2482,8 @@ pub const Set = struct {
     add_on: ?[]const u8 = null,
     /// Takes swala's JSON schemas (#505).
     json_schemas: bool = false,
+    /// Laid over `settings` in an untrusted folder (#547).
+    untrusted_settings: ?std.json.Value = null,
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -2523,11 +2570,11 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
 /// The server `ls` sets, as `setFor` starts it.
 fn setOf(ls: @import("../config.zig").LanguageServer) ?Set {
     {
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
         // A binary alone: Zig's built-in zls run its way, else its path.
         const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
         const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
     }
 }
 
@@ -4055,6 +4102,51 @@ test "a server's stderr (#361): taken each frame into its Output channel, \"<pro
     try testing.expectEqual(0, sv.client.errors.items.len);
 }
 
+test "untrusted settings (#547): a plugin server's untrusted_settings laid over its settings while the folder isn't trusted; trusted, its own" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const a = r.arena.allocator();
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{ "tsserver": { "fallbackPath": "/swala/ts" }, "keep": true }
+    , .{});
+    const untrusted = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{ "tsserver": { "path": "/swala/ts" } }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{ "typescript-language-server", "--stdio" }, .file_types = &.{".ts"}, .plugin = "typescript", .settings = settings, .untrusted_settings = untrusted },
+    };
+    r.config.language_servers = &servers;
+    r.s.trusted = false;
+    const o = try r.open("a.ts", "let x = 1;");
+    try r.answerInit(caps);
+    {
+        const opts = (try r.last("initialize")).object.get("params").?.object.get("initializationOptions").?.object;
+        const ts = opts.get("tsserver").?.object;
+        try testing.expectEqualStrings("/swala/ts", ts.get("path").?.string);
+        try testing.expectEqualStrings("/swala/ts", ts.get("fallbackPath").?.string);
+        try testing.expect(opts.get("keep").?.bool);
+    }
+    // The status bar says why it's swala's.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":\"5.9.3\",\"source\":\"user-setting\"}}}}", .{});
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqualStrings("TypeScript 5.9.3: swala's (the folder isn't trusted)", (try r.s.shownFor(arena.allocator(), &o.doc)).?.ts_details);
+    // Trusted: started again on its own settings.
+    r.s.trusted = true;
+    try r.s.restart(null);
+    try r.frame(0);
+    try r.answerInit(caps);
+    {
+        const opts = (try r.last("initialize")).object.get("params").?.object.get("initializationOptions").?.object;
+        try testing.expect(opts.get("tsserver").?.object.get("path") == null);
+    }
+}
+
 test "JSON schemas (#505): handledSchemaProtocols [] whatever its settings; validation and swala's own schemas pushed; vscode/content from swala's own, a file in the folder, the web only when trusted (cached)" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
@@ -4301,6 +4393,73 @@ test "a server's packages (#359): its own copy there but a package not (installe
     try testing.expectEqual(1, r.f.launches);
 }
 
+test "untrusted settings (#547): a package they name not installed: not started in an untrusted folder, whichever program would run; offered" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/bin/sh\n" });
+    const program = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
+    const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "package/lib/cli.mjs", .with = &with };
+    const cmd = try a.dupe([]const u8, &.{program});
+    const untrusted = try std.json.parseFromSliceLeaky(std.json.Value, a,
+        \\{ "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } }
+    , .{});
+    // The user's own program: not the plugin's copy, the package looked
+    // for beside the copy all the same.
+    try r.tmp.dir.createDirPath(testing.io, "mine");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "mine/tsls", .data = "#!/bin/sh\n" });
+    try r.tmp.dir.createDirPath(testing.io, "mine/tsls.with/typescript");
+    const mine = try std.fmt.allocPrint(a, "{s}/mine/tsls", .{root});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .download = dl, .untrusted_settings = untrusted, .binary = .{ .path = mine } },
+    };
+    r.config.language_servers = &servers;
+    r.s.trusted = false;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
+    _ = r.s.offer() orelse return error.TestNotOffered;
+    // Trusted: its own settings, nothing missing.
+    r.s.trusted = true;
+    try r.s.restart(null);
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+}
+
+test "untrusted settings (#547): a ${download:...} left unfilled (no download to fill it) keeps the server from starting in an untrusted folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const untrusted = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
+        \\{ "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } }
+    , .{});
+    const servers = [_]@import("../config.zig").LanguageServer{
+        .{ .language = "typescript", .command = &.{ "typescript-language-server", "--stdio" }, .file_types = &.{".ts"}, .plugin = "typescript", .untrusted_settings = untrusted },
+    };
+    r.config.language_servers = &servers;
+    r.s.trusted = false;
+    _ = try r.open("a.ts", "let a = 1;\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
+    r.s.trusted = true;
+    try r.s.restart(null);
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+}
+
 test "node runtime (#259): a plugin's own copy with no Node to run it is offered swala's; once in place it runs the server" {
     if (builtin.os.tag != .linux or runtime_.node == null) return error.SkipZigTest;
     const log_level = testing.log_level;
@@ -4425,6 +4584,7 @@ fn newServerOnce(gpa: std.mem.Allocator) !void {
     s.config = &config;
     s.servers = .empty;
     s.schema_waits = .empty;
+    s.trusted = true;
     defer {
         for (s.servers.items) |sv| s.freeServer(sv);
         s.servers.deinit(gpa);

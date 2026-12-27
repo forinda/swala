@@ -49,6 +49,10 @@ sets for now (formatters and linters come later):
       { "name": "rustfmt", "languages": ["rust"],  // "formatters": { "rust": "rust:rustfmt" } picks one of several
         "command": ["rustfmt", "--emit=stdout"] }  // on PATH, or "bin/<name>"; the text on stdin, formatted on stdout
     ],
+    "snippets": [
+      { "language": "rust", "path": "snippets/rust.json" }, // VS Code's snippet files, in the plugin's folder
+      { "path": "snippets/all.code-snippets" }              // no language: each entry's "scope" says
+    ],
     "themes": [
       { "name": "ocean", "title": "Ocean",      // "theme": "rust:ocean"
         "light": "themes/ocean-light.json", "dark": "themes/ocean-dark.json" } // both, in the plugin's folder
@@ -71,7 +75,7 @@ sets for now (formatters and linters come later):
         "highlights": "queries/highlights.scm", // in the plugin's folder
         "injections": "queries/injections.scm", // optional
         "later_wins": true,                     // nvim-treesitter's queries: the last pattern wins
-        "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } },
+        "lexer": { "line_comments": ["//"], "block_comments": ["/*", "*/"], "quotes": ["\"", "'"], "numbers": true } },
       { "name": "dotenv", "file_types": [".env"], "files": [".env", ".env.*"],  // a name and a *: a prefix
         "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""], // $VAR in "…"
                    "keywords": ["export"], "key_value": "=", "variables": "$",
@@ -80,6 +84,9 @@ sets for now (formatters and linters come later):
   }
 }
 ```
+
+A grammar's `lexer` also gives Toggle Line Comment its marker (the first of `line_comments`) and Toggle Block Comment
+its `block_comments`, an opening and a closing marker of at most 8 characters each.
 
 An icon set's `globs` are rules tried in order before its maps. Each is gitignore-style over the path from the folder
 open: `*`, `?`, `[a-z]`, `**` for any number of folders. A rule without a `/` matches the name at any depth, a leading
@@ -117,6 +124,13 @@ They're downloaded first, one after another ("Downloading typescript-language-se
 `"settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } }`. When the plugin's own copy
 is what would run and a package isn't there (it was installed before the plugin brought one), the download is offered
 again. Packages with dependencies of their own aren't resolved: each is taken as it is published.
+
+A server's `untrusted_settings` (an object) are laid over its `settings` while the folder open isn't trusted, so it
+runs none of the folder's code; the typescript plugin's point `tsserver.path` at its own TypeScript
+(`"untrusted_settings": { "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } }`). They win over
+your own settings for that server there. A package they name that isn't installed keeps the server from starting in
+such a folder, whichever program would run, and its download is offered; one that nothing fills (the server
+has no download, as one of your own) keeps it from starting there.
 
 The bar shows progress with Cancel. Not Now holds until swala restarts. A failed download says why and offers Try Again.
 The file is checked against its SHA-256 again as it's unpacked. Once it's installed, the bar's notice says whether the

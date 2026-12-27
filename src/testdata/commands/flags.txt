@@ -18,15 +18,18 @@ command align_selections	fields=false terminal=false edits=true
 command collapse	fields=false terminal=false edits=true
 command delete	fields=false terminal=false edits=true
 command drop_matching	fields=false terminal=false edits=true
+command end_snippet	fields=false terminal=false edits=true
 command find_next	fields=true terminal=false edits=true
 command find_previous	fields=true terminal=false edits=true
 command keep_matching	fields=false terminal=false edits=true
 command lower_case	fields=false terminal=false edits=true
 command next_conflict	fields=false terminal=false edits=true
 command next_problem	fields=false terminal=false edits=false
+command next_tab_stop	fields=false terminal=false edits=true
 command number_selections	fields=false terminal=false edits=true
 command previous_conflict	fields=false terminal=false edits=true
 command previous_problem	fields=false terminal=false edits=false
+command previous_tab_stop	fields=false terminal=false edits=true
 command redo	fields=false terminal=false edits=true
 command replace_in_selections	fields=false terminal=false edits=true
 command reverse_selections	fields=false terminal=false edits=true
@@ -39,6 +42,8 @@ command sort_selections	fields=false terminal=false edits=true
 command split_lines	fields=false terminal=false edits=true
 command split_selections	fields=false terminal=false edits=true
 command title_case	fields=false terminal=false edits=true
+command toggle_block_comment	fields=false terminal=false edits=true
+command toggle_line_comment	fields=false terminal=false edits=true
 command trim_selections	fields=false terminal=false edits=true
 command undo	fields=false terminal=false edits=true
 command unique_selections	fields=false terminal=false edits=true
@@ -73,6 +78,7 @@ go_to_line	fields=true terminal=false edits=false
 go_to_symbol	fields=true terminal=false edits=false
 go_to_workspace_symbol	fields=true terminal=false edits=false
 image_toggle_text	fields=true terminal=false edits=false
+insert_snippet	fields=false terminal=false edits=true
 keep_open	fields=true terminal=false edits=false
 kill_terminal	fields=true terminal=true edits=false
 manage_remotes	fields=true terminal=false edits=false
