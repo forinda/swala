@@ -1538,6 +1538,8 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
+    // Customize Layout's menu, over everything (#533).
+    try @import("layout_menu.zig").build(v, f);
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
     if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown })) |entry| switch (entry) {
@@ -1781,7 +1783,7 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.secondary.close_id;
         n += 1;
     }
-    if (v.status_bar_shown and v.status_id != .none) {
+    if (v.status_bar_shown and v.options.chrome.status_bar and v.status_id != .none) {
         ids[n] = v.status_id;
         n += 1;
     }

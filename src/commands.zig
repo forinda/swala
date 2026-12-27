@@ -25,6 +25,7 @@ pub const all: []const Spec = &(@import("commands/edit.zig").commands ++
     @import("commands/files.zig").commands ++
     @import("commands/tabs.zig").commands ++
     @import("commands/panels.zig").commands ++
+    @import("commands/layout.zig").commands ++
     @import("commands/changes.zig").commands ++
     @import("commands/git.zig").commands ++
     @import("commands/terminal.zig").commands ++

@@ -107,6 +107,24 @@
   // Explorer rows colored and lettered by their Git status (M, A, U, D, C),
   // folders holding changes colored too.
   "explorer.git_status": true,
+  // The window's pieces, each shown unless false; the View menu's
+  // Appearance items and Customize Layout… write them.
+  "activity_bar": true,
+  "status_bar": true,
+  // The menu bar along the top; hidden, the Command Palette has its items.
+  "menu_bar": true,
+  // The tab strip over each editor; hidden, the title names the file shown.
+  "tabs": true,
+  // The layout buttons in the title row: side bar, panel, secondary side bar.
+  "layout.title_buttons": true,
+  // Customize Layout… beside them.
+  "layout.customize_button": true,
+  // Previous Change, Next Change, Open Changes, Split Editor at the tab strip's end.
+  "editor.title_actions": true,
+  // New File, New Folder, Refresh, Collapse All over the explorer.
+  "explorer.header_tools": true,
+  // Source Control's rows counting lines added and removed.
+  "scm.counts": true,
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } };
   // "line_height" too; "format_on_save": true formats a file before it

@@ -94,6 +94,45 @@ pub const Options = struct {
     /// Each line's height, a multiple of the font's (`line_height`,
     /// #502): 1 to 3.
     line_height: f32 = 1,
+    /// Which pieces of the window show (#533), each its own key
+    /// (`chrome_keys`).
+    chrome: Chrome = .{},
+
+    /// The window's pieces that can be hidden (#533), each shown by
+    /// default; config.json's key for each in `chrome_keys`.
+    pub const Chrome = struct {
+        activity_bar: bool = true,
+        status_bar: bool = true,
+        menu_bar: bool = true,
+        tabs: bool = true,
+        title_buttons: bool = true,
+        customize_button: bool = true,
+        title_actions: bool = true,
+        explorer_tools: bool = true,
+        scm_counts: bool = true,
+    };
+
+    /// `Chrome`'s fields and their config.json keys, in its order.
+    pub const chrome_keys = [_][2][]const u8{ .{ "activity_bar", "activity_bar" }, .{ "status_bar", "status_bar" }, .{ "menu_bar", "menu_bar" }, .{ "tabs", "tabs" }, .{ "title_buttons", "layout.title_buttons" }, .{ "customize_button", "layout.customize_button" }, .{ "title_actions", "editor.title_actions" }, .{ "explorer_tools", "explorer.header_tools" }, .{ "scm_counts", "scm.counts" } };
+
+    /// The switch `name` (its key or field) names, by index.
+    pub fn chromeIndex(name: []const u8) ?usize {
+        for (chrome_keys, 0..) |k, i| if (std.mem.eql(u8, name, k[0]) or std.mem.eql(u8, name, k[1])) return i;
+        return null;
+    }
+
+    /// Switch `i` (`chrome_keys`' index).
+    pub fn chromeAt(o: *const Options, i: usize) bool {
+        inline for (chrome_keys, 0..) |k, j| if (i == j) return @field(o.chrome, k[0]);
+        unreachable;
+    }
+
+    /// Sets switch `i`.
+    pub fn setChrome(o: *Options, i: usize, on: bool) void {
+        inline for (chrome_keys, 0..) |k, j| if (i == j) {
+            @field(o.chrome, k[0]) = on;
+        };
+    }
 
     pub const SetError = error{ UnknownOption, BadValue };
 
@@ -142,6 +181,9 @@ pub const Options = struct {
                 'c' => o.completion = value.bool,
                 else => o.vim_mode = value.bool,
             }
+        } else if (chromeIndex(name)) |i| {
+            if (value != .bool) return error.BadValue;
+            o.setChrome(i, value.bool);
         } else return error.UnknownOption;
     }
 
@@ -219,6 +261,8 @@ pub const From = struct {
     terminal_default_profile: ?layersMod.Kind = null,
     diff_layout: ?layersMod.Kind = null,
     panel_position: ?layersMod.Kind = null,
+    /// Each of `Options.chrome_keys` (#533).
+    chrome: [Options.chrome_keys.len]?layersMod.Kind = @splat(null),
 };
 
 /// A terminal profile (#311): a program a new terminal can run.
@@ -615,6 +659,10 @@ pub const Config = struct {
                     'p' => "not bottom, left or right",
                     else => "not true or false",
                 } });
+            } else if (Options.chromeIndex(key) != null and std.mem.eql(u8, key, Options.chrome_keys[Options.chromeIndex(key).?][1])) {
+                if (c.options.set(key, v)) {
+                    c.from.chrome[Options.chromeIndex(key).?] = c.kind;
+                } else |_| log.warn("{s}: {s}: not true or false; left out", .{ file, key });
             } else if (std.mem.eql(u8, key, "languages")) {
                 const over = try parseLanguages(a, v, file);
                 // A setting left out or refused keeps the one below.
@@ -1584,7 +1632,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1598,7 +1646,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2833,8 +2881,13 @@ test "git.autofetch (#451): a bool, off by default" {
 
 test "set_option's names (its schema lists Options' fields): each one known to Options.set" {
     for (std.meta.fieldNames(Options)) |name| {
+        if (std.mem.eql(u8, name, "chrome")) continue; // named by its switches (#533)
         var o: Options = .{};
         o.set(name, .null) catch |e| try std.testing.expect(e != error.UnknownOption);
+    }
+    for (Options.chrome_keys) |k| {
+        var o: Options = .{};
+        o.set(k[0], .null) catch |e| try std.testing.expect(e != error.UnknownOption);
     }
 }
 
@@ -2905,4 +2958,30 @@ test "a project's layer (#484 review): its config.json a link isn't read" {
     var c = try Config.load(testing.allocator, testing.io, layers);
     defer c.deinit();
     try testing.expect(c.options.tab_width != 8);
+}
+
+test "the window's pieces (#533): each a bool, shown by default, where it came from kept; a non-bool left out" {
+    const gpa = std.testing.allocator;
+    const level = std.testing.log_level;
+    std.testing.log_level = .err; // the non-bool's warning is expected (#62)
+    defer std.testing.log_level = level;
+    var c = try Config.parse(gpa, "{}", "config.json");
+    defer c.deinit();
+    for (0..Options.chrome_keys.len) |i| try std.testing.expect(c.options.chromeAt(i));
+    var d = try Config.parse(gpa, "{ \"activity_bar\": false, \"layout.title_buttons\": false, \"scm.counts\": false, \"tabs\": 3 }", "config.json");
+    defer d.deinit();
+    try std.testing.expect(!d.options.chrome.activity_bar);
+    try std.testing.expect(!d.options.chrome.title_buttons);
+    try std.testing.expect(!d.options.chrome.scm_counts);
+    try std.testing.expect(d.options.chrome.tabs);
+    try std.testing.expect(d.from.chrome[Options.chromeIndex("activity_bar").?] != null);
+    try std.testing.expectEqual(null, d.from.chrome[Options.chromeIndex("tabs").?]);
+    // `set_option` takes the key or the field.
+    var o: Options = .{};
+    try o.set("editor.title_actions", .{ .bool = false });
+    try o.set("explorer_tools", .{ .bool = false });
+    try std.testing.expect(!o.chrome.title_actions and !o.chrome.explorer_tools);
+    try std.testing.expectError(error.BadValue, o.set("menu_bar", .{ .integer = 1 }));
+    // The field name isn't config.json's key for a dotted one.
+    try std.testing.expect(!isGated("layout.title_buttons"));
 }

@@ -24,6 +24,7 @@ copy_breadcrumbs_path	Copy Breadcrumbs Path
 copy_file	Copy File
 copy_path	Copy Path
 copy_relative_path	Copy Relative Path
+customize_layout	Customize Layout…
 cut_file	Cut File
 debug_evaluate	Evaluate in Debug Console…
 delete	Delete Left
@@ -168,24 +169,33 @@ switch_tab_back	Switch to Least Recently Used Tab
 switch_worktree	Switch Worktree…
 sync	Git: Sync
 title_case	Title Case
+toggle_activity_bar	Toggle Activity Bar
 toggle_block_comment	Toggle Block Comment
 toggle_breakpoint	Toggle Breakpoint
 toggle_composer	Toggle Composer
 toggle_conceal	Toggle Concealed Values
+toggle_customize_button	Toggle Customize Layout Button
 toggle_debug_console	Toggle Debug Console
+toggle_editor_title_actions	Toggle Editor Title Actions
 toggle_explorer	Toggle Explorer
+toggle_explorer_tools	Toggle Explorer Header Tools
 toggle_line_comment	Toggle Line Comment
 toggle_maximized_panel	Toggle Maximized Panel
+toggle_menu_bar	Toggle Menu Bar
 toggle_outline	Toggle Outline
 toggle_output	Toggle Output
 toggle_panel	Toggle Panel
 toggle_pin_tab	Pin or Unpin Tab
 toggle_problems	Toggle Problems
 toggle_run_and_debug	Toggle Run and Debug
+toggle_scm_counts	Toggle Source Control Counts
 toggle_secondary_side_bar	Toggle Secondary Side Bar
 toggle_source_control	Toggle Source Control
+toggle_status_bar	Toggle Status Bar
 toggle_tab_moves_focus	Toggle Tab Key Moves Focus
+toggle_tabs	Toggle Tabs
 toggle_terminal	View: Toggle Terminal
+toggle_title_buttons	Toggle Layout Buttons
 trigger_completion	Trigger Suggest
 trigger_signature_help	Show Signature Help
 trim_selections	Trim Selections

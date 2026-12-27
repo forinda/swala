@@ -46,7 +46,8 @@ fn conflictsIn(v: *View, o: *Files.Open) usize {
 }
 
 pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
-    if (v.files == null or f.faces.len == 0) return 0;
+    // Hidden (`tabs`, #533): the title names the file shown.
+    if (v.files == null or f.faces.len == 0 or !v.options.chrome.tabs) return 0;
     return zui.widgets.controlHeight(f);
 }
 

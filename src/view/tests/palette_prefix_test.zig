@@ -276,6 +276,7 @@ test "#347 (#556 review): Go to Line's line shown in its own group only: another
     try h.frame();
     const groups = @import("../groups.zig");
     try testing.expect(try groups.split(&h.view));
+    h.view.group_focus = true; // as Split Right does: the keys to the new group
     try h.frame();
     h.key(.g, .{ .ctrl = true });
     try h.frame();

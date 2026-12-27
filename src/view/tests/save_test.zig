@@ -454,7 +454,8 @@ test "#60: in the smallest window the dialog's buttons stay inside it" {
     try h.frame();
     var buttons: usize = 0;
     for (h.ui.semantics) |n| if (n.role == .button) {
-        buttons += 1;
+        // The dialog's; the window's own buttons (#533) still inside it.
+        buttons += @intFromBool(std.mem.eql(u8, n.label, "Save") or std.mem.eql(u8, n.label, "Discard") or std.mem.eql(u8, n.label, "Cancel"));
         try std.testing.expect(n.bounds.x >= 0 and n.bounds.x + n.bounds.w <= 240);
         try std.testing.expect(n.bounds.y >= 0 and n.bounds.y + n.bounds.h <= 120);
     };

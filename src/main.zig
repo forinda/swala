@@ -1662,6 +1662,31 @@ const App = struct {
         try app.view.build(f);
         app.saveDiffLayout();
         app.savePanelPosition();
+        app.saveChrome();
+    }
+
+    /// The window's pieces toggled (#533): each written to the user's
+    /// config.json. One a folder sets for itself is written for other
+    /// folders and goes back to the folder's, said.
+    fn saveChrome(app: *App) void {
+        const Options = configMod.Options;
+        const toggled = app.view.chrome_toggled;
+        if (toggled == 0) return;
+        app.view.chrome_toggled = 0;
+        for (Options.chrome_keys, 0..) |k, i| if (toggled & (@as(u32, 1) << @intCast(i)) != 0) {
+            const on = app.view.options.chromeAt(i);
+            @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, k[1], if (on) "true" else "false") catch |e| {
+                std.log.scoped(.swala).warn("{s} not written: {t}", .{ k[1], e });
+                // Kept for this run (another file shown copies the config's in).
+                if (!layoutAbove(app.config.from.chrome[i])) app.config.options.setChrome(i, on);
+                app.view.say(.warning, "{s} changed until swala closes: config.json couldn't be written ({t}).", .{ k[1], e });
+                continue;
+            };
+            if (layoutAbove(app.config.from.chrome[i])) {
+                app.view.options.setChrome(i, app.config.options.chromeAt(i));
+                app.view.say(.info, "This folder sets its own {s}: written for other folders.", .{k[1]});
+            } else app.config.options.setChrome(i, on);
+        };
     }
 
     /// `move_panel` moved the panel (#495): kept as `panel.position` in
@@ -2365,6 +2390,36 @@ test "the app applies config.json's options for the document's language" {
     try std.testing.expectEqual(8, view.options.tab_width);
 }
 
+test "a piece of the window toggled (#533) is written to the user's config.json and in force; one a folder sets goes back, said" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    const i = configMod.Options.chromeIndex("layout.title_buttons").?;
+    view.toggleChrome(i);
+    app.saveChrome();
+    try std.testing.expect(!view.options.chrome.title_buttons);
+    try std.testing.expect(!config.options.chrome.title_buttons);
+    try std.testing.expectEqual(0, view.chrome_toggled);
+    var buf: [256]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"layout.title_buttons\": false") != null);
+    // A folder's own value wins: written for other folders, said.
+    config.from.chrome[i] = .project;
+    view.toggleChrome(i);
+    app.saveChrome();
+    try std.testing.expect(!view.options.chrome.title_buttons);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "written for other folders") != null);
+}
+
 test "the diff layout picked is in force at once, before config.json is read again (#469)" {
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2772,8 +2827,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // its write (#515), reopening a session (#517); a terminal in a
     // folder, cut, copy, paste, rename and delete of files (#531); the
     // TypeScript version, which picks a program (#537); a new window and
-    // a folder in one, which start swala again (#552).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2, gated);
+    // a folder in one, which start swala again (#552); the window's nine
+    // pieces, written to the user's config.json (#533).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {

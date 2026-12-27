@@ -109,6 +109,8 @@ pub const menus = [_]Menu{
         act("Debug Console", .toggle_debug_console),
         act("Terminal", .toggle_terminal),
         sep,
+        act("Customize Layout…", .customize_layout),
+        sep,
         act("Color Theme…", .select_theme),
     } },
     .{ .title = "&Go", .items = &.{
