@@ -2144,7 +2144,12 @@ pub const View = struct {
         v.trailing = null;
         v.editor.run(Buffer.local, cmd) catch |err| switch (err) {
             error.Conflict => log.info("{t}: someone else changed that text since; skipped", .{cmd}),
-            else => |e| return e,
+            // A refusal (#557 review: a comment toggle with no marker)
+            // said, not passed out of the frame.
+            else => |e| {
+                const why = Editor.refusal(e) orelse return e;
+                _ = v.toasts.show(why, .{});
+            },
         };
     }
 

@@ -268,6 +268,8 @@ pub const Vim = struct {
                         v.mode = .visual_line;
                         return v.visualOp(e, author, .comment);
                     }
+                    // `gcgc`: as `gcc`.
+                    if (v.op == .comment) return v.lines(e, author, .comment);
                     if (v.op != null) {
                         try v.done(false);
                         return .none;
@@ -668,8 +670,26 @@ pub const Vim = struct {
             .comment => {
                 // Each range's lines, through the editor's toggle.
                 const s = try e.selectionsOf(author);
-                try s.setAll(b, merged);
-                try e.run(author, .{ .toggle_line_comment = .{} });
+                // A motion that went nowhere comments nothing (#557 review).
+                var kept: usize = 0;
+                for (merged) |rg| if (rg[1] > rg[0]) {
+                    merged[kept] = rg;
+                    kept += 1;
+                };
+                if (kept == 0) {
+                    try v.done(false);
+                    return effect;
+                }
+                const carets = try v.gpa.alloc(usize, kept);
+                defer v.gpa.free(carets);
+                for (carets, merged[0..kept]) |*c, rg| c.* = rg[0];
+                try s.setAll(b, merged[0..kept]);
+                e.run(author, .{ .toggle_line_comment = .{} }) catch |err| {
+                    // Refused: the carets back, nothing pending.
+                    try setCarets(e, author, carets);
+                    try v.done(false);
+                    return err;
+                };
                 const to = try v.gpa.alloc(usize, s.list.items.len);
                 defer v.gpa.free(to);
                 // Each caret on its first line's text, past the marker.
@@ -1427,6 +1447,9 @@ test "vim (#557): gc comments over a motion, gcc lines, with counts, in visual m
     try check("a\nb\nc\n", 0, "Vjgc", "// a\n// b\nc\n", 3);
     try check("  // a\nb\n", 0, "gcc", "  a\nb\n", 2);
     try check("a\nb\n", 0, "gccu", "a\nb\n", 0);
+    // #557 review: a motion that goes nowhere comments nothing; gcgc is gcc.
+    try check("a\nb\n", 0, "gch", "a\nb\n", 0);
+    try check("a\nb\n", 0, "gcgc", "// a\nb\n", 3);
 }
 
 test "vim (#144): visual and visual line: motions extend, operators act on the selection; Escape leaves" {
