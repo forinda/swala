@@ -71,7 +71,7 @@ sets for now (formatters and linters come later):
         "highlights": "queries/highlights.scm", // in the plugin's folder
         "injections": "queries/injections.scm", // optional
         "later_wins": true,                     // nvim-treesitter's queries: the last pattern wins
-        "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } },
+        "lexer": { "line_comments": ["//"], "block_comments": ["/*", "*/"], "quotes": ["\"", "'"], "numbers": true } },
       { "name": "dotenv", "file_types": [".env"], "files": [".env", ".env.*"],  // a name and a *: a prefix
         "lexer": { "line_comments": ["#"], "quotes": ["\"", "'"], "interpolate": ["\""], // $VAR in "…"
                    "keywords": ["export"], "key_value": "=", "variables": "$",
@@ -80,6 +80,9 @@ sets for now (formatters and linters come later):
   }
 }
 ```
+
+A grammar's `lexer` also gives Toggle Line Comment its marker (the first of `line_comments`) and Toggle Block Comment
+its `block_comments`, an opening and a closing marker of at most 8 characters each.
 
 An icon set's `globs` are rules tried in order before its maps. Each is gitignore-style over the path from the folder
 open: `*`, `?`, `[a-z]`, `**` for any number of folders. A rule without a `/` matches the name at any depth, a leading

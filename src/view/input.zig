@@ -390,7 +390,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 }
                 // Vim's keys before the keymap's (#144).
                 if (k.pressed and v.options.vim_mode and !textHidden(v)) if (vimKey(v, k)) |in| if (v.vim.takes(in)) {
-                    const effect = try v.vim.feed(v.editor, Buffer.local, in);
+                    const effect = try vimFeed(v, in);
                     if (effect != .pass) {
                         took = true;
                         moved = true;
@@ -420,7 +420,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                 // Vim's normal and visual modes: characters are commands.
                 if (v.options.vim_mode and (v.vim.mode != .insert or v.vim.line_kind != 0)) {
                     var it = (std.unicode.Utf8View.init(t.slice()) catch continue).iterator();
-                    while (it.nextCodepoint()) |c| try vimEffect(v, f, try v.vim.feed(v.editor, Buffer.local, .{ .char = c }));
+                    while (it.nextCodepoint()) |c| try vimEffect(v, f, try vimFeed(v, .{ .char = c }));
                     moved = true;
                     continue;
                 }
@@ -484,6 +484,16 @@ fn vimKey(v: *const View, k: zui.Event.Key) ?@import("../vim.zig").Input {
         .home => .home,
         .end => .end,
         else => null,
+    };
+}
+
+/// A key or character to Vim (#144); a refusal (#557 review: `gc` with
+/// no comment marker) said as a toast, not out of the frame.
+fn vimFeed(v: *View, in: @import("../vim.zig").Input) Editor.Error!@import("../vim.zig").Effect {
+    return v.vim.feed(v.editor, Buffer.local, in) catch |e| {
+        const why = Editor.refusal(e) orelse return e;
+        _ = v.toasts.show(why, .{});
+        return .none;
     };
 }
 

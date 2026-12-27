@@ -1580,6 +1580,11 @@ fn lexerRules(a: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?lexer
             const out = try a.alloc([]const u8, val.array.items.len);
             for (out, val.array.items) |*o, item| o.* = if (item == .string and item.string.len > 0 and item.string.len <= 8 and printable(item.string)) item.string else return null;
             r.line_comments = out;
+        } else if (std.mem.eql(u8, k, "block_comments")) {
+            // #557: an opening and a closing marker.
+            if (val != .array or val.array.items.len != 2) return null;
+            for (val.array.items) |item| if (item != .string or item.string.len == 0 or item.string.len > 8 or !printable(item.string)) return null;
+            r.block_comments = .{ val.array.items[0].string, val.array.items[1].string };
         } else if (std.mem.eql(u8, k, "quotes")) {
             if (val != .array or val.array.items.len > 4) return null;
             const out = try a.alloc(lexer.Rules.Quote, val.array.items.len);
@@ -2819,7 +2824,7 @@ test "grammars (#215): each one's language, its library for this system, and def
     const p = (try parseTest(a, try withGrammars(a,
         \\{ "name": "rust", "names": ["rs"], "file_types": [".rs"], "files": ["Cargo.lock"],
         \\  "highlights": "queries/highlights.scm", "injections": "queries/injections.scm", "later_wins": true,
-        \\  "lexer": { "line_comments": ["//"], "quotes": ["\"", "'"], "numbers": true } },
+        \\  "lexer": { "line_comments": ["//"], "block_comments": ["/*", "*/"], "quotes": ["\"", "'"], "numbers": true } },
         \\{ "name": "ron-lang", "symbol": "tree_sitter_ron2", "highlights": "q/h.scm" }
     ), "rust")).?;
     try testing.expectEqual(2, p.grammars.len);
@@ -2836,6 +2841,7 @@ test "grammars (#215): each one's language, its library for this system, and def
     try testing.expectEqualStrings("/p/rust/queries/highlights.scm", g.highlights);
     try testing.expectEqualStrings("/p/rust/queries/injections.scm", g.injections.?);
     try testing.expectEqualStrings("//", l.lexer.line_comments[0]);
+    try testing.expectEqualStrings("*/", l.lexer.block_comments.?[1]); // #557
     try testing.expectEqual(2, l.lexer.quotes.len);
     try testing.expectEqual('\'', l.lexer.quotes[1].char);
     try testing.expect(l.lexer.numbers);

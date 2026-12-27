@@ -544,6 +544,9 @@ pub const Keymap = struct {
             .{ "ctrl+k u", .{ .command = .{ .upper_case = .{} } } },
             .{ "ctrl+k l", .{ .command = .{ .lower_case = .{} } } },
             .{ "ctrl+k t", .{ .command = .{ .title_case = .{} } } },
+            // Comments (#557).
+            .{ "ctrl+slash", .{ .command = .{ .toggle_line_comment = .{} } } },
+            .{ "shift+alt+a", .{ .command = .{ .toggle_block_comment = .{} } } },
             // Merge conflicts (#429).
             .{ "ctrl+k n", .{ .command = .{ .next_conflict = .{} } } },
             .{ "ctrl+k shift+n", .{ .command = .{ .previous_conflict = .{} } } },
@@ -608,18 +611,23 @@ pub const Keymap = struct {
                 .{ "alt+5", .toggle_run_and_debug },
                 // Go to Implementation there (#496): not the secondary side bar.
                                           .{ "ctrl+alt+b", null },
+                // #557: its block comment.
+                .{ "shift+alt+a", null },                                      .{ "ctrl+shift+slash", .{ .command = .{ .toggle_block_comment = .{} } } },
             },
             // Sublime Text's Linux keymap.
             .sublime => &.{
-                .{ "ctrl+b", null },                                 .{ "ctrl+k ctrl+b", .toggle_explorer },
-                .{ "ctrl+shift+l", null },                           .{ "alt+f3", .{ .command = .{ .select_all_matches = .{} } } },
-                .{ "shift+alt+i", null },                            .{ "ctrl+shift+l", .{ .command = .{ .split_lines = .{} } } },
-                .{ "f8", null },                                     .{ "shift+f8", null },
-                .{ "f4", .{ .command = .{ .next_problem = .{} } } }, .{ "shift+f4", .{ .command = .{ .previous_problem = .{} } } },
-                .{ "ctrl+alt+up", null },                            .{ "alt+shift+up", .{ .command = .{ .add_cursor = .{ .up = true } } } },
-                .{ "ctrl+alt+down", null },                          .{ "alt+shift+down", .{ .command = .{ .add_cursor = .{} } } },
+                .{ "ctrl+b", null },                                                       .{ "ctrl+k ctrl+b", .toggle_explorer },
+                .{ "ctrl+shift+l", null },                                                 .{ "alt+f3", .{ .command = .{ .select_all_matches = .{} } } },
+                .{ "shift+alt+i", null },                                                  .{ "ctrl+shift+l", .{ .command = .{ .split_lines = .{} } } },
+                .{ "f8", null },                                                           .{ "shift+f8", null },
+                .{ "f4", .{ .command = .{ .next_problem = .{} } } },                       .{ "shift+f4", .{ .command = .{ .previous_problem = .{} } } },
+                .{ "ctrl+alt+up", null },                                                  .{ "alt+shift+up", .{ .command = .{ .add_cursor = .{ .up = true } } } },
+                .{ "ctrl+alt+down", null },                                                .{ "alt+shift+down", .{ .command = .{ .add_cursor = .{} } } },
                 // F9 sorts lines there: no key for breakpoints.
                 .{ "f9", null },
+                // #557: its block comment.
+                                                                          .{ "shift+alt+a", null },
+                .{ "ctrl+shift+slash", .{ .command = .{ .toggle_block_comment = .{} } } },
             },
         };
         for (changes) |c| if (c[1]) |a| try bindKnown(&km, c[0], a) else km.unbind(c[0]) catch unreachable;
@@ -795,6 +803,8 @@ test "defaults: the selection commands (#3), next to Ctrl+K Ctrl+I" {
     try testing.expectEqual(Keymap.Result{ .action = .{ .command = .{ .split_lines = .{} } } }, km.press(stroke(.i, .{ .shift = true, .alt = true })));
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("Ctrl+K U", km.shortcut(&buf, "upper_case").?);
+    try testing.expectEqualStrings("Ctrl+Slash", km.shortcut(&buf, "toggle_line_comment").?); // #557
+    try testing.expectEqualStrings("Shift+Alt+A", km.shortcut(&buf, "toggle_block_comment").?);
 }
 
 test "keymap.json layers over the defaults: add, override, unbind" {
@@ -1001,6 +1011,11 @@ test "keymap presets (#143): JetBrains and Sublime Text keys over the VS Code on
     try testing.expectEqualStrings("Alt+F3", sub.shortcut(&buf, "select_all_matches").?);
     try testing.expectEqualStrings("Ctrl+Shift+L", sub.shortcut(&buf, "split_lines").?);
     try testing.expectEqualStrings("F4", sub.shortcut(&buf, "next_problem").?);
+    // #557: both on Ctrl+/ and Ctrl+Shift+/.
+    inline for (.{ &jb, &sub }) |km| {
+        try testing.expectEqualStrings("Ctrl+Slash", km.shortcut(&buf, "toggle_line_comment").?);
+        try testing.expectEqualStrings("Ctrl+Shift+Slash", km.shortcut(&buf, "toggle_block_comment").?);
+    }
     var vs = try Keymap.preset(testing.allocator, .vscode);
     defer vs.deinit();
     var def = try Keymap.default(testing.allocator);

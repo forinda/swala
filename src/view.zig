@@ -2135,9 +2135,9 @@ pub const View = struct {
                 return .{ .selections_before = 0, .selections = 0 };
             },
             else => |e| {
-                if (Editor.summarizes(cmd)) if (Editor.refusal(e)) |why| {
+                if (Editor.refusal(e)) |why| {
                     _ = v.toasts.show(why, .{});
-                };
+                }
                 return e;
             },
         };
@@ -2152,7 +2152,14 @@ pub const View = struct {
         v.trailing = null;
         v.editor.run(Buffer.local, cmd) catch |err| switch (err) {
             error.Conflict => log.info("{t}: someone else changed that text since; skipped", .{cmd}),
-            else => |e| return e,
+            // A comment toggle's refusal (#557 review: no marker) said,
+            // not passed out of the frame; others are their callers' (the
+            // find bar shows its own).
+            else => |e| {
+                const toggles = cmd == .toggle_line_comment or cmd == .toggle_block_comment;
+                const why = (if (toggles) Editor.refusal(e) else null) orelse return e;
+                _ = v.toasts.show(why, .{});
+            },
         };
     }
 

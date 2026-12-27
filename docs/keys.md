@@ -106,6 +106,8 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+K K`, `Ctrl+K Shift+K` | Keep, drop the selections that match (`keep_matching`, `drop_matching`) |
 | `Ctrl+K R` | Replace in the selections (`replace_in_selections`) |
 | `Ctrl+K U`, `Ctrl+K L`, `Ctrl+K T` | Upper, lower, title case (`upper_case`, `lower_case`, `title_case`) |
+| `Ctrl+Slash` | Comment out the lines holding a caret, or uncomment them when all are (`toggle_line_comment`) |
+| `Shift+Alt+A` | Wrap each selection (none: the line) in block comment markers, or unwrap it (`toggle_block_comment`) |
 
 In the find bar: `Enter`/`Shift+Enter` next and previous, `Alt+Enter` select all matches, `Ctrl+Alt+Enter` replace
 all, `Alt+C`/`Alt+W`/`Alt+R` its options, `Escape` back to the text.
@@ -141,6 +143,7 @@ The others change only keys of actions swala has, from each editor's Linux keyma
 | Redo | `Ctrl+Shift+Z` only (not `Ctrl+Y`) | |
 | Toggle breakpoint | `Ctrl+F8` (not `F9`) | none (`F9` sorts lines there): the palette's Toggle Breakpoint |
 | Debugging | start `Shift+F9`, continue `F9`, step over `F8`, into `F7`, out `Shift+F8`, stop `Ctrl+F2`, restart `Ctrl+F5`, Run and Debug `Alt+5` (not VS Code's) | |
+| Block comment | `Ctrl+Shift+Slash` (not `Shift+Alt+A`) | `Ctrl+Shift+Slash` (not `Shift+Alt+A`) |
 | Select all matches | | `Alt+F3` (not `Ctrl+Shift+L`) |
 | Split into lines | | `Ctrl+Shift+L` (not `Shift+Alt+I`) |
 | Add a cursor above, below | | `Alt+Shift+Up`, `Alt+Shift+Down` (not `Ctrl+Alt+Up`, `Ctrl+Alt+Down`) |
@@ -161,6 +164,7 @@ redoes in normal mode.
 | `f` `t` `F` `T` + a character, `;` `,` | To (or just before) it on the line, either way; again, the other way |
 | `%` | The bracket matching the one at or after the caret |
 | `d` `c` `y` `>` `<` + a motion | Delete, change, yank, indent, outdent over it; doubled (`dd`, `yy`, `>>`) whole lines |
+| `gc` + a motion, `gcc` | Comment out its lines, or uncomment them (`toggle_line_comment`); in visual mode, the selection's lines |
 | `x` `X` `D` `C` `s` `S` `Y` | `dl`, `dh`, `d$`, `c$`, `cl`, `cc`, `yy` |
 | `p` `P` | Put after, before; lines go below or above |
 | `"+` | Before a yank or put: the system clipboard |

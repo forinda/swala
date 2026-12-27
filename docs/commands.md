@@ -21,6 +21,8 @@ with its description and a JSON Schema of its arguments.
 | `keep_matching`, `drop_matching` | Keep or drop the selections a `pattern` matches |
 | `replace_in_selections` | Replace a `pattern`'s matches inside the selections (`preview` lists the edits only) |
 | `upper_case`, `lower_case`, `title_case` | Change the selections' case |
+| `toggle_line_comment` | Comment out each line holding a caret or selection with its language's line marker (`//`, `#`) at the block's smallest indentation, blank lines left alone; uncomment them when all already are. A language with block markers only (Markdown, XML) wraps each line's text in them. One undo step |
+| `toggle_block_comment` | Wrap each selection (an empty one: its line's text) in its language's block markers (`/* */`, `<!-- -->`), or unwrap it when it already is (or the markers are just around the selection); the selection stays on its text. A language without markers says so |
 | `trim_selections`, `sort_selections`, `unique_selections`, `reverse_selections` | Trim, sort (`numeric`, `reverse`), deduplicate, reverse |
 | `align_selections`, `rotate_selections`, `number_selections` | Align in a column, rotate the texts (`backward`), number (`start`, `step`, `width`) |
 | `decorate`, `clear_decorations` | Underline or highlight byte ranges from a `source` (with a `message` and a `hint`), or drop them |

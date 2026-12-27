@@ -214,6 +214,8 @@ pub const Files = struct {
         const first = try text.dupe(fs.gpa, 0, @min(text.len(), 256));
         o.language = fs.config.languageFor(path) orelse languages.detect(path, first);
         fs.gpa.free(first);
+        // #557: its comment markers, for the toggle commands.
+        o.doc.editor.comments = if (o.language) |l| .{ .line = if (l.lexer.line_comments.len > 0) l.lexer.line_comments[0] else "", .block = l.lexer.block_comments } else .{};
         o.highlights = if (o.language) |l| .init(fs.gpa, fs.set, l) else null;
         errdefer if (o.highlights) |*h| h.deinit();
         o.background = null;
@@ -298,6 +300,10 @@ test "a file opens once; each keeps its own text and language" {
     try testing.expect(a != b);
     try testing.expectEqual(a, try fs.open("./a.txt"));
     try testing.expectEqual(null, a.syntax());
+    // #557: its language's comment markers, none for plain text.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "c.zig", .data = "" });
+    try testing.expectEqualStrings("//", (try fs.open("c.zig")).doc.editor.comments.line);
+    try testing.expectEqual(0, a.doc.editor.comments.line.len);
     try testing.expectEqualStrings("json", b.languageName().?);
     // Parsed once shown, not when opened (a replace opens many).
     try testing.expectEqual(null, b.syntax().?.background);
@@ -311,7 +317,7 @@ test "a file opens once; each keeps its own text and language" {
     defer testing.allocator.free(t);
     try testing.expectEqualStrings("xplain", t); // the edit stays
     try testing.expectError(error.FileNotFound, fs.open("missing.txt"));
-    try testing.expectEqual(2, fs.list.items.len);
+    try testing.expectEqual(3, fs.list.items.len);
 }
 
 test "one file, however its path is written: relative, absolute, with ./ or .." {
