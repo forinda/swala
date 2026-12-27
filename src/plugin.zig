@@ -688,6 +688,12 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                     warn("{s}/plugin.json: snippets[{d}]: not an object; left out", .{ p.path, i });
                     continue;
                 };
+                // Given but not a string: refused, not taken as global
+                // (#568 review).
+                if (o.get("language")) |x| if (x != .string) {
+                    warn("{s}/plugin.json: snippets[{d}]: language: not a string; left out", .{ p.path, i });
+                    continue;
+                };
                 const lang = str(o, "language");
                 if (lang) |l| if (!@import("snippets.zig").validLanguage(l)) {
                     warn("{s}/plugin.json: snippets[{d}]: language: not a language's name; left out", .{ p.path, i });
@@ -2357,13 +2363,14 @@ test "a manifest's snippets (#558): files inside its folder, by language or glob
         \\    { "path": "snippets/all.code-snippets" },
         \\    { "language": "rust", "path": "../out.json" },
         \\    { "language": "a/b", "path": "x.json" },
+        \\    { "language": 123, "path": "snippets/num.json" },
         \\    "nope" ] } }
     , "rust")).?;
     try testing.expectEqual(2, p.snippets.len);
     try testing.expectEqualStrings("rust", p.snippets[0].language.?);
     try testing.expectEqualStrings("/p/rust/snippets/rust.json", p.snippets[0].path);
     try testing.expectEqual(null, p.snippets[1].language);
-    try testing.expectEqual(before + 3, problems);
+    try testing.expectEqual(before + 4, problems);
 }
 
 test "a manifest's icon sets (#103): an Iconify file inside its folder, and a map; wrong entries left out" {

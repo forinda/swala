@@ -670,33 +670,41 @@ pub const Vim = struct {
             .comment => {
                 // Each range's lines, through the editor's toggle.
                 const s = try e.selectionsOf(author);
-                // A motion that went nowhere comments nothing (#557 review).
+                // The carets as they were: put back on a refusal, and
+                // those whose motion went nowhere kept where they are
+                // (#568 review), followed through the edit by anchors.
+                const before = try v.gpa.alloc(usize, s.list.items.len);
+                defer v.gpa.free(before);
+                for (before, 0..) |*c, i| c.* = s.caret(b, i);
                 var kept: usize = 0;
+                var idle: std.ArrayList(Buffer.Anchor) = .empty;
+                defer {
+                    for (idle.items) |an| b.removeAnchor(an);
+                    idle.deinit(v.gpa);
+                }
                 for (merged) |rg| if (rg[1] > rg[0]) {
                     merged[kept] = rg;
                     kept += 1;
-                };
+                } else try idle.append(v.gpa, try b.addAnchor(rg[0], .right));
                 if (kept == 0) {
                     try v.done(false);
                     return effect;
                 }
-                const carets = try v.gpa.alloc(usize, kept);
-                defer v.gpa.free(carets);
-                for (carets, merged[0..kept]) |*c, rg| c.* = rg[0];
                 try s.setAll(b, merged[0..kept]);
                 e.run(author, .{ .toggle_line_comment = .{} }) catch |err| {
                     // Refused: the carets back, nothing pending.
-                    try setCarets(e, author, carets);
+                    try setCarets(e, author, before);
                     try v.done(false);
                     return err;
                 };
-                const to = try v.gpa.alloc(usize, s.list.items.len);
+                const to = try v.gpa.alloc(usize, s.list.items.len + idle.items.len);
                 defer v.gpa.free(to);
-                // Each caret on its first line's text, past the marker.
-                const m = e.comments.line;
-                for (to, 0..) |*t, i| {
+                // Each caret on its first line's text, past the marker:
+                // the line marker, else the block opener (Markdown, XML).
+                const m = if (e.comments.line.len > 0) e.comments.line else if (e.comments.block) |bl| bl[0] else "";
+                for (to[0..s.list.items.len], 0..) |*t, i| {
                     var p = firstNonBlank(r, r.lineStartAt(s.range(b, i)[0]));
-                    const marked = p + m.len <= r.len() and for (m, 0..) |ch, k| {
+                    const marked = m.len > 0 and p + m.len <= r.len() and for (m, 0..) |ch, k| {
                         if (at(r, p + k) != ch) break false;
                     } else true;
                     if (marked) {
@@ -705,6 +713,7 @@ pub const Vim = struct {
                     }
                     t.* = p;
                 }
+                for (to[s.list.items.len..], idle.items) |*t, an| t.* = b.offset(an);
                 try setCarets(e, author, to);
                 try v.done(true);
             },
@@ -1540,4 +1549,19 @@ test "vim (#144): \"+ yanks to and pastes from the system clipboard; Escape in n
     try r.keys("d<esc>");
     try testing.expectEqual(Effect.none, r.effects.items[r.effects.items.len - 1]);
     try r.expect("one two");
+}
+
+test "vim (#568 review): gc with block markers only puts the caret past the opener; a refusal puts the carets back where they were" {
+    var r: Rig = undefined;
+    try r.init("ab\na--b\n");
+    defer r.deinit();
+    r.e.comments = .{ .line = "", .block = .{ "<!--", "-->" } };
+    try r.e.run(Buffer.local, .{ .select = .{ .tail = 1, .head = 1 } });
+    try r.keys("gcc");
+    try r.expect("<!-- ab -->\na--b\n");
+    try testing.expectEqual(5, try r.caret(0));
+    try r.e.run(Buffer.local, .{ .select = .{ .tail = 14, .head = 14 } });
+    try testing.expectError(error.CommentWouldBreak, r.keys("gcc"));
+    try r.expect("<!-- ab -->\na--b\n");
+    try testing.expectEqual(14, try r.caret(0));
 }

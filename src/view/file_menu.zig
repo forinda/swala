@@ -530,6 +530,7 @@ pub fn follow(v: *View, from: []const u8, to: []const u8) !void {
             v.say(.warning, "{s} moved, but its tab still names the old place (out of memory): Save As to keep its edits.", .{std.fs.path.basename(now)});
             continue;
         };
+        @import("../files.zig").refreshComments(fs, &o.doc);
         if (v.servers) |sv| sv.forget(&o.doc);
         v.breakpoints.rename(old, o.doc.target) catch {};
     }

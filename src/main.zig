@@ -771,6 +771,8 @@ const App = struct {
     /// (looked at once a second: `followSnippets`).
     snippet_set: ?@import("snippets.zig").Set = null,
     snippets_checked_ms: i64 = 0,
+    /// The folder, trust and plugin files the snippet set was read for.
+    snippets_key: u64 = 0,
     /// Plugins changed while config.json didn't read (#298 review): the
     /// settings and servers refreshed once it does.
     plugins_pending: bool = false,
@@ -1589,17 +1591,31 @@ const App = struct {
     /// folder, its trust or the plugins enabled change (#558).
     fn followSnippets(app: *App) !void {
         const snippets = @import("snippets.zig");
-        const now = nowMs(app.io);
-        if (app.snippet_set != null and now - app.snippets_checked_ms < 1000) return;
-        app.snippets_checked_ms = now;
         var files: std.ArrayList(snippets.PluginFile) = .empty;
         defer files.deinit(app.gpa);
         for (app.config.enabled) |p| for (p.snippets) |sf| try files.append(app.gpa, .{ .plugin = p.id, .language = sf.language, .path = sf.path });
+        // What the set is read from but the files' stamps: the folder, its
+        // trust, the plugins' files and their languages. Changed: read
+        // again now, not at the next second (#568 review).
+        var h: std.hash.Wyhash = .init(0);
+        h.update(app.project.root orelse "");
+        h.update(&.{@intFromBool(app.project.trusted)});
+        for (files.items) |pf| {
+            h.update(pf.plugin);
+            h.update(pf.language orelse "\x00");
+            h.update(pf.path);
+        }
+        const key = h.final();
+        const now = nowMs(app.io);
+        const moved = key != app.snippets_key;
+        if (!moved and app.snippet_set != null and now - app.snippets_checked_ms < 1000) return;
+        app.snippets_checked_ms = now;
         const layers = app.layersNow();
-        if (app.snippet_set) |*old| if (!old.stale(app.io, layers, files.items)) return;
+        if (!moved) if (app.snippet_set) |*old| if (!old.stale(app.io, layers, files.items)) return;
         const fresh = try snippets.Set.load(app.gpa, app.io, layers, files.items);
         if (app.snippet_set) |*old| old.deinit();
         app.snippet_set = fresh;
+        app.snippets_key = key;
         app.view.snippet_set = &app.snippet_set.?;
     }
 

@@ -1363,6 +1363,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer sv.client.deinit();
     sv.client.schemas = set.json_schemas;
     if (!s.trusted and set.untrusted_settings != null and set.command.len > 0) sv.untrusted = try s.gpa.dupe(u8, set.command[0]);
+    errdefer if (sv.untrusted) |u| s.gpa.free(u);
     sv.start_hash = try startHash(s.gpa, set);
     // Configured before it's listed: a failure leaves nothing behind.
     try s.configure(sv);
@@ -4581,6 +4582,7 @@ fn newServerOnce(gpa: std.mem.Allocator) !void {
     s.config = &config;
     s.servers = .empty;
     s.schema_waits = .empty;
+    s.trusted = true;
     defer {
         for (s.servers.items) |sv| s.freeServer(sv);
         s.servers.deinit(gpa);

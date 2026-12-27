@@ -94,6 +94,9 @@ pub const Set = struct {
     pub fn load(gpa: std.mem.Allocator, io: Io, layers: []const layers_.Layer, plugin_files: []const PluginFile) error{OutOfMemory}!Set {
         var s: Set = .{ .arena = .init(gpa) };
         errdefer s.arena.deinit();
+        // Stamped before reading: a file changed while it's read leaves
+        // the set stale, not its old text taken as current (#568 review).
+        s.stamp = stampOf(gpa, io, layers, plugin_files);
         // The folder's and the user's, then plugins', then the rest.
         for ([_]bool{ true, false }) |own| {
             if (!own) for (plugin_files) |pf| {
@@ -110,7 +113,6 @@ pub const Set = struct {
                 try s.readLayer(io, l);
             }
         }
-        s.stamp = stampOf(io, layers, plugin_files);
         return s;
     }
 
@@ -119,29 +121,14 @@ pub const Set = struct {
     fn readLayer(s: *Set, io: Io, l: layers_.Layer) error{OutOfMemory}!void {
         var dir = l.dir.openDir(io, "snippets", .{ .iterate = true }) catch return;
         defer dir.close(io);
-        const a = s.arena.allocator();
-        var names: std.ArrayList([]const u8) = .empty;
-        var it = dir.iterate();
-        var seen: usize = 0;
-        while (it.next(io) catch null) |e| {
-            seen += 1;
-            if (seen > 16 * max_files) break; // as `stampOf`
-            if (e.kind != .file) continue;
-            if (!std.mem.endsWith(u8, e.name, ".json") and !std.mem.endsWith(u8, e.name, ".code-snippets")) continue;
-            try names.append(a, try a.dupe(u8, e.name));
-        }
-        std.mem.sort([]const u8, names.items, {}, struct {
-            fn lt(_: void, x: []const u8, y: []const u8) bool {
-                return std.mem.order(u8, x, y) == .lt;
-            }
-        }.lt);
+        const names = try fileNames(s.arena.allocator(), io, dir);
         const source: Source = switch (l.kind) {
             .project => .folder,
             .user => .user,
             .machine => .machine,
             .shipped => .shipped,
         };
-        for (names.items) |n| {
+        for (names) |n| {
             const language: ?[]const u8 = if (std.mem.eql(u8, n, "global.json") or std.mem.endsWith(u8, n, ".code-snippets")) null else n[0 .. n.len - ".json".len];
             if (language) |lang| if (!validLanguage(lang)) {
                 log.warn("{s}/snippets/{s}: not a language's name; left out", .{ l.path, n });
@@ -199,20 +186,23 @@ pub const Set = struct {
                 return;
             }
             const name = e.key_ptr.*;
-            if (try entry(a, path, name, e.value_ptr.*, origin)) |sn| {
-                // A name taken in its language already: the first kept.
-                const clash = for (s.list.items) |old| {
-                    if (std.mem.eql(u8, old.name, sn.name) and eqlOpt(old.language, sn.language)) break true;
-                } else false;
-                if (!clash) try s.list.append(a, sn);
-            }
+            // All kept, most specific first: a name taken twice is
+            // settled per language where it's offered (#568 review: a
+            // global one scoped elsewhere doesn't hide another).
+            if (try entry(a, path, name, e.value_ptr.*, origin)) |sn| try s.list.append(a, sn);
         }
     }
 
     /// The snippets offered in a file of the language named `names`
     /// (none: plain text, the global ones only).
+    /// A name offered twice there: the first (most specific) only.
     pub fn forLanguage(s: *const Set, gpa: std.mem.Allocator, names: []const []const u8, out: *std.ArrayList(*const Snippet)) error{OutOfMemory}!void {
-        for (s.list.items) |*sn| if (sn.offeredIn(names)) try out.append(gpa, sn);
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        defer seen.deinit(gpa);
+        for (s.list.items) |*sn| if (sn.offeredIn(names)) {
+            const got = try seen.getOrPut(gpa, sn.name);
+            if (!got.found_existing) try out.append(gpa, sn);
+        };
     }
 
     /// The snippet named `name` offered there.
@@ -224,13 +214,37 @@ pub const Set = struct {
     /// Whether the files `load` read changed (one came or went, a time
     /// or size moved, a folder's trust): each only `stat`ed.
     pub fn stale(s: *const Set, io: Io, layers: []const layers_.Layer, plugin_files: []const PluginFile) bool {
-        return stampOf(io, layers, plugin_files) != s.stamp;
+        return stampOf(s.arena.child_allocator, io, layers, plugin_files) != s.stamp;
     }
 };
 
+/// A layer's `snippets/` files `load` reads, sorted by name; `stampOf`
+/// stamps the same ones (#568 review).
+fn fileNames(a: std.mem.Allocator, io: Io, dir: Io.Dir) error{OutOfMemory}![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    var seen: usize = 0;
+    while (it.next(io) catch null) |e| {
+        // A folder of many other files looked at only so far.
+        seen += 1;
+        if (seen > 16 * max_files) break;
+        if (e.kind != .file) continue;
+        if (!std.mem.endsWith(u8, e.name, ".json") and !std.mem.endsWith(u8, e.name, ".code-snippets")) continue;
+        try names.append(a, try a.dupe(u8, e.name));
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.order(u8, x, y) == .lt;
+        }
+    }.lt);
+    return names.items;
+}
+
 /// The files `load` reads, by path, time and size, hashed: in its
-/// order and within its `max_files`.
-pub fn stampOf(io: Io, layers: []const layers_.Layer, plugin_files: []const PluginFile) u64 {
+/// order and within its `max_files`. Out of memory: a stamp no set has.
+pub fn stampOf(gpa: std.mem.Allocator, io: Io, layers: []const layers_.Layer, plugin_files: []const PluginFile) u64 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
     var h: std.hash.Wyhash = .init(0);
     var files: usize = 0;
     for ([_]bool{ true, false }) |own| {
@@ -244,16 +258,8 @@ pub fn stampOf(io: Io, layers: []const layers_.Layer, plugin_files: []const Plug
             h.update(l.path);
             var dir = l.dir.openDir(io, "snippets", .{ .iterate = true }) catch continue;
             defer dir.close(io);
-            var it = dir.iterate();
-            var seen: usize = 0;
-            while (it.next(io) catch null) |e| {
-                // A folder of many other files looked at only so far.
-                seen += 1;
-                if (seen > 16 * max_files) break;
-                if (e.kind != .file) continue;
-                if (!std.mem.endsWith(u8, e.name, ".json") and !std.mem.endsWith(u8, e.name, ".code-snippets")) continue;
-                stampFile(io, dir, e.name, &h, &files);
-            }
+            const names = fileNames(arena.allocator(), io, dir) catch return 0;
+            for (names) |n| stampFile(io, dir, n, &h, &files);
         }
     }
     return h.final();
@@ -266,11 +272,6 @@ fn stampFile(io: Io, dir: Io.Dir, path: []const u8, h: *std.hash.Wyhash, files: 
     h.update(path);
     h.update(std.mem.asBytes(&st.mtime.nanoseconds));
     h.update(std.mem.asBytes(&st.size));
-}
-
-fn eqlOpt(x: ?[]const u8, y: ?[]const u8) bool {
-    if (x == null or y == null) return x == null and y == null;
-    return std.mem.eql(u8, x.?, y.?);
 }
 
 fn printable(t: []const u8) bool {
@@ -455,4 +456,38 @@ test "snippets (#558): entries that don't read left out alone; limits" {
     try testing.expectEqual(0, s.list.items[0].prefixes.len);
     try testing.expect(!validLanguage("../x"));
     try testing.expect(validLanguage("c++"));
+}
+
+test "snippets (#568 review): one name in two globals scoped apart both offered; past max_files the stamp follows what's read" {
+    const was = quiet();
+    defer testing.log_level = was;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "user/snippets");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/snippets/a.code-snippets", .data =
+        \\{ "Main": { "prefix": "main", "body": "py", "scope": "python" } }
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/snippets/b.code-snippets", .data =
+        \\{ "Main": { "prefix": "main", "body": "zig", "scope": "zig" } }
+    });
+    var user = try tmp.dir.openDir(testing.io, "user", .{});
+    defer user.close(testing.io);
+    const layers: []const layers_.Layer = &.{.{ .dir = user, .path = "user", .kind = .user }};
+    {
+        var s = try Set.load(testing.allocator, testing.io, layers, &.{});
+        defer s.deinit();
+        try testing.expectEqualStrings("zig", s.byName(&.{"zig"}, "Main").?.body);
+        try testing.expectEqualStrings("py", s.byName(&.{"python"}, "Main").?.body);
+    }
+    // More files than are read: the stamp is of the first ones by name.
+    for (0..max_files + 4) |i| {
+        var name: [32]u8 = undefined;
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&name, "user/snippets/l{d:0>3}.json", .{i}), .data = "{}" });
+    }
+    var s = try Set.load(testing.allocator, testing.io, layers, &.{});
+    defer s.deinit();
+    try testing.expect(!s.stale(testing.io, layers, &.{}));
+    // `a.code-snippets` sorts first: read, so stamped.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "user/snippets/a.code-snippets", .data = "{ }" });
+    try testing.expect(s.stale(testing.io, layers, &.{}));
 }

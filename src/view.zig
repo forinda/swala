@@ -1852,7 +1852,9 @@ pub const View = struct {
                         if (v.explorer.naming) |*n| n.why = why;
                     } else {
                         v.explorer.cancelNew(v.editor.gpa);
-                        v.explorer.focus_list = true;
+                        // Enter's: the tree again; the focus gone elsewhere
+                        // stays there (#568 review).
+                        if (!w.left) v.explorer.focus_list = true;
                     }
                 }
             }
@@ -2165,11 +2167,12 @@ pub const View = struct {
         v.trailing = null;
         v.editor.run(Buffer.local, cmd) catch |err| switch (err) {
             error.Conflict => log.info("{t}: someone else changed that text since; skipped", .{cmd}),
-            // A comment toggle's refusal (#557 review: no marker) said,
-            // not passed out of the frame; others are their callers' (the
-            // find bar shows its own).
+            // A comment toggle's refusal (#557 review: no marker) or a
+            // snippet's (#568 review: too large) said, not passed out of
+            // the frame; others are their callers' (the find bar shows its
+            // own).
             else => |e| {
-                const toggles = cmd == .toggle_line_comment or cmd == .toggle_block_comment;
+                const toggles = cmd == .toggle_line_comment or cmd == .toggle_block_comment or cmd == .expand_snippet;
                 const why = (if (toggles) Editor.refusal(e) else null) orelse return e;
                 _ = v.toasts.show(why, .{});
             },

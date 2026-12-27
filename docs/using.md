@@ -233,7 +233,9 @@ Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (
 runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
 packages. In a folder you don't trust, set `"zig": null` first. TypeScript and JavaScript files there run swala's own
 TypeScript, not the project's `node_modules/typescript` (the status bar says "swala's (the folder isn't trusted)"):
-trusting the folder starts them again on the project's, or the version Select TypeScript Version… picked. A server that stops is started again after a few
+trusting the folder starts them again on the project's (or swala's when the project has none), or the version Select
+TypeScript Version… picked. That holds for the typescript plugin's servers; a `language_servers` entry of your own
+with its own `command` replaces them, and runs as you set it. A server that stops is started again after a few
 seconds, up to five times in three minutes. At most 8 run at once.
 
 ### Completion

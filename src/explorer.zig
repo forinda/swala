@@ -78,7 +78,7 @@ pub const Explorer = struct {
     /// Rename's field submitted (#531): the path and the new name, for
     /// the view to do (`file_menu.renamed`), the field left open until
     /// it's done or refused (`Naming.why`).
-    rename_wanted: ?struct { from: []const u8, name: []const u8 } = null,
+    rename_wanted: ?struct { from: []const u8, name: []const u8, left: bool = false } = null,
     /// Whether the tree had the keys when last built (#531: a command
     /// acts on its selected row then).
     has_keys: bool = false,
@@ -394,7 +394,7 @@ pub const Explorer = struct {
             e.focus_list = true;
         } else if (submitted and n.renaming) {
             n.why = @import("file_ops.zig").refusal(n.text.items);
-            if (n.why == null) e.rename_wanted = .{ .from = n.parent.items, .name = n.text.items };
+            if (n.why == null) e.rename_wanted = .{ .from = n.parent.items, .name = n.text.items, .left = left };
         } else if (submitted) {
             n.why = refusal(n.text.items);
             if (n.why == null) if (io) |io_| {

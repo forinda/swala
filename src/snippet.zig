@@ -301,7 +301,8 @@ fn isNameStart(c: u8) bool {
 /// expansion. `TooLarge` past what `budget` has left; what's spent taken
 /// from it.
 pub fn expand(a: std.mem.Allocator, p: Parsed, vars: Vars, indent: []const u8, budget: *Budget) error{ OutOfMemory, TooLarge }!Expanded {
-    var x: Expander = .{ .a = a, .vars = vars, .indent = indent, .budget = budget.bytes, .steps = budget.steps };
+    // At most `max_output` a place, whatever the others leave (#568 review).
+    var x: Expander = .{ .a = a, .vars = vars, .indent = indent, .budget = @min(budget.bytes, max_output), .steps = budget.steps };
     findDefaults(p.pieces, &x.defaults);
     try x.walk(p.pieces, null, true);
     budget.bytes -= x.out.items.len;
@@ -378,7 +379,10 @@ const Expander = struct {
                     x.active.set(st.number);
                     defer if (!was) x.active.unset(st.number);
                     try x.walk(st.default, st.number, record);
-                } else if (x.defaults[st.number]) |d| if (x.mirroring < max_depth and !x.active.isSet(st.number)) {
+                } else if (x.defaults[st.number]) |d| if (!x.active.isSet(st.number)) {
+                    // A chain of mirrors deeper than that: refused, not
+                    // left empty here and whole there (#568 review).
+                    if (x.mirroring >= max_depth) return error.TooLarge;
                     x.mirroring += 1;
                     x.active.set(st.number);
                     defer {
@@ -530,6 +534,13 @@ test "snippet (#558 review): mirrors nested to blow up, and a long indentation, 
     // A stop holding mirrors of itself: written once, not again inside.
     const self = try run(a, "${1:a$1$1}", .{}, "");
     try testing.expectEqualStrings("a", self.text);
+    // A chain of mirrors past `max_depth`: refused, not half filled in.
+    try testing.expectError(error.TooLarge, run(a, "$1|${1:$2}${2:$3}${3:$4}${4:$5}${5:$6}${6:$7}${7:$8}${8:$9}${9:x}", .{}, ""));
+    // One place past `max_output`, though the budget for two has room.
+    var two: Budget = .{ .bytes = 2 * max_output, .steps = max_steps };
+    const wide = try a.alloc(u8, max_output + max_output / 2);
+    @memset(wide, 's');
+    try testing.expectError(error.TooLarge, expand(a, try parse(a, "[$TM_SELECTED_TEXT]", &d), .{ .selected = wide }, "", &two));
     const lines = try a.alloc(u8, 60_000);
     @memset(lines, '\n');
     budget = .one();

@@ -215,7 +215,7 @@ pub const Files = struct {
         o.language = fs.config.languageFor(path) orelse languages.detect(path, first);
         fs.gpa.free(first);
         // #557: its comment markers, for the toggle commands.
-        o.doc.editor.comments = if (o.language) |l| .{ .line = if (l.lexer.line_comments.len > 0) l.lexer.line_comments[0] else "", .block = l.lexer.block_comments } else .{};
+        o.doc.editor.comments = commentsOf(o.language);
         o.highlights = if (o.language) |l| .init(fs.gpa, fs.set, l) else null;
         errdefer if (o.highlights) |*h| h.deinit();
         o.background = null;
@@ -262,6 +262,24 @@ fn under(base: []const u8, path: []const u8) ?[]const u8 {
     while (b.len > 0 and std.fs.path.isSep(b[b.len - 1])) b.len -= 1;
     if (path.len > b.len and std.mem.startsWith(u8, path, b) and std.fs.path.isSep(path[b.len])) return path[b.len + 1 ..];
     return null;
+}
+
+/// A language's comment markers (#557); none for plain text.
+fn commentsOf(language: ?*const languages.Language) @import("Editor.zig").Comments {
+    const l = language orelse return .{};
+    return .{ .line = if (l.lexer.line_comments.len > 0) l.lexer.line_comments[0] else "", .block = l.lexer.block_comments };
+}
+
+/// `doc`'s comment markers worked out again from its path, after Save
+/// As or a rename (#568 review: an untitled file saved as `a.zig` has
+/// Zig's, a renamed one the new name's).
+// ponytail: only the markers; its highlighting keeps the language it
+// was opened with until it's opened again.
+pub fn refreshComments(fs: *Files, doc: *Document) void {
+    const text = &doc.editor.buffer.text;
+    var head: [256]u8 = undefined;
+    const first = text.copy(0, head[0..@min(head.len, text.len())]);
+    doc.editor.comments = commentsOf(fs.config.languageFor(doc.target) orelse languages.detect(doc.target, first));
 }
 
 test "a path under a folder, at the platform's separators" {
@@ -367,6 +385,11 @@ test "an untitled document is open but no file; saved as one, it is that file" {
     try u.doc.saveAs("notes.txt");
     try testing.expectEqual(u, fs.find("notes.txt").?);
     try testing.expectEqual(u, try fs.open("./notes.txt")); // not opened twice
+    // Saved as a Zig file (#568 review): Zig's comment markers.
+    try testing.expectEqualStrings("", u.doc.editor.comments.line);
+    try u.doc.saveAs("a.zig");
+    refreshComments(&fs, &u.doc);
+    try testing.expectEqualStrings("//", u.doc.editor.comments.line);
 }
 
 test "openAll opens each file named, in order, and lists those it couldn't" {

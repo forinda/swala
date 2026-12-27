@@ -31,7 +31,8 @@ pub const Pending = struct {
     since_ms: i64 = 0,
     doc: ?*const @import("../Document.zig"),
     changes: usize,
-    caret: usize,
+    /// Every selection as it was (`selectionsHash`).
+    selections: u64,
 };
 
 /// How long a snippet waits for the clipboard before using
@@ -82,7 +83,7 @@ pub fn expandWith(v: *View, f: ?*zui.Ui.Frame, body: []const u8, back: usize, ex
         for (kept, extra) |*k, x| k.* = .{ .from = x.from, .to = x.to, .text = try pal.dupe(u8, x.text) };
         const kept_body = try pal.dupe(u8, body);
         // The arena copied last: it holds what was allocated above.
-        v.snippet_pending = .{ .arena = pa, .body = kept_body, .back = back, .extra = kept, .asked = f != null, .since_ms = if (f) |fr| fr.time_ms else 0, .doc = v.document, .changes = v.editor.buffer.changes, .caret = caretOf(v) };
+        v.snippet_pending = .{ .arena = pa, .body = kept_body, .back = back, .extra = kept, .asked = f != null, .since_ms = if (f) |fr| fr.time_ms else 0, .doc = v.document, .changes = v.editor.buffer.changes, .selections = selectionsHash(v) };
         if (f) |fr| fr.redrawIn(wait_ms);
         return;
     }
@@ -91,6 +92,21 @@ pub fn expandWith(v: *View, f: ?*zui.Ui.Frame, body: []const u8, back: usize, ex
 
 fn caretOf(v: *View) usize {
     return (v.editor.selectionsOf(Buffer.local) catch return 0).caret(&v.editor.buffer, 0);
+}
+
+/// Every selection's ends, hashed: whether any moved (#568 review).
+fn selectionsHash(v: *View) u64 {
+    const s = v.editor.selectionsOf(Buffer.local) catch return 0;
+    var h: std.hash.Wyhash = .init(0);
+    h.update(std.mem.asBytes(&s.list.items.len));
+    for (0..s.list.items.len) |i| {
+        const r = s.range(&v.editor.buffer, i);
+        h.update(std.mem.asBytes(&r[0]));
+        h.update(std.mem.asBytes(&r[1]));
+        const c = s.caret(&v.editor.buffer, i);
+        h.update(std.mem.asBytes(&c));
+    }
+    return h.final();
 }
 
 /// Each frame: a snippet waiting for the clipboard asks for it (one
@@ -113,7 +129,7 @@ pub fn pasted(v: *View, text: ?[]const u8) Editor.Error!bool {
     var p = v.snippet_pending orelse return false;
     v.snippet_pending = null;
     defer p.arena.deinit();
-    if (v.document != p.doc or v.editor.buffer.changes != p.changes or caretOf(v) != p.caret) {
+    if (v.document != p.doc or v.editor.buffer.changes != p.changes or selectionsHash(v) != p.selections) {
         _ = v.toasts.show("Snippet not put in: the text changed while the clipboard was read", .{});
         return true;
     }
@@ -169,19 +185,23 @@ pub fn key(v: *View, k: zui.Event.Key) Editor.Error!bool {
 /// null otherwise.
 pub fn where(v: *View, buf: []u8) ?[]const u8 {
     const caret = caretOf(v);
+    // Each group's text asks with its own editor: only the one it was
+    // said for hears it end (#568 review).
+    const owner = @intFromPtr(v.editor);
     if (snippet_session.of(v.editor, Buffer.local)) |se| {
-        v.snippet_said = .{ .on = true, .caret = caret };
+        v.snippet_said = .{ .on = true, .caret = caret, .key = owner };
         const p = se.place();
         return std.fmt.bufPrint(buf, "Snippet, tab stop {d} of {d}", .{ p.stop, p.of }) catch null;
     }
-    if (v.snippet_said.on) v.snippet_said = .{ .on = false, .done = true, .caret = caret };
+    if (v.snippet_said.key != owner) return null;
+    if (v.snippet_said.on) v.snippet_said = .{ .on = false, .done = true, .caret = caret, .key = owner };
     if (v.snippet_said.done and v.snippet_said.caret == caret) return "Snippet done";
     v.snippet_said.done = false;
     return null;
 }
 
 /// What the text's node last said of a snippet (`where`).
-pub const Said = struct { on: bool = false, done: bool = false, caret: usize = 0 };
+pub const Said = struct { on: bool = false, done: bool = false, caret: usize = 0, key: usize = 0 };
 
 /// `insert_snippet` by `name` among those offered; false: none is.
 pub fn insertNamed(v: *View, f: ?*zui.Ui.Frame, name: []const u8) Editor.Error!bool {
@@ -203,6 +223,7 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !void {
     }
     const none = "No snippets here: add them in ~/.config/swala/snippets/ (<language>.json or global.json)";
     const chosen = try zui.widgets.palette(f, @import("../view.zig").palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items, .{ .label = if (items.len == 0) none else "Insert Snippet", .placeholder = if (items.len == 0) none else "Insert a snippet", .return_focus = v.palette_return }) orelse return;
+    if (@import("input.zig").textHidden(v)) return; // #568 review
     try expand(v, f, list.items[chosen].body, 0);
 }
 

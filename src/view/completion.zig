@@ -47,6 +47,9 @@ pub const State = struct {
     server: bool = false,
     /// The candidates shown last frame, best first: what the keys act on.
     shown: std.ArrayList(u32) = .empty,
+    /// The snippets' first index when `shown` was ranked: a server's
+    /// answer since moves them (#568 review), the rows keep theirs.
+    shown_base: usize = 0,
     words_arena: ?std.heap.ArenaAllocator = null,
     words: []const []const u8 = &.{},
     /// The query the rows were ranked for: a new one selects the first.
@@ -292,6 +295,7 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
     s.shown.clearRetainingCapacity();
     try s.shown.ensureTotalCapacity(v.editor.gpa, n);
     for (ranked[0..n]) |k| s.shown.appendAssumeCapacity(@intCast(k));
+    s.shown_base = cands.base();
     const hash = std.hash.Wyhash.hash(@intFromBool(s.server), query);
     if (hash != s.query_hash) s.selected = 0;
     s.query_hash = hash;
@@ -371,7 +375,7 @@ pub fn json(v: *View, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const rows = try arena.alloc(Row, s.shown.items.len);
     const items: []const Servers.Completion.Item = if (s.server) if (v.servers) |sv| sv.completion.items else &.{} else &.{};
     var n: usize = 0;
-    const base = if (s.server) items.len else s.words.len;
+    const base = s.shown_base;
     for (s.shown.items) |k| {
         if (k >= base) {
             if (k - base >= s.snips.len) continue;
@@ -407,7 +411,7 @@ pub fn accept(v: *View, row: usize) Editor.Error!void {
     var edits: std.ArrayList(Buffer.Edit) = .empty;
     var main: Buffer.Edit = .{ .from = s.start, .to = caret, .text = "" };
     var body: ?[]const u8 = null;
-    const base = if (s.server) if (v.servers) |sv| sv.completion.items.len else 0 else s.words.len;
+    const base = s.shown_base;
     if (k >= base) {
         // A snippet (#558): in place of the word typed, its tab stops next.
         if (k - base >= s.snips.len) return close(v);

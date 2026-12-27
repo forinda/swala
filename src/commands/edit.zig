@@ -260,6 +260,9 @@ fn insertSnippet(v: *View, c: Call) Error!?[]const u8 {
     const snippeting = @import("../view/snippeting.zig");
     const n = c.args.get("name") orelse std.json.Value.null;
     if (c.args.count() > 1 or (c.args.count() == 1 and c.args.get("name") == null)) return error.BadArguments;
+    // The person's, with no text showing (Settings over it): nothing, as
+    // `editorRun` (#568 review). An agent's still runs.
+    if (c.author == Buffer.local and @import("../view/input.zig").textHidden(v)) return null;
     if (n == .null) {
         if (c.author != Buffer.local) return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = "Name a snippet: the snippets command lists them." }, .{});
         v.openPalette(.snippets) catch return error.OutOfMemory;

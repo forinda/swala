@@ -126,12 +126,18 @@ fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server,
         .name = "node",
         .dl = servers.node_download orelse return null,
     };
-    return .{ .bin = std.fs.path.dirname(sv.argv[0]) orelse return null, .name = nameOf(sv), .dl = s.downloadOf(sv) };
+    return .{ .bin = std.fs.path.dirname(ownOf(sv)) orelse return null, .name = nameOf(sv), .dl = s.downloadOf(sv) };
 }
 
-/// The program's name: `argv[0]`'s base name.
+/// The plugin's own program: in a folder not trusted, the one its
+/// packages go beside (#568 review), not a `binary.path` run instead.
+fn ownOf(sv: *const Servers.Server) []const u8 {
+    return sv.untrusted orelse sv.argv[0];
+}
+
+/// The program's name: its own program's base name.
 fn nameOf(sv: *const Servers.Server) []const u8 {
-    return std.fs.path.basename(sv.argv[0]);
+    return std.fs.path.basename(ownOf(sv));
 }
 
 /// `s.server` when it's still one of `servers`' (a folder switched or

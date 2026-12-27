@@ -352,6 +352,7 @@ pub fn saveTo(v: *View, doc: *Document, path: []const u8) void {
         v.sayAboutSave(.@"error", "Not saved as {f}: {s}. The text is still here; {s}.", .{ name, why, again });
         return;
     };
+    if (v.files) |fs| @import("../files.zig").refreshComments(fs, doc);
     if (old) |o| v.breakpoints.rename(o, doc.target) catch v.say(.warning, "Saved as {s}, but its breakpoints stayed with {s}: out of memory", .{ std.fs.path.basename(doc.target), std.fs.path.basename(o) });
     if (v.notice.about_save) v.notice.revealed = false;
     // A stand-in saved (an agent typed in it): a file now, a tab.

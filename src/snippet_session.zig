@@ -81,7 +81,6 @@ pub fn of(e: *const Editor, author: Buffer.Author) ?*const Session {
 /// stop; a snippet with `$0` alone, or with more ranges than
 /// `Editor.max_selections`, starts none (the caret at `$0`).
 pub fn insert(e: *Editor, author: Buffer.Author, p: snippet.Parsed, o: Options) Editor.Error!void {
-    end(e, author);
     const s = try e.selectionsOf(author);
     const b = &e.buffer;
     const r = &b.text;
@@ -160,6 +159,9 @@ pub fn insert(e: *Editor, author: Buffer.Author, p: snippet.Parsed, o: Options) 
         }
         shift += @as(isize, @intCast(t.edit.text.len)) - @as(isize, @intCast(t.edit.to - t.edit.from));
     }
+    // The session on until this one is sure to go in (#568 review: one
+    // refused keeps it).
+    end(e, author);
     try b.edit(author, edits);
     // Only `$0`, or too many ranges: no session; the caret(s) at `$0`.
     var numbers: std.ArrayList(u16) = .empty;
@@ -312,10 +314,25 @@ pub fn step(e: *Editor, author: Buffer.Author, forward: bool) Editor.Error!void 
         // Its text changed: the stops nested in it dropped.
         const number = se.order.items[se.at];
         if (changed(se, b, number)) {
-            // In one pass; `$0` kept wherever it was (the end).
+            // Nested in it at any depth (#568 review), found a level a
+            // pass; then dropped in one pass; `$0` kept wherever it was
+            // (the end).
+            var doomed: std.DynamicBitSetUnmanaged = try .initEmpty(e.gpa, snippet.max_stop_number + 1);
+            defer doomed.deinit(e.gpa);
+            doomed.set(number);
+            var depth: usize = 0;
+            var grew = true;
+            while (grew and depth <= snippet.max_depth) : (depth += 1) {
+                grew = false;
+                for (se.ranges.items) |rg| if (rg.parent) |pn| if (doomed.isSet(pn) and rg.number != 0 and rg.number != number and !doomed.isSet(rg.number)) {
+                    doomed.set(rg.number);
+                    grew = true;
+                };
+            }
             var kept: usize = 0;
             for (se.ranges.items) |rg| {
-                if (rg.parent == number and rg.number != 0) {
+                const inside = if (rg.parent) |pn| doomed.isSet(pn) else false;
+                if (inside and rg.number != 0 and rg.number != number) {
                     b.removeAnchor(rg.from);
                     b.removeAnchor(rg.to);
                 } else {
@@ -557,4 +574,23 @@ test "snippet session (#558 review): a stop whose ends cross after another autho
     try e.run(me, .{ .next_tab_stop = .{} });
     try e.run(me, .{ .previous_tab_stop = .{} });
     try expectText(&e, "a-xy-d");
+}
+
+test "snippet session (#568 review): a stop's text changed drops the stops nested in it at any depth; a refused expansion keeps the session on" {
+    var e = try Editor.init(testing.allocator, "");
+    defer e.deinit();
+    try e.run(me, .{ .expand_snippet = .{ .body = "${1:a${2:b${3:c}}}|${4:d}" } });
+    try e.run(me, .{ .insert = .{ .text = "z" } });
+    try e.run(me, .{ .next_tab_stop = .{} });
+    try expectSelected(&e, &.{"d"});
+    // A second snippet refused (too large): Tab still walks the first.
+    var f = try Editor.init(testing.allocator, "");
+    defer f.deinit();
+    try f.run(me, .{ .expand_snippet = .{ .body = "${1:x}-${2:y}" } });
+    const big = try testing.allocator.alloc(u8, snippet.max_output + 1);
+    defer testing.allocator.free(big);
+    @memset(big, 'q');
+    try testing.expectError(error.TooLarge, f.run(me, .{ .expand_snippet = .{ .body = "$CLIPBOARD", .clipboard = big } }));
+    try f.run(me, .{ .next_tab_stop = .{} });
+    try expectSelected(&f, &.{"y"});
 }

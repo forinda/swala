@@ -167,7 +167,7 @@ pub const Command = union(enum) {
 /// `transform_limit` bytes, or a number past an `i64`. `NothingLeft`: a
 /// command that would leave no selection. `NoConflict`: an `accept_*`
 /// with no merge conflict at a caret. Each changes nothing.
-pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft, NoConflict, NoCommentMarker, InvalidSnippet };
+pub const Error = Buffer.Error || error{ Conflict, InvalidPattern, TooManySources, TooManySelections, TooLarge, NothingLeft, NoConflict, NoCommentMarker, CommentWouldBreak, InvalidSnippet };
 
 /// Most selections a command makes.
 pub const max_selections = 100_000;
@@ -246,6 +246,7 @@ pub fn refusal(err: Error) ?[]const u8 {
         error.InvalidPattern => "Not a pattern, or no find query to use",
         error.NoConflict => "No merge conflict at the caret",
         error.NoCommentMarker => "This file's language has no comment marker for that",
+        error.CommentWouldBreak => "The text holds \"--\", which can't be inside an XML or HTML comment; nothing changed",
         error.InvalidSnippet => "Not a snippet body; nothing changed",
         else => null,
     };
@@ -520,6 +521,7 @@ fn toggleLineComment(e: *Editor, author: Buffer.Author) Error!Summary {
                         try edits.append(a, .{ .from = t[0], .to = t[0] + cut[0], .text = "" });
                         try edits.append(a, .{ .from = t[1] - cut[1], .to = t[1], .text = "" });
                     } else {
+                        try refuseBreaking(a, r, t[0], t[1], pair.?[1]);
                         try edits.append(a, .{ .from = t[0], .to = t[0], .text = opening });
                         try edits.append(a, .{ .from = t[1], .to = t[1], .text = closing });
                     }
@@ -602,8 +604,15 @@ fn toggleBlockComment(e: *Editor, author: Buffer.Author) Error!Summary {
             const inner = it.to - it.from - cut[0] - cut[1];
             const at: usize = @intCast(from_i + shift);
             if (it.caret) |c| {
-                const off = @min(inner, c -| (it.from + cut[0]));
-                after_sel.appendAssumeCapacity(.{ at + off, at + off });
+                // Through the edits: one outside the text (its line's
+                // trailing spaces) keeps its place (#568 review).
+                const moved: usize = if (c < it.from)
+                    @intCast(@as(isize, @intCast(c)) + shift)
+                else if (c > it.to)
+                    @intCast(@as(isize, @intCast(c)) + shift - @as(isize, @intCast(cut[0] + cut[1])))
+                else
+                    at + @min(inner, c -| (it.from + cut[0]));
+                after_sel.appendAssumeCapacity(.{ moved, moved });
             } else after_sel.appendAssumeCapacity(.{ at, at + inner });
             shift -= @intCast(cut[0] + cut[1]);
         } else if (it.caret == null and wrappedAround(r, it.from, it.to, open, close) != null) {
@@ -614,11 +623,18 @@ fn toggleBlockComment(e: *Editor, author: Buffer.Author) Error!Summary {
             after_sel.appendAssumeCapacity(.{ at, at + (it.to - it.from) });
             shift -= @intCast(cut[0] + cut[1]);
         } else {
+            try refuseBreaking(a, r, it.from, it.to, close);
             try edits.append(a, .{ .from = it.from, .to = it.from, .text = opening });
             try edits.append(a, .{ .from = it.to, .to = it.to, .text = closing });
             const at: usize = @intCast(from_i + shift + @as(isize, @intCast(opening.len)));
             if (it.caret) |c| {
-                after_sel.appendAssumeCapacity(.{ at + (c -| it.from), at + (c -| it.from) });
+                const moved: usize = if (c < it.from)
+                    @intCast(@as(isize, @intCast(c)) + shift)
+                else if (c > it.to)
+                    @intCast(@as(isize, @intCast(c)) + shift + @as(isize, @intCast(opening.len + closing.len)))
+                else
+                    at + (c - it.from);
+                after_sel.appendAssumeCapacity(.{ moved, moved });
             } else after_sel.appendAssumeCapacity(.{ at, at + (it.to - it.from) });
             shift += @intCast(opening.len + closing.len);
         }
@@ -627,6 +643,14 @@ fn toggleBlockComment(e: *Editor, author: Buffer.Author) Error!Summary {
     try b.edit(author, edits.items);
     try s.setAll(b, after_sel.items);
     return .{ .selections_before = 0, .selections = 0, .changed = changed };
+}
+
+/// An XML or HTML comment (`-->`) can't hold `--` (#568 review): text
+/// that does refused before anything changes.
+fn refuseBreaking(a: std.mem.Allocator, r: *const Buffer.Rope, from: usize, to: usize, close: []const u8) Error!void {
+    if (!std.mem.eql(u8, close, "-->")) return;
+    const t = try r.dupe(a, from, to);
+    if (std.mem.indexOf(u8, t, "--") != null) return error.CommentWouldBreak;
 }
 
 /// The caret to the next (or previous) conflict's start from the first
@@ -2104,4 +2128,30 @@ test "toggle line comment (#557 review): a language with only block markers wrap
     try e.run(me, .{ .select_all = .{} });
     try e.run(me, .{ .toggle_line_comment = .{} });
     try expectText(&e, "a\n\n  b\n");
+}
+
+test "toggle block comment (#568 review): a caret in its line's trailing spaces keeps its place through wrapping and unwrapping" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "foo   \n");
+    defer e.deinit();
+    e.comments = .{ .line = "//", .block = .{ "/*", "*/" } };
+    try e.run(me, .{ .select = .{ .tail = 5, .head = 5 } });
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "/* foo */   \n");
+    const s = try e.selectionsOf(me);
+    try testing.expectEqual(11, s.caret(&e.buffer, 0));
+    try e.run(me, .{ .toggle_block_comment = .{} });
+    try expectText(&e, "foo   \n");
+    try testing.expectEqual(5, (try e.selectionsOf(me)).caret(&e.buffer, 0));
+}
+
+test "toggle comments (#568 review): XML's refuse text holding \"--\", line and block alike; nothing changes" {
+    const me = Buffer.local;
+    var e = try Editor.init(testing.allocator, "<root>a--b</root>\n");
+    defer e.deinit();
+    e.comments = .{ .line = "", .block = .{ "<!--", "-->" } };
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 17 } });
+    try testing.expectError(error.CommentWouldBreak, e.run(me, .{ .toggle_block_comment = .{} }));
+    try testing.expectError(error.CommentWouldBreak, e.run(me, .{ .toggle_line_comment = .{} }));
+    try expectText(&e, "<root>a--b</root>\n");
 }
