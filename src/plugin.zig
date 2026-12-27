@@ -91,6 +91,10 @@ pub const Server = struct {
     /// `"json_schemas": true` (#505): VS Code's JSON server, which swala
     /// tells to fetch no schema itself and answers its requests for them.
     json_schemas: bool = false,
+    /// `"untrusted_settings"` (#547): laid over `settings` while the
+    /// folder isn't trusted, so the server runs none of the folder's code
+    /// (typescript's own tsserver, not the project's).
+    untrusted_settings: ?std.json.Value = null,
 };
 
 pub const Download = @import("lsp/download.zig").Download;
@@ -1094,10 +1098,14 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
                 },
             };
             if (k[0] == 'c') s.command = list else s.file_types = list;
-        } else if (std.mem.eql(u8, k, "settings")) {
+        } else if (std.mem.eql(u8, k, "settings") or std.mem.eql(u8, k, "untrusted_settings")) {
             if (config.deeperThan(e.value_ptr.*, config.max_settings_depth)) {
-                warn("{s}/plugin.json: language_servers.{s}.settings: nested over {d} deep; left out", .{ path, name, config.max_settings_depth });
-            } else s.settings = e.value_ptr.*;
+                warn("{s}/plugin.json: language_servers.{s}.{s}: nested over {d} deep; left out", .{ path, name, k, config.max_settings_depth });
+            } else if (k[0] == 's') {
+                s.settings = e.value_ptr.*;
+            } else if (e.value_ptr.* == .object) {
+                s.untrusted_settings = e.value_ptr.*;
+            } else warn("{s}/plugin.json: language_servers.{s}.untrusted_settings: not an object; left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "install_hint")) {
             const ok = e.value_ptr.* == .string and e.value_ptr.string.len <= max_install_hint and oneLine(e.value_ptr.string);
             if (ok) s.install_hint = e.value_ptr.string else warn("{s}/plugin.json: language_servers.{s}.install_hint: not one line of text up to {d} bytes; left out", .{ path, name, max_install_hint });
@@ -3443,6 +3451,11 @@ test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
         try testing.expectEqualStrings(want, sv.command[0]);
         if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings("package/lib/cli.mjs", sv.download.?.program);
         try testing.expectEqual(.node, sv.runtime.?); // #259
+        // #547: swala's own tsserver in a folder not trusted.
+        if (std.mem.startsWith(u8, sv.name, "typescript-language-server")) {
+            const p = sv.untrusted_settings.?.object.get("tsserver").?.object.get("path").?.string;
+            try testing.expectEqualStrings("${download:typescript}/lib/tsserver.js", p);
+        }
     }
     const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
     try testing.expectEqual(5, em.language_servers.len);
