@@ -356,6 +356,8 @@ pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const env = init.environ_map;
     const argv = init.minimal.args.vector;
+    // #580: glibc or musl, before any plugin is read (their downloads).
+    @import("lsp/download.zig").libc = @import("lsp/download.zig").detectLibc(io, "");
     if (argv.len >= 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--remote")) {
         std.process.exit(remoteMain(gpa, io, env, argv[2..]));
     }
