@@ -682,16 +682,20 @@ pub const Vim = struct {
                     for (idle.items) |an| b.removeAnchor(an);
                     idle.deinit(v.gpa);
                 }
+                // Room first: an anchor made is always in the list to go.
+                try idle.ensureTotalCapacity(v.gpa, merged.len);
                 for (merged) |rg| if (rg[1] > rg[0]) {
                     merged[kept] = rg;
                     kept += 1;
-                } else try idle.append(v.gpa, try b.addAnchor(rg[0], .right));
+                } else idle.appendAssumeCapacity(try b.addAnchor(rg[0], .right));
                 if (kept == 0) {
                     try v.done(false);
                     return effect;
                 }
                 try s.setAll(b, merged[0..kept]);
-                e.run(author, .{ .toggle_line_comment = .{} }) catch |err| {
+                var scratch: std.heap.ArenaAllocator = .init(v.gpa);
+                defer scratch.deinit();
+                const sum = e.runSummary(scratch.allocator(), author, .{ .toggle_line_comment = .{} }) catch |err| {
                     // Refused: the carets back, nothing pending.
                     try setCarets(e, author, before);
                     try v.done(false);
@@ -715,7 +719,9 @@ pub const Vim = struct {
                 }
                 for (to[s.list.items.len..], idle.items) |*t, an| t.* = b.offset(an);
                 try setCarets(e, author, to);
-                try v.done(true);
+                // Nothing changed (blank lines only): `.` keeps the change
+                // before (#568 review).
+                try v.done(sum.changed > 0);
             },
             .indent, .outdent => {
                 var edits: std.ArrayList(Buffer.Edit) = .empty;
@@ -1459,6 +1465,8 @@ test "vim (#557): gc comments over a motion, gcc lines, with counts, in visual m
     // #557 review: a motion that goes nowhere comments nothing; gcgc is gcc.
     try check("a\nb\n", 0, "gch", "a\nb\n", 0);
     try check("a\nb\n", 0, "gcgc", "// a\nb\n", 3);
+    // #568 review: a gcc that changed nothing leaves `.` the change before.
+    try check("ab\n\nc\n", 0, "xjgccj.", "b\n\n\n", 3);
 }
 
 test "vim (#144): visual and visual line: motions extend, operators act on the selection; Escape leaves" {

@@ -404,6 +404,9 @@ pub fn accept(v: *View, row: usize) Editor.Error!void {
     const k = s.shown.items[row];
     const b = &v.editor.buffer;
     const caret = caretOf(v);
+    // Moved before the word in this frame (Home, then Enter; #568
+    // review): nothing to replace.
+    if (caret < s.start or caret > b.len()) return close(v);
     const gpa = v.editor.gpa;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();

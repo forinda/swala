@@ -133,6 +133,12 @@ pub fn pasted(v: *View, text: ?[]const u8) Editor.Error!bool {
         _ = v.toasts.show("Snippet not put in: the text changed while the clipboard was read", .{});
         return true;
     }
+    // Something (Settings, an image) shown over the text meanwhile: not
+    // put in where it can't be seen (#568 review).
+    if (@import("input.zig").textHidden(v)) {
+        _ = v.toasts.show("Snippet not put in: the text was hidden while the clipboard was read", .{});
+        return true;
+    }
     try run(v, Buffer.local, p.body, p.back, text, p.extra);
     return true;
 }

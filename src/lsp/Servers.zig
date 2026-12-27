@@ -1047,7 +1047,9 @@ pub fn decline(sv: *Server) void {
 pub fn installed(s: *Servers, sv: *Server) bool {
     // Every server waiting for this program (one program serving
     // several languages, #105) starts with it.
-    for (s.servers.items) |x| if (x == sv or (x.wants_download and std.mem.eql(u8, x.argv[0], sv.argv[0]))) {
+    // Matched by the program the download put in place, the plugin's
+    // own (`untrusted`) when set (#568 review): each starts its own.
+    for (s.servers.items) |x| if (x == sv or (x.wants_download and std.mem.eql(u8, x.untrusted orelse x.argv[0], sv.untrusted orelse sv.argv[0]))) {
         x.wants_download = false;
         x.gave_up = false;
         s.start(x);

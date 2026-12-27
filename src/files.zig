@@ -279,7 +279,7 @@ pub fn refreshComments(fs: *Files, doc: *Document) void {
     const text = &doc.editor.buffer.text;
     var head: [256]u8 = undefined;
     const first = text.copy(0, head[0..@min(head.len, text.len())]);
-    doc.editor.comments = commentsOf(fs.config.languageFor(doc.target) orelse languages.detect(doc.target, first));
+    doc.editor.comments = commentsOf(fs.config.languageFor(doc.path) orelse languages.detect(doc.path, first));
 }
 
 test "a path under a folder, at the platform's separators" {

@@ -227,3 +227,26 @@ test "completion (#226): the popup and the chosen item's documentation, dark and
     try golden(&Theme.vscode_dark, "src/testdata/golden/completion_dark.png");
     try golden(&Theme.vscode_light, "src/testdata/golden/completion_light.png");
 }
+
+test "completion (#568 review): Home then Tab in one frame accepts nothing (the caret left the word first)" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("alphabet\n");
+    defer r.deinit();
+    r.view.servers = null;
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = r.at(0, 1).x, .y = r.at(0, 1).y } });
+    r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = r.at(0, 1).x, .y = r.at(0, 1).y } });
+    try r.frame();
+    try r.view.runLocal(.{ .select = .{ .tail = 9, .head = 9 } });
+    r.w.inject(.{ .text = .init("al") });
+    try r.frame();
+    try r.frame();
+    _ = nodeOf(&r.ui, .list_item, "alphabet") orelse return error.TestExpectedItem;
+    r.key(.home, .{});
+    r.key(.tab, .{});
+    try r.frame();
+    const got = try text(&r);
+    defer std.testing.allocator.free(got);
+    try std.testing.expect(std.mem.indexOf(u8, got, "alphabet\nal") != null or std.mem.indexOf(u8, got, "alphabet\n\tal") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "alphabetphabet") == null);
+}

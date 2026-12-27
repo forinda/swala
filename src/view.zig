@@ -1111,7 +1111,7 @@ pub const View = struct {
 
     /// Every view of the side bar hidden (#488): one shows at a time.
     pub fn hideSideViews(v: *View) void {
-        v.explorer.shown = false;
+        v.explorer.hide();
         v.scm.shown = false;
         v.outline_shown = false;
         v.debug_shown = false;
@@ -1402,7 +1402,7 @@ pub const View = struct {
         var floor = if (bottom.h > 0) bottom.y else f.client.y + f.client.h;
         var right = f.client.x + f.client.w;
         if (docked and v.dock.below) floor = @min(floor, d.y - v.bottom_line);
-        if (docked and !v.dock.below and d.x > f.client.x + f.client.w / 2) right = @min(right, d.x);
+        if (docked and !v.dock.below and v.dock.position == .right) right = @min(right, d.x);
         const w = @min(@round(440 * s), @max(0, right - f.client.x - 2 * margin));
         const base = floor - margin;
         const y = @max(f.client.y, base - n.card_h);

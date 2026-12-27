@@ -303,7 +303,8 @@ fn isNameStart(c: u8) bool {
 pub fn expand(a: std.mem.Allocator, p: Parsed, vars: Vars, indent: []const u8, budget: *Budget) error{ OutOfMemory, TooLarge }!Expanded {
     // At most `max_output` a place, whatever the others leave (#568 review).
     var x: Expander = .{ .a = a, .vars = vars, .indent = indent, .budget = @min(budget.bytes, max_output), .steps = budget.steps };
-    findDefaults(p.pieces, &x.defaults);
+    // Its visits counted too (#568 review: once a place, for every place).
+    x.steps = std.math.sub(usize, x.steps, findDefaults(p.pieces, &x.defaults)) catch return error.TooLarge;
     try x.walk(p.pieces, null, true);
     budget.bytes -= x.out.items.len;
     budget.steps = x.steps;
@@ -314,15 +315,18 @@ pub fn expand(a: std.mem.Allocator, p: Parsed, vars: Vars, indent: []const u8, b
     return .{ .text = x.out.items, .stops = x.stops.items };
 }
 
-fn findDefaults(pieces: []const Piece, defaults: *[max_stop_number + 1]?[]const Piece) void {
+/// The pieces visited.
+fn findDefaults(pieces: []const Piece, defaults: *[max_stop_number + 1]?[]const Piece) usize {
+    var n: usize = pieces.len;
     for (pieces) |pc| switch (pc) {
         .text => {},
         .stop => |st| {
             if (st.default.len > 0 and defaults[st.number] == null) defaults[st.number] = st.default;
-            findDefaults(st.default, defaults);
+            n += findDefaults(st.default, defaults);
         },
-        .variable => |v| findDefaults(v.default, defaults),
+        .variable => |v| n += findDefaults(v.default, defaults),
     };
+    return n;
 }
 
 const Expander = struct {
@@ -534,6 +538,9 @@ test "snippet (#558 review): mirrors nested to blow up, and a long indentation, 
     // A stop holding mirrors of itself: written once, not again inside.
     const self = try run(a, "${1:a$1$1}", .{}, "");
     try testing.expectEqualStrings("a", self.text);
+    // Finding defaults counts against the shared steps (#568 review).
+    var few: Budget = .{ .bytes = max_output, .steps = 3 };
+    try testing.expectError(error.TooLarge, expand(a, try parse(a, "${TM_SELECTED_TEXT:$X$X$X$X}", &d), .{ .selected = "s" }, "", &few));
     // A chain of mirrors past `max_depth`: refused, not half filled in.
     try testing.expectError(error.TooLarge, run(a, "$1|${1:$2}${2:$3}${3:$4}${4:$5}${5:$6}${6:$7}${7:$8}${8:$9}${9:x}", .{}, ""));
     // One place past `max_output`, though the budget for two has room.

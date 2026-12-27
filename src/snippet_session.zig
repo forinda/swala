@@ -31,9 +31,9 @@ pub const Session = struct {
     /// The snippets' whole extent (left and right biased).
     start: Buffer.Anchor,
     end: Buffer.Anchor,
-    /// The shown stop's text when it was shown (nested stops dropped
-    /// when it changed).
-    shown_text: std.ArrayList(u8) = .empty,
+    /// The shown stop's text in every instance when it was shown,
+    /// hashed (`textsOf`; nested stops dropped when it changed).
+    shown_texts: u64 = 0,
 
     fn deinit(se: *Session, gpa: std.mem.Allocator, b: *Buffer) void {
         for (se.ranges.items) |r| {
@@ -44,7 +44,6 @@ pub const Session = struct {
         b.removeAnchor(se.end);
         se.ranges.deinit(gpa);
         se.order.deinit(gpa);
-        se.shown_text.deinit(gpa);
     }
 
     /// Where it is: the stop shown, 1-based, of how many (the end, `$0`,
@@ -87,6 +86,9 @@ pub fn insert(e: *Editor, author: Buffer.Author, p: snippet.Parsed, o: Options) 
     var scratch: std.heap.ArenaAllocator = .init(e.gpa);
     defer scratch.deinit();
     const a = scratch.allocator();
+    // Others' edits may have brought selections together: one instance
+    // each, as typing (#568 review).
+    s.normalize(b);
     const n = s.list.items.len;
     // Each instance: its edit and its stops, relative to its text.
     const Instance = struct { edit: Buffer.Edit, stops: []const snippet.Stop };
@@ -260,12 +262,7 @@ fn show(e: *Editor, author: Buffer.Author, at: usize) Editor.Error!void {
         try rebias(b, &rg.to, to, tb);
     }
     sortRanges(sel.items);
-    se.shown_text.clearRetainingCapacity();
-    if (sel.items.len > 0) {
-        const t = try b.text.dupe(e.gpa, sel.items[0][0], sel.items[0][1]);
-        defer e.gpa.free(t);
-        try se.shown_text.appendSlice(e.gpa, t);
-    }
+    se.shown_texts = textsOf(se, b, number);
     const s = try e.selectionsOf(author);
     if (sel.items.len > 0) try s.setAll(b, sel.items);
     // `$0` reached: done.
@@ -360,13 +357,26 @@ pub fn step(e: *Editor, author: Buffer.Author, forward: bool) Editor.Error!void 
 }
 
 fn changed(se: *const Session, b: *const Buffer, number: u16) bool {
+    return textsOf(se, b, number) != se.shown_texts;
+}
+
+/// Every range of stop `number`, each its length and bytes, hashed: an
+/// edit in any instance shows (#568 review).
+fn textsOf(se: *const Session, b: *const Buffer, number: u16) u64 {
+    var h: std.hash.Wyhash = .init(0);
     for (se.ranges.items) |rg| if (rg.number == number) {
         const from, const to = spanOf(b, rg);
-        if (to - from != se.shown_text.items.len) return true;
-        for (se.shown_text.items, 0..) |c, k| if (b.text.byteAt(from + k) != c) return true;
-        return false;
+        h.update(std.mem.asBytes(&(to - from)));
+        var at = from;
+        while (at < to) {
+            const leaf, const start = b.text.leafAt(at);
+            const piece = leaf[at - start .. @min(leaf.len, to - start)];
+            if (piece.len == 0) break;
+            h.update(piece);
+            at += piece.len;
+        }
     };
-    return false;
+    return h.final();
 }
 
 /// After any other command: an undo or redo ends it, as does a
@@ -593,4 +603,27 @@ test "snippet session (#568 review): a stop's text changed drops the stops neste
     try testing.expectError(error.TooLarge, f.run(me, .{ .expand_snippet = .{ .body = "$CLIPBOARD", .clipboard = big } }));
     try f.run(me, .{ .next_tab_stop = .{} });
     try expectSelected(&f, &.{"y"});
+}
+
+test "snippet session (#568 review): cursors another author brought together expand once; a parent changed in a later instance drops its children there too" {
+    const other: Buffer.Author = me + 1;
+    var e = try Editor.init(testing.allocator, "ab");
+    defer e.deinit();
+    try e.run(me, .{ .select = .{ .tail = 0, .head = 0 } });
+    try e.run(me, .{ .add_cursor_at = .{ .at = 2 } });
+    try e.run(other, .{ .select = .{ .tail = 0, .head = 2 } });
+    try e.run(other, .{ .insert = .{ .text = "" } });
+    try e.run(me, .{ .expand_snippet = .{ .body = "x" } });
+    try expectText(&e, "x");
+
+    var f = try Editor.init(testing.allocator, "\n");
+    defer f.deinit();
+    try f.run(me, .{ .select = .{ .tail = 0, .head = 0 } });
+    try f.run(me, .{ .add_cursor_at = .{ .at = 1 } });
+    try f.run(me, .{ .expand_snippet = .{ .body = "${1:a${2:b}}|${3:c}" } });
+    try expectText(&f, "ab|c\nab|c");
+    try f.run(other, .{ .select = .{ .tail = 5, .head = 7 } });
+    try f.run(other, .{ .insert = .{ .text = "z" } });
+    try f.run(me, .{ .next_tab_stop = .{} });
+    try expectSelected(&f, &.{ "c", "c" });
 }

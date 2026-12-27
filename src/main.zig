@@ -1616,6 +1616,9 @@ const App = struct {
         if (app.snippet_set) |*old| old.deinit();
         app.snippet_set = fresh;
         app.snippets_key = key;
+        // Its rows were the old set's (#568 review): closed, offered
+        // again from the new one at the next keystroke.
+        if (app.view.completion.snips.len > 0) @import("view/completion.zig").close(app.view);
         app.view.snippet_set = &app.snippet_set.?;
     }
 

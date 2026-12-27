@@ -1236,7 +1236,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.project.root = owned;
     v.noteRecent(.folder, owned);
     // Its tree shown, read again (#164: a folder opened is plain to see).
-    v.explorer.shown = false;
+    v.explorer.hide();
     v.scm.shown = false;
     v.scm.forget();
     v.branches.close(gpa); // its rows were the old folder's (#469)

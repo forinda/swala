@@ -648,6 +648,13 @@ pub const Explorer = struct {
     }
 
     /// The field closed, nothing made.
+    /// Hidden: a name being typed kept, but not taken as left when it's
+    /// shown again (#568 review: the focus wasn't seen leaving).
+    pub fn hide(e: *Explorer) void {
+        e.shown = false;
+        if (e.naming) |*n| n.held = false;
+    }
+
     pub fn cancelNew(e: *Explorer, gpa: std.mem.Allocator) void {
         if (e.naming) |*n| n.deinit(gpa);
         e.naming = null;
