@@ -95,7 +95,7 @@ pub fn insert(e: *Editor, author: Buffer.Author, p: snippet.Parsed, o: Options) 
     var selected: usize = 0;
     var last_to: usize = 0;
     // What all instances write together, at most.
-    var budget: usize = @min(e.transform_limit, snippet.max_output * @max(1, n));
+    var budget: snippet.Budget = .{ .bytes = @min(e.transform_limit, snippet.max_output * @max(1, n)), .steps = snippet.max_steps * 4 };
     for (inst, 0..) |*in, i| {
         var from, const to = s.range(b, i);
         from = @max(from -| o.back, last_to); // never into the one before
@@ -113,11 +113,10 @@ pub fn insert(e: *Editor, author: Buffer.Author, p: snippet.Parsed, o: Options) 
         var ind = line_start;
         while (ind < from and ind - line_start < max_indent and (r.byteAt(ind) == ' ' or r.byteAt(ind) == '\t')) ind += 1;
         const indent = if (line_start == 0 or r.byteAt(line_start - 1) == '\n') try r.dupe(a, line_start, ind) else "";
-        const x = snippet.expand(a, p, vars, indent, budget) catch |err| return switch (err) {
+        const x = snippet.expand(a, p, vars, indent, &budget) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.TooLarge,
         };
-        budget -= x.text.len;
         in.* = .{ .edit = .{ .from = from, .to = to, .text = x.text }, .stops = x.stops };
     }
     // The extra edits (a completion's imports) with them, one undo step;
@@ -227,7 +226,7 @@ fn show(e: *Editor, author: Buffer.Author, at: usize) Editor.Error!void {
     // nested in; the others don't grow into them (#558 review).
     var sel: std.ArrayList([2]usize) = .empty;
     defer sel.deinit(e.gpa);
-    for (se.ranges.items) |rg| if (rg.number == number) try sel.append(e.gpa, .{ b.offset(rg.from), b.offset(rg.to) });
+    for (se.ranges.items) |rg| if (rg.number == number) try sel.append(e.gpa, spanOf(b, rg));
     sortRanges(sel.items);
     // The stops it's nested in, by number.
     var outer: std.ArrayList(u16) = .empty;
@@ -243,8 +242,7 @@ fn show(e: *Editor, author: Buffer.Author, at: usize) Editor.Error!void {
         };
     }
     for (se.ranges.items) |*rg| {
-        const from = b.offset(rg.from);
-        const to = b.offset(rg.to);
+        const from, const to = spanOf(b, rg.*);
         var fb: Buffer.Bias = .right;
         var tb: Buffer.Bias = .left;
         if (rg.number == number or (std.mem.indexOfScalar(u16, outer.items, rg.number) != null and holds(sel.items, from, to))) {
@@ -270,6 +268,13 @@ fn show(e: *Editor, author: Buffer.Author, at: usize) Editor.Error!void {
     if (sel.items.len > 0) try s.setAll(b, sel.items);
     // `$0` reached: done.
     if (number == 0) end(e, author);
+}
+
+/// A range's bytes now. Its ends' biases differ, so an edit by anyone
+/// can leave its start past its end: read as empty there (#558 review).
+fn spanOf(b: *const Buffer, rg: Range) [2]usize {
+    const from = b.offset(rg.from);
+    return .{ from, @max(from, b.offset(rg.to)) };
 }
 
 /// Whether a range of `shown` (sorted) lies within `from`..`to`.
@@ -339,8 +344,7 @@ pub fn step(e: *Editor, author: Buffer.Author, forward: bool) Editor.Error!void 
 
 fn changed(se: *const Session, b: *const Buffer, number: u16) bool {
     for (se.ranges.items) |rg| if (rg.number == number) {
-        const from = b.offset(rg.from);
-        const to = b.offset(rg.to);
+        const from, const to = spanOf(b, rg);
         if (to - from != se.shown_text.items.len) return true;
         for (se.shown_text.items, 0..) |c, k| if (b.text.byteAt(from + k) != c) return true;
         return false;
@@ -538,4 +542,19 @@ test "snippet session (#558 review): $0 nested in a stop changed stays the end; 
     try g.run(me, .{ .select = .{ .tail = 2, .head = 2 } });
     try g.run(me, .{ .expand_snippet = .{ .body = "x", .back = 1, .extra = &.{.{ .from = 9, .to = 3, .text = "!" }}, .now_s = std.math.maxInt(i64) } });
     try expectText(&g, "x");
+}
+
+test "snippet session (#558 review): a stop whose ends cross after another author's edits reads as empty" {
+    var e = try Editor.init(testing.allocator, "");
+    defer e.deinit();
+    try e.run(me, .{ .expand_snippet = .{ .body = "${1:a}-${2:bc}-${3:d}" } });
+    // Another author deletes stop 2's text, then types where it was.
+    const other: Buffer.Author = me + 1;
+    try e.run(other, .{ .select = .{ .tail = 2, .head = 4 } });
+    try e.run(other, .{ .insert = .{ .text = "" } });
+    try e.run(other, .{ .insert = .{ .text = "xy" } });
+    try e.run(me, .{ .next_tab_stop = .{} });
+    try e.run(me, .{ .next_tab_stop = .{} });
+    try e.run(me, .{ .previous_tab_stop = .{} });
+    try expectText(&e, "a-xy-d");
 }

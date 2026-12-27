@@ -62,8 +62,23 @@ pub const Vars = struct {
     tab: []const u8 = "\t",
 };
 
-/// Most bytes `expand` writes when given no budget.
+/// Most bytes one expansion writes (`Budget.one`).
 pub const max_output = 1 << 20;
+/// Most pieces one expansion visits, mirrored ones counted again.
+pub const max_steps = 1 << 20;
+
+/// What expansions may still spend, shared by every instance of one
+/// insertion: bytes written and pieces visited (#558 review: mirrors of
+/// empty variables cost work while writing nothing).
+pub const Budget = struct {
+    bytes: usize,
+    steps: usize,
+
+    /// One expansion's worth.
+    pub fn one() Budget {
+        return .{ .bytes = max_output, .steps = max_steps };
+    }
+};
 
 /// A stop's range in the expanded text; `$0` is number 0. `parent` the
 /// stop it's nested in.
@@ -282,12 +297,15 @@ fn isNameStart(c: u8) bool {
 /// breaks, CRLF when `vars.crlf`, a tab as `vars.tab`; variables' values
 /// as they are) and its stops, in the order they come, `$0` at the end
 /// when none was written. A stop with no default takes the first default
-/// its number has elsewhere (a mirror), as text. `TooLarge` past
-/// `budget` bytes written.
-pub fn expand(a: std.mem.Allocator, p: Parsed, vars: Vars, indent: []const u8, budget: usize) error{ OutOfMemory, TooLarge }!Expanded {
-    var x: Expander = .{ .a = a, .vars = vars, .indent = indent, .budget = budget };
+/// its number has elsewhere (a mirror), as text, never inside its own
+/// expansion. `TooLarge` past what `budget` has left; what's spent taken
+/// from it.
+pub fn expand(a: std.mem.Allocator, p: Parsed, vars: Vars, indent: []const u8, budget: *Budget) error{ OutOfMemory, TooLarge }!Expanded {
+    var x: Expander = .{ .a = a, .vars = vars, .indent = indent, .budget = budget.bytes, .steps = budget.steps };
     findDefaults(p.pieces, &x.defaults);
     try x.walk(p.pieces, null, true);
+    budget.bytes -= x.out.items.len;
+    budget.steps = x.steps;
     const has_end = for (x.stops.items) |st| {
         if (st.number == 0) break true;
     } else false;
@@ -317,6 +335,10 @@ const Expander = struct {
     /// Mirrors being written: their own defaults' stops aren't recorded
     /// again, and one can't take itself in.
     mirroring: usize = 0,
+    /// Pieces it may still visit.
+    steps: usize,
+    /// Stops being mirrored now: not mirrored inside themselves.
+    active: std.StaticBitSet(max_stop_number + 1) = .empty,
 
     const Error = error{ OutOfMemory, TooLarge };
 
@@ -339,15 +361,30 @@ const Expander = struct {
     }
 
     fn walk(x: *Expander, pieces: []const Piece, parent: ?u16, record: bool) Error!void {
-        for (pieces) |pc| switch (pc) {
+        for (pieces) |pc| {
+            if (x.steps == 0) return error.TooLarge;
+            x.steps -= 1;
+            try x.piece(pc, parent, record);
+        }
+    }
+
+    fn piece(x: *Expander, pc: Piece, parent: ?u16, record: bool) Error!void {
+        switch (pc) {
             .text => |t| try x.put(t),
             .stop => |st| {
                 const from = x.out.items.len;
                 if (st.default.len > 0) {
+                    const was = x.active.isSet(st.number);
+                    x.active.set(st.number);
+                    defer if (!was) x.active.unset(st.number);
                     try x.walk(st.default, st.number, record);
-                } else if (x.defaults[st.number]) |d| if (x.mirroring < max_depth) {
+                } else if (x.defaults[st.number]) |d| if (x.mirroring < max_depth and !x.active.isSet(st.number)) {
                     x.mirroring += 1;
-                    defer x.mirroring -= 1;
+                    x.active.set(st.number);
+                    defer {
+                        x.mirroring -= 1;
+                        x.active.unset(st.number);
+                    }
                     try x.walk(d, st.number, false);
                 };
                 if (record) try x.stops.append(x.a, .{ .number = st.number, .from = from, .to = x.out.items.len, .parent = parent });
@@ -355,16 +392,13 @@ const Expander = struct {
             .variable => |v| {
                 const value = try x.variable(v.name);
                 if (value) |t| {
-                    if (t.len > 0) {
-                        try x.add(t); // as it is, not indented again
-                        continue;
-                    }
+                    if (t.len > 0) return x.add(t); // as it is, not indented again
                 }
                 if (v.default.len > 0) {
                     try x.walk(v.default, parent, record);
                 } else if (value == null) try x.put(v.name);
             },
-        };
+        }
     }
 
     /// A variable's value; null for one swala doesn't know.
@@ -409,7 +443,8 @@ const testing = std.testing;
 
 fn run(a: std.mem.Allocator, body: []const u8, vars: Vars, indent: []const u8) !Expanded {
     var d: Diagnostic = .{};
-    return expand(a, try parse(a, body, &d), vars, indent, max_output);
+    var budget: Budget = .one();
+    return expand(a, try parse(a, body, &d), vars, indent, &budget);
 }
 
 fn expectStop(x: Expanded, i: usize, number: u16, text: []const u8) !void {
@@ -480,10 +515,25 @@ test "snippet (#558 review): mirrors nested to blow up, and a long indentation, 
         for (0..10) |_| try body.print(a, "${d}", .{n - 1});
         try body.appendSlice(a, "}");
     }
-    try testing.expectError(error.TooLarge, expand(a, try parse(a, body.items, &d), .{}, "", max_output));
+    var budget: Budget = .one();
+    try testing.expectError(error.TooLarge, expand(a, try parse(a, body.items, &d), .{}, "", &budget));
+    // The same nesting over an empty variable writes nothing: the steps stop it.
+    body.clearRetainingCapacity();
+    try body.appendSlice(a, "${1:$TM_SELECTED_TEXT}");
+    for (2..9) |n| {
+        try body.print(a, "${{{d}:", .{n});
+        for (0..10) |_| try body.print(a, "${d}", .{n - 1});
+        try body.appendSlice(a, "}");
+    }
+    budget = .one();
+    try testing.expectError(error.TooLarge, expand(a, try parse(a, body.items, &d), .{}, "", &budget));
+    // A stop holding mirrors of itself: written once, not again inside.
+    const self = try run(a, "${1:a$1$1}", .{}, "");
+    try testing.expectEqualStrings("a", self.text);
     const lines = try a.alloc(u8, 60_000);
     @memset(lines, '\n');
-    try testing.expectError(error.TooLarge, expand(a, try parse(a, lines, &d), .{}, &@as([32]u8, @splat(' ')), max_output));
+    budget = .one();
+    try testing.expectError(error.TooLarge, expand(a, try parse(a, lines, &d), .{}, &@as([32]u8, @splat(' ')), &budget));
     const sel = try run(a, "{\n\t$TM_SELECTED_TEXT\n}", .{ .selected = "a\n  b", .tab = "  " }, "    ");
     try testing.expectEqualStrings("{\n      a\n  b\n    }", sel.text);
     // `$0` in an empty variable's default is used; in one with a value, not.
@@ -540,7 +590,8 @@ fn within(a: std.mem.Allocator, body: []const u8) !void {
         error.InvalidSnippet => return,
         else => return e,
     };
-    const x = expand(a, p, .{ .file_name = "f.zig" }, "  ", max_output) catch |e| switch (e) {
+    var budget: Budget = .one();
+    const x = expand(a, p, .{ .file_name = "f.zig" }, "  ", &budget) catch |e| switch (e) {
         error.TooLarge => return,
         else => return e,
     };
