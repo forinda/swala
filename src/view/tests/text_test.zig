@@ -341,6 +341,7 @@ test "Enter, Tab, Backspace, Delete, word moves, undo and redo" {
     var h: Harness = undefined;
     try h.init("foo bar");
     defer h.deinit();
+    try h.frame(); // the window drawn before anyone types (#533)
     h.key(.right, .{ .ctrl = true }); // after foo
     h.key(.enter, .{});
     h.key(.tab, .{});

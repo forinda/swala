@@ -264,6 +264,11 @@ pub const View = struct {
     } = .{},
     /// `move_panel` moved it (#495): the app writes `panel.position`.
     panel_moved: bool = false,
+    /// The window's pieces toggled since the app last wrote them (#533):
+    /// a bit per `config.Options.chrome_keys` index.
+    chrome_toggled: u32 = 0,
+    /// Customize Layout's menu (#533).
+    layout_menu: @import("view/layout_menu.zig").State = .{},
     /// Where `recent` is kept (swala's state folder); none in tests
     /// that don't say.
     recent_store: ?struct { io: std.Io, dir: std.Io.Dir } = null,
@@ -1260,6 +1265,18 @@ pub const View = struct {
 
     /// `toggle_secondary_side_bar` (#496): shown or hidden; hidden while
     /// it had the keys, the text gets them.
+    /// Shows or hides piece `i` of the window (#533,
+    /// `config.Options.chrome_keys`); the app writes it to config.json.
+    pub fn toggleChrome(v: *View, i: usize) void {
+        v.options.setChrome(i, !v.options.chromeAt(i));
+        v.chrome_toggled |= @as(u32, 1) << @intCast(i);
+    }
+
+    /// Customize Layout's menu (#533).
+    pub fn customizeLayout(v: *View) Editor.Error!void {
+        @import("view/layout_menu.zig").open(v);
+    }
+
     pub fn toggleSecondarySideBar(v: *View) Editor.Error!void {
         v.secondary.shown = !v.secondary.shown;
         // The keys back on the text only when they were in it.
@@ -1692,14 +1709,14 @@ pub const View = struct {
         // The menu bar along the top, then the rest.
         // Below it, the explorer on the left when shown (a divider to
         // resize it), the tabs and the text on the right.
-        const menu_h = if (!v.title_row_shown) 0 else @import("view/title_row.zig").height(f);
+        const menu_h = if (!v.title_row_shown) 0 else @import("view/title_row.zig").height(v, f);
         const menu_rect: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y, .w = f.client.w, .h = menu_h };
         // The status bar along the bottom (#139), the window's width.
-        const status_h = if (!v.status_bar_shown) 0 else @min(@max(0, f.client.h - menu_h), @import("view/status_bar.zig").height(f));
+        const status_h = if (!v.status_bar_shown or !v.options.chrome.status_bar) 0 else @min(@max(0, f.client.h - menu_h), @import("view/status_bar.zig").height(f));
         const status_rect: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y + f.client.h - status_h, .w = f.client.w, .h = status_h };
         var main: zui.DrawList.Rect = .{ .x = f.client.x, .y = f.client.y + menu_h, .w = f.client.w, .h = @max(0, f.client.h - menu_h - status_h) };
         // The activity bar down the left edge (#164).
-        const bar_w = if (!v.activity_bar_shown) 0 else @min(main.w, @import("view/activity_bar.zig").width(f));
+        const bar_w = if (!v.activity_bar_shown or !v.options.chrome.activity_bar) 0 else @min(main.w, @import("view/activity_bar.zig").width(f));
         const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
         main.x += bar_w;
         main.w -= bar_w;
@@ -1764,7 +1781,7 @@ pub const View = struct {
             try f.draw(.{ .rect = .{ .bounds = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
             const heading = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else if (v.composer_shown) "Composer" else std.fs.path.basename(v.project.root);
             // The explorer's tools at the header's end (#355).
-            const tools = v.explorer.shown and !v.project.open and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown and !v.composer_shown;
+            const tools = v.options.chrome.explorer_tools and v.explorer.shown and !v.project.open and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown and !v.composer_shown;
             const tools_w = if (tools) try explorerTools(v, f, .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }) else 0;
             if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
@@ -1841,6 +1858,7 @@ pub const View = struct {
                 // "Fetched 3 min ago" kept current.
                 f.redrawIn(60_000);
             };
+            v.scm.counts = v.options.chrome.scm_counts;
             if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
                 if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
             };
@@ -1994,6 +2012,9 @@ pub const View = struct {
             if (focused != .none and n.id == focused) if (n.parent) |p| if (nodes[p].role == .menubar) break true;
         } else false;
         if (!v.menu_up) v.text_keys = focused == click_id or focused == .none;
+        // The keys the text's with nothing focused: focused, so Tab stays
+        // its own and doesn't move to the title row's buttons (#533).
+        if (!v.menu_up and focused == .none) f.focus(groups.idOf(v, v.group));
         try @import("hot_exit.zig").tick(v, f);
         @import("session.zig").sync(v);
     }
@@ -2299,6 +2320,7 @@ test {
     _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
     _ = @import("view/tests/new_window_test.zig");
+    _ = @import("view/tests/layout_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

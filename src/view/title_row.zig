@@ -25,10 +25,16 @@ pub fn ownFrame(f: *const zui.Ui.Frame) bool {
 
 /// The row's height: a title bar's where swala draws the frame, else
 /// the menu bar's.
-pub fn height(f: *const zui.Ui.Frame) f32 {
+pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
     if (f.faces.len == 0) return 0;
-    return if (ownFrame(f)) zui.widgets.titleBarHeight(f) else menu_bar.height(f);
+    if (ownFrame(f)) return zui.widgets.titleBarHeight(f);
+    // The desktop's frame: the row is the menu bar's, and the layout
+    // buttons' (#533); with neither, none.
+    if (!v.options.chrome.menu_bar and layout_menu.width(v, 1) == 0) return 0;
+    return menu_bar.height(f);
 }
+
+const layout_menu = @import("layout_menu.zig");
 
 /// The window's title: what's shown, its folder, swala.
 pub fn title(v: *const View, arena: std.mem.Allocator) ![]const u8 {
@@ -58,7 +64,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     defer scope.end(f);
     const line = @max(1, @round(f.scale));
     if (!ownFrame(f)) {
-        const chosen = try menu_bar.build(f, rect, &v.keymap, state);
+        const lw = layout_menu.width(v, rect.h);
+        // The row's fill under the buttons too (the menu bar paints its own).
+        try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
+        try layout_menu.buttons(v, f, rect);
+        // ponytail: the menu bar hidden (`menu_bar`, #533) isn't drawn, so
+        // Alt and F10 don't reach it; the palette has its items. zui's
+        // menuBar showing itself on Alt would bring VS Code's "toggle".
+        const chosen = if (v.options.chrome.menu_bar) try menu_bar.build(f, .{ .x = rect.x, .y = rect.y, .w = @max(0, rect.w - lw), .h = rect.h }, &v.keymap, state) else null;
         try divider.horizontal(f, rect.x, rect.y + rect.h - line, rect.w);
         return chosen;
     }
@@ -69,7 +82,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     // The buttons the desktop puts at the start, before the logo.
     const start = try zui.widgets.windowControlsStart(f, @src(), rect, .{});
     // The buttons first: the menus get the room they leave (#171).
-    const used = try zui.widgets.windowControls(f, @src(), rect, .{});
+    const controls = try zui.widgets.windowControls(f, @src(), rect, .{});
+    // The layout buttons left of the window buttons (#533).
+    const lw = layout_menu.width(v, rect.h);
+    if (lw > 0 and rect.w - controls - lw > 0) try layout_menu.buttons(v, f, .{ .x = rect.x, .y = rect.y, .w = rect.w - controls, .h = rect.h });
+    const used = controls + lw;
     const end = rect.x + rect.w - used;
     const logo = @round(rect.h - 12 * s);
     const lx = rect.x + start + 8 * s;
@@ -82,7 +99,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     } else |_| {};
     const menus_x = if (show_logo) with_logo else rect.x + start;
     const room = @max(0, end - menus_x);
-    const fits = menu_bar.fit(f, room).width;
+    const fits = if (v.options.chrome.menu_bar) menu_bar.fit(f, room).width else 0;
     const menus_w = if (fits <= room) fits else 0;
     const entry = if (menus_w > 0) try menu_bar.build(f, .{ .x = menus_x, .y = rect.y, .w = menus_w, .h = rect.h }, &v.keymap, state) else null;
     // Centred in the row, clear of the menus on the left and the buttons
