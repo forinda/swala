@@ -85,7 +85,10 @@ is in, Tab and Shift+Tab move between its tab stops, typing in a stop types in e
 Escape, an undo or moving the caret out of it stops filling it in. Of two snippets with one name in one language, the
 first read is kept: the folder's, then yours, then plugins', then the machine's and a distribution's. An untrusted
 folder's snippets aren't read. A file that isn't JSON, or an entry that doesn't read (a body that doesn't parse, a
-prefix with spaces), is left out and said in the log. Changes are read within a second.
+prefix with spaces), is left out and said in the log. Changes are read within a second. A body's tab is put in as a tab and
+a variable's value as it is, its lines not indented again. A snippet using `$CLIPBOARD` waits up to a second for the
+clipboard, then uses its default; it isn't put in when the text or the caret moved meanwhile. A snippet writes at most
+1 MiB a place.
 
 ### Launch configurations
 

@@ -122,7 +122,10 @@ pub const Set = struct {
         const a = s.arena.allocator();
         var names: std.ArrayList([]const u8) = .empty;
         var it = dir.iterate();
+        var seen: usize = 0;
         while (it.next(io) catch null) |e| {
+            seen += 1;
+            if (seen > 16 * max_files) break; // as `stampOf`
             if (e.kind != .file) continue;
             if (!std.mem.endsWith(u8, e.name, ".json") and !std.mem.endsWith(u8, e.name, ".code-snippets")) continue;
             try names.append(a, try a.dupe(u8, e.name));
@@ -153,7 +156,13 @@ pub const Set = struct {
             log.warn("{s}: past {d} snippet files; left out", .{ path, max_files });
             return;
         }
-        _ = dir.statFile(io, path, .{}) catch return;
+        // A regular file only: a pipe or a device could block (a plugin's
+        // path is only checked for being inside its folder).
+        const st = dir.statFile(io, path, .{}) catch return;
+        if (st.kind != .file) {
+            log.warn("{s}: not a regular file; left out", .{path});
+            return;
+        }
         s.files += 1;
         const a = s.arena.allocator();
         const text = dir.readFileAlloc(io, path, a, .limited(max_file)) catch |e| switch (e) {
@@ -219,31 +228,42 @@ pub const Set = struct {
     }
 };
 
-/// The files `load` reads, by path, time and size, hashed.
+/// The files `load` reads, by path, time and size, hashed: in its
+/// order and within its `max_files`.
 pub fn stampOf(io: Io, layers: []const layers_.Layer, plugin_files: []const PluginFile) u64 {
     var h: std.hash.Wyhash = .init(0);
     var files: usize = 0;
-    for (plugin_files) |pf| stampFile(io, Io.Dir.cwd(), pf.path, &h, &files);
-    for (layers) |l| {
-        if (l.kind == .project and !l.trusted) continue;
-        h.update(l.path);
-        var dir = l.dir.openDir(io, "snippets", .{ .iterate = true }) catch continue;
-        defer dir.close(io);
-        var it = dir.iterate();
-        while (it.next(io) catch null) |e| {
-            if (e.kind != .file) continue;
-            if (!std.mem.endsWith(u8, e.name, ".json") and !std.mem.endsWith(u8, e.name, ".code-snippets")) continue;
-            stampFile(io, dir, e.name, &h, &files);
+    for ([_]bool{ true, false }) |own| {
+        if (!own) for (plugin_files) |pf| stampFile(io, Io.Dir.cwd(), pf.path, &h, &files);
+        var i = layers.len;
+        while (i > 0) {
+            i -= 1;
+            const l = layers[i];
+            if ((l.kind == .project or l.kind == .user) != own) continue;
+            if (l.kind == .project and !l.trusted) continue;
+            h.update(l.path);
+            var dir = l.dir.openDir(io, "snippets", .{ .iterate = true }) catch continue;
+            defer dir.close(io);
+            var it = dir.iterate();
+            var seen: usize = 0;
+            while (it.next(io) catch null) |e| {
+                // A folder of many other files looked at only so far.
+                seen += 1;
+                if (seen > 16 * max_files) break;
+                if (e.kind != .file) continue;
+                if (!std.mem.endsWith(u8, e.name, ".json") and !std.mem.endsWith(u8, e.name, ".code-snippets")) continue;
+                stampFile(io, dir, e.name, &h, &files);
+            }
         }
     }
     return h.final();
 }
 
 fn stampFile(io: Io, dir: Io.Dir, path: []const u8, h: *std.hash.Wyhash, files: *usize) void {
+    const st = dir.statFile(io, path, .{}) catch return h.update("none");
     if (files.* >= max_files) return;
     files.* += 1;
     h.update(path);
-    const st = dir.statFile(io, path, .{}) catch return h.update("none");
     h.update(std.mem.asBytes(&st.mtime.nanoseconds));
     h.update(std.mem.asBytes(&st.size));
 }

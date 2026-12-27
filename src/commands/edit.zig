@@ -87,9 +87,9 @@ const titles = .{
     .accept_current = "Merge Conflict: Accept Current",
     .accept_incoming = "Merge Conflict: Accept Incoming",
     .accept_both = "Merge Conflict: Accept Both",
-    .next_tab_stop = null,
-    .previous_tab_stop = null,
-    .end_snippet = null,
+    .next_tab_stop = "Snippet: Next Tab Stop",
+    .previous_tab_stop = "Snippet: Previous Tab Stop",
+    .end_snippet = "Snippet: Stop Filling In",
     .select_matches = "Select Matches",
     .split_selections = "Split Selections",
     .split_lines = "Split Selections into Lines",
@@ -265,7 +265,7 @@ fn insertSnippet(v: *View, c: Call) Error!?[]const u8 {
     if (c.author == Buffer.local) {
         if (try snippeting.insertNamed(v, null, n.string)) return null;
     } else if (v.snippet_set) |set| if (set.byName(snippeting.languageOf(v), n.string)) |sn| {
-        try v.editor.run(c.author, .{ .expand_snippet = .{ .body = sn.body } });
+        try snippeting.run(v, c.author, sn.body, 0, null, &.{});
         return null;
     };
     return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = "No snippet by that name in this file's language." }, .{});

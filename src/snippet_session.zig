@@ -47,9 +47,10 @@ pub const Session = struct {
         se.shown_text.deinit(gpa);
     }
 
-    /// Where it is: the stop shown, 1-based, of how many.
+    /// Where it is: the stop shown, 1-based, of how many (the end, `$0`,
+    /// not counted: reaching it ends the session).
     pub fn place(se: *const Session) struct { stop: usize, of: usize } {
-        return .{ .stop = se.at + 1, .of = se.order.items.len };
+        return .{ .stop = se.at + 1, .of = se.order.items.len - 1 };
     }
 };
 
@@ -57,6 +58,11 @@ pub const Session = struct {
 /// before each selection it takes in too (a completion's typed prefix);
 /// `extra` edits (a completion's imports) made in the same undo step.
 pub const Options = struct { vars: snippet.Vars = .{}, back: usize = 0, extra: []const Buffer.Edit = &.{} };
+
+/// How far back `insert` looks for a line's start, for its indentation.
+pub const max_indent_scan = 4096;
+/// Most bytes of indentation copied after a snippet's line breaks.
+pub const max_indent = 256;
 
 /// Ends `author`'s session, if any.
 pub fn end(e: *Editor, author: Buffer.Author) void {
@@ -88,24 +94,39 @@ pub fn insert(e: *Editor, author: Buffer.Author, p: snippet.Parsed, o: Options) 
     const inst = try a.alloc(Instance, n);
     var selected: usize = 0;
     var last_to: usize = 0;
+    // What all instances write together, at most.
+    var budget: usize = @min(e.transform_limit, snippet.max_output * @max(1, n));
     for (inst, 0..) |*in, i| {
         var from, const to = s.range(b, i);
         from = @max(from -| o.back, last_to); // never into the one before
+        // Not inside a character (an agent's `back`).
+        while (from > last_to and from < b.len() and r.byteAt(from) & 0xC0 == 0x80) from -= 1;
         last_to = to;
         selected += to - from;
         if (selected > e.transform_limit) return error.TooLarge;
         var vars = o.vars;
         vars.selected = try r.dupe(a, from, to);
         vars.line = r.lineOf(from);
-        const line_start = r.lineStartAt(from);
+        // The line's indentation, looked for a bounded way back.
+        var line_start = from;
+        while (line_start > 0 and from - line_start < max_indent_scan and r.byteAt(line_start - 1) != '\n') line_start -= 1;
         var ind = line_start;
-        while (ind < from and (r.byteAt(ind) == ' ' or r.byteAt(ind) == '\t')) ind += 1;
-        const x = try snippet.expand(a, p, vars, try r.dupe(a, line_start, ind));
+        while (ind < from and ind - line_start < max_indent and (r.byteAt(ind) == ' ' or r.byteAt(ind) == '\t')) ind += 1;
+        const indent = if (line_start == 0 or r.byteAt(line_start - 1) == '\n') try r.dupe(a, line_start, ind) else "";
+        const x = snippet.expand(a, p, vars, indent, budget) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooLarge => error.TooLarge,
+        };
+        budget -= x.text.len;
         in.* = .{ .edit = .{ .from = from, .to = to, .text = x.text }, .stops = x.stops };
     }
     // The extra edits (a completion's imports) with them, one undo step;
-    // any overlapping an instance: none of them.
+    // any out of the text, or overlapping an instance: none of them.
     var extra = o.extra;
+    for (extra) |x| if (x.from > x.to or x.to > b.len()) {
+        extra = &.{};
+        break;
+    };
     for (extra) |x| for (inst) |in| {
         if (x.from < in.edit.to and in.edit.from < x.to or (x.from == x.to and x.from > in.edit.from and x.from < in.edit.to)) extra = &.{};
     };
@@ -202,22 +223,41 @@ fn show(e: *Editor, author: Buffer.Author, at: usize) Editor.Error!void {
     const b = &e.buffer;
     se.at = at;
     const number = se.order.items[at];
-    // Its first range's start: the others before it keep left, after it right.
-    var pivot: usize = std.math.maxInt(usize);
-    for (se.ranges.items) |rg| if (rg.number == number) {
-        pivot = @min(pivot, b.offset(rg.from));
-    };
+    // Its ranges grow at both ends, and so do those of the stops it's
+    // nested in; the others don't grow into them (#558 review).
     var sel: std.ArrayList([2]usize) = .empty;
     defer sel.deinit(e.gpa);
+    for (se.ranges.items) |rg| if (rg.number == number) try sel.append(e.gpa, .{ b.offset(rg.from), b.offset(rg.to) });
+    sortRanges(sel.items);
+    // The stops it's nested in, by number.
+    var outer: std.ArrayList(u16) = .empty;
+    defer outer.deinit(e.gpa);
+    var grew = true;
+    var depth: usize = 0;
+    for (se.ranges.items) |rg| if (rg.number == number) if (rg.parent) |pn| if (std.mem.indexOfScalar(u16, outer.items, pn) == null) try outer.append(e.gpa, pn);
+    while (grew and depth < snippet.max_depth) : (depth += 1) {
+        grew = false;
+        for (se.ranges.items) |rg| if (std.mem.indexOfScalar(u16, outer.items, rg.number) != null) if (rg.parent) |pn| if (std.mem.indexOfScalar(u16, outer.items, pn) == null) {
+            try outer.append(e.gpa, pn);
+            grew = true;
+        };
+    }
     for (se.ranges.items) |*rg| {
         const from = b.offset(rg.from);
         const to = b.offset(rg.to);
-        const mine = rg.number == number;
-        const fb: Buffer.Bias = if (mine) .left else if (from >= pivot) .right else .left;
-        const tb: Buffer.Bias = if (mine) .right else if (from >= pivot) .right else .left;
+        var fb: Buffer.Bias = .right;
+        var tb: Buffer.Bias = .left;
+        if (rg.number == number or (std.mem.indexOfScalar(u16, outer.items, rg.number) != null and holds(sel.items, from, to))) {
+            fb = .left;
+            tb = .right;
+        } else if (from == to) {
+            // Empty: kept together, before what's typed at a shown
+            // range's start, after what's typed at its end.
+            fb = if (startsAt(sel.items, from)) .left else .right;
+            tb = fb;
+        }
         try rebias(b, &rg.from, from, fb);
         try rebias(b, &rg.to, to, tb);
-        if (mine) try sel.append(e.gpa, .{ from, to });
     }
     sortRanges(sel.items);
     se.shown_text.clearRetainingCapacity();
@@ -230,6 +270,27 @@ fn show(e: *Editor, author: Buffer.Author, at: usize) Editor.Error!void {
     if (sel.items.len > 0) try s.setAll(b, sel.items);
     // `$0` reached: done.
     if (number == 0) end(e, author);
+}
+
+/// Whether a range of `shown` (sorted) lies within `from`..`to`.
+fn holds(shown: []const [2]usize, from: usize, to: usize) bool {
+    const i = std.sort.lowerBound([2]usize, shown, from, struct {
+        fn order(at: usize, r: [2]usize) std.math.Order {
+            return std.math.order(at, r[0]);
+        }
+    }.order);
+    return i < shown.len and shown[i][1] <= to;
+}
+
+/// Whether a range of `shown` (sorted) starts at `at`, and isn't empty
+/// there (an empty one is typed into at both ends alike).
+fn startsAt(shown: []const [2]usize, at: usize) bool {
+    const i = std.sort.lowerBound([2]usize, shown, at, struct {
+        fn order(x: usize, r: [2]usize) std.math.Order {
+            return std.math.order(x, r[0]);
+        }
+    }.order);
+    return i < shown.len and shown[i][0] == at and shown[i][1] > at;
 }
 
 fn rebias(b: *Buffer, anchor: *Buffer.Anchor, at: usize, bias: Buffer.Bias) error{OutOfMemory}!void {
@@ -246,28 +307,34 @@ pub fn step(e: *Editor, author: Buffer.Author, forward: bool) Editor.Error!void 
         // Its text changed: the stops nested in it dropped.
         const number = se.order.items[se.at];
         if (changed(se, b, number)) {
-            var i: usize = 0;
-            while (i < se.ranges.items.len) {
-                const rg = se.ranges.items[i];
-                if (rg.parent == number) {
+            // In one pass; `$0` kept wherever it was (the end).
+            var kept: usize = 0;
+            for (se.ranges.items) |rg| {
+                if (rg.parent == number and rg.number != 0) {
                     b.removeAnchor(rg.from);
                     b.removeAnchor(rg.to);
-                    _ = se.ranges.orderedRemove(i);
-                    if (!stillHas(se, rg.number)) if (std.mem.indexOfScalar(u16, se.order.items, rg.number)) |k| {
-                        _ = se.order.orderedRemove(k);
-                        if (k <= se.at) se.at -= 1;
-                    };
-                } else i += 1;
+                } else {
+                    se.ranges.items[kept] = rg;
+                    kept += 1;
+                }
             }
+            se.ranges.shrinkRetainingCapacity(kept);
+            var seen: std.DynamicBitSetUnmanaged = try .initEmpty(e.gpa, snippet.max_stop_number + 1);
+            defer seen.deinit(e.gpa);
+            for (se.ranges.items) |rg| seen.set(rg.number);
+            const shown_at = se.at;
+            var k: usize = 0;
+            for (se.order.items, 0..) |num, idx| if (seen.isSet(num)) {
+                se.order.items[k] = num;
+                k += 1;
+            } else if (idx < shown_at) {
+                se.at -= 1;
+            };
+            se.order.shrinkRetainingCapacity(k);
         }
         return show(e, author, @min(se.at + 1, se.order.items.len - 1));
     }
     return show(e, author, se.at -| 1);
-}
-
-fn stillHas(se: *const Session, number: u16) bool {
-    for (se.ranges.items) |rg| if (rg.number == number) return true;
-    return false;
 }
 
 fn changed(se: *const Session, b: *const Buffer, number: u16) bool {
@@ -420,4 +487,55 @@ test "snippet session (#558): out of memory anywhere leaks nothing and leaves no
             try e.run(me, .{ .end_snippet = .{} });
         }
     }.one, .{});
+}
+
+test "snippet session (#558 review): adjacent stops in a second instance don't take in what's typed; a parent grows with its child at its edge" {
+    var e = try Editor.init(testing.allocator, "\n\n");
+    defer e.deinit();
+    try e.run(me, .{ .add_cursor_at = .{ .at = 1 } });
+    try e.run(me, .{ .expand_snippet = .{ .body = "${2:x}$1" } });
+    try e.run(me, .{ .insert = .{ .text = "ab" } });
+    try expectText(&e, "xab\nxab\n");
+    try e.run(me, .{ .next_tab_stop = .{} });
+    try expectSelected(&e, &.{ "x", "x" });
+    // A child at its parent's end: typed into, the parent holds it.
+    var f = try Editor.init(testing.allocator, "");
+    defer f.deinit();
+    try f.run(me, .{ .expand_snippet = .{ .body = "${1:a $2}|$3" } });
+    try f.run(me, .{ .next_tab_stop = .{} });
+    try f.run(me, .{ .insert = .{ .text = "x" } });
+    try f.run(me, .{ .previous_tab_stop = .{} });
+    try expectSelected(&f, &.{"a x"});
+    // At its start too.
+    var g = try Editor.init(testing.allocator, "");
+    defer g.deinit();
+    try g.run(me, .{ .expand_snippet = .{ .body = "${1:$2 b}|$3" } });
+    try g.run(me, .{ .next_tab_stop = .{} });
+    try g.run(me, .{ .insert = .{ .text = "x" } });
+    try g.run(me, .{ .previous_tab_stop = .{} });
+    try expectSelected(&g, &.{"x b"});
+}
+
+test "snippet session (#558 review): $0 nested in a stop changed stays the end; a snippet shorter than the selections it replaces; back stops at a character's start; extra edits out of the text left out; any time" {
+    var e = try Editor.init(testing.allocator, "");
+    defer e.deinit();
+    try e.run(me, .{ .expand_snippet = .{ .body = "${1:a $0} ${2:b}" } });
+    try e.run(me, .{ .insert = .{ .text = "z" } });
+    try e.run(me, .{ .next_tab_stop = .{} });
+    try expectSelected(&e, &.{"b"});
+    try e.run(me, .{ .next_tab_stop = .{} });
+    try testing.expect(of(&e, me) == null);
+    // Two selections of 6 bytes, each replaced by 2.
+    var f = try Editor.init(testing.allocator, "longer\nlonger\n");
+    defer f.deinit();
+    try f.run(me, .{ .select = .{ .tail = 0, .head = 14 } });
+    try f.run(me, .{ .select_matches = .{ .pattern = "longer" } });
+    try f.run(me, .{ .expand_snippet = .{ .body = "<${1:x}>" } });
+    try expectText(&f, "<x>\n<x>\n");
+    try expectSelected(&f, &.{ "x", "x" });
+    var g = try Editor.init(testing.allocator, "é");
+    defer g.deinit();
+    try g.run(me, .{ .select = .{ .tail = 2, .head = 2 } });
+    try g.run(me, .{ .expand_snippet = .{ .body = "x", .back = 1, .extra = &.{.{ .from = 9, .to = 3, .text = "!" }}, .now_s = std.math.maxInt(i64) } });
+    try expectText(&g, "x");
 }

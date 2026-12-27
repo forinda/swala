@@ -319,6 +319,8 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, anchor: zui.DrawList.Rect) !void {
         const k = s.shown.items[row.index];
         const name, const detail, const kind = if (k >= cands.base()) .{ cands.snips[k - cands.base()].prefix, cands.snips[k - cands.base()].name, @as(u8, 15) } else if (cands.items.len > 0) .{ cands.items[k].label, cands.items[k].detail, cands.items[k].kind } else .{ cands.words[k], "", @as(u8, 1) };
         f.semantics.nodes.items[row.node].label = name;
+        // A snippet's row says so, and which (#558 review): prefixes repeat.
+        if (k >= cands.base()) f.semantics.nodes.items[row.node].description = try std.fmt.allocPrint(f.arena, "Snippet: {s}", .{detail});
         const r = row.inner();
         try zui.widgets.icon(f, .{ .x = r.x + pad_x, .y = r.y, .w = icon_w, .h = r.h }, kindIcon(kind), .{ .size = 16, .color = c.text_muted });
         const text_x = r.x + 2 * pad_x + icon_w;

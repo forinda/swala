@@ -30,6 +30,7 @@ delete	Delete Left
 delete_file	Delete File
 drop_matching	Drop Selections Matching
 edit_breakpoint_here	Edit Breakpoint…
+end_snippet	Snippet: Stop Filling In
 fetch	Git: Fetch
 find_in_folder	Find in Folder…
 find_next	Find Next
@@ -69,6 +70,7 @@ next_change	Go to Next Change
 next_conflict	Merge Conflict: Next Conflict
 next_problem	Next Problem
 next_tab	Next Tab
+next_tab_stop	Snippet: Next Tab Stop
 notebook_cell_to_code	Notebook: Change Cell to Code
 notebook_cell_to_markdown	Notebook: Change Cell to Markdown
 notebook_cell_to_raw	Notebook: Change Cell to Raw
@@ -101,6 +103,7 @@ previous_change	Go to Previous Change
 previous_conflict	Merge Conflict: Previous Conflict
 previous_problem	Previous Problem
 previous_tab	Previous Tab
+previous_tab_stop	Snippet: Previous Tab Stop
 publish_branch	Git: Publish Branch
 pull	Git: Pull
 push	Git: Push

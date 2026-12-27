@@ -40,8 +40,6 @@ pub const Piece = union(enum) {
 
 pub const Parsed = struct {
     pieces: []const Piece,
-    /// Whether `$0` is in it (else the end is).
-    has_end: bool,
 };
 
 /// What the variables are.
@@ -60,7 +58,12 @@ pub const Vars = struct {
     zone_min: i16 = 0,
     /// Line breaks as CRLF.
     crlf: bool = false,
+    /// What a tab in the body becomes: the file's indent unit.
+    tab: []const u8 = "\t",
 };
+
+/// Most bytes `expand` writes when given no budget.
+pub const max_output = 1 << 20;
 
 /// A stop's range in the expanded text; `$0` is number 0. `parent` the
 /// stop it's nested in.
@@ -77,7 +80,7 @@ pub fn parse(a: std.mem.Allocator, body: []const u8, diag: *Diagnostic) error{ O
     }
     var p: Parser = .{ .a = a, .s = body, .diag = diag };
     const pieces = try p.list(0, false);
-    return .{ .pieces = pieces, .has_end = p.seen[0] };
+    return .{ .pieces = pieces };
 }
 
 /// Whether `body` uses `name` as a variable (`CLIPBOARD` read first).
@@ -275,15 +278,20 @@ fn isNameStart(c: u8) bool {
     return std.ascii.isAlphabetic(c) or c == '_';
 }
 
-/// One instance of `p`: its text (`indent` after each line break, CRLF
-/// when `vars.crlf`) and its stops, in the order they come, `$0` at the
-/// end when it has none. A stop with no default takes the first default
-/// its number has elsewhere (a mirror), as text.
-pub fn expand(a: std.mem.Allocator, p: Parsed, vars: Vars, indent: []const u8) error{OutOfMemory}!Expanded {
-    var x: Expander = .{ .a = a, .vars = vars, .indent = indent };
+/// One instance of `p`: its text (`indent` after each of the body's line
+/// breaks, CRLF when `vars.crlf`, a tab as `vars.tab`; variables' values
+/// as they are) and its stops, in the order they come, `$0` at the end
+/// when none was written. A stop with no default takes the first default
+/// its number has elsewhere (a mirror), as text. `TooLarge` past
+/// `budget` bytes written.
+pub fn expand(a: std.mem.Allocator, p: Parsed, vars: Vars, indent: []const u8, budget: usize) error{ OutOfMemory, TooLarge }!Expanded {
+    var x: Expander = .{ .a = a, .vars = vars, .indent = indent, .budget = budget };
     findDefaults(p.pieces, &x.defaults);
     try x.walk(p.pieces, null, true);
-    if (!p.has_end) try x.stops.append(a, .{ .number = 0, .from = x.out.items.len, .to = x.out.items.len });
+    const has_end = for (x.stops.items) |st| {
+        if (st.number == 0) break true;
+    } else false;
+    if (!has_end) try x.stops.append(a, .{ .number = 0, .from = x.out.items.len, .to = x.out.items.len });
     return .{ .text = x.out.items, .stops = x.stops.items };
 }
 
@@ -302,6 +310,7 @@ const Expander = struct {
     a: std.mem.Allocator,
     vars: Vars,
     indent: []const u8,
+    budget: usize,
     out: std.ArrayList(u8) = .empty,
     stops: std.ArrayList(Stop) = .empty,
     defaults: [max_stop_number + 1]?[]const Piece = @splat(null),
@@ -309,17 +318,27 @@ const Expander = struct {
     /// again, and one can't take itself in.
     mirroring: usize = 0,
 
-    fn put(x: *Expander, text: []const u8) error{OutOfMemory}!void {
-        for (text) |c| {
-            if (c == '\n') {
-                if (x.vars.crlf and !(x.out.items.len > 0 and x.out.items[x.out.items.len - 1] == '\r')) try x.out.append(x.a, '\r');
-                try x.out.append(x.a, '\n');
-                try x.out.appendSlice(x.a, x.indent);
-            } else try x.out.append(x.a, c);
-        }
+    const Error = error{ OutOfMemory, TooLarge };
+
+    fn add(x: *Expander, bytes: []const u8) Error!void {
+        if (x.out.items.len + bytes.len > x.budget) return error.TooLarge;
+        try x.out.appendSlice(x.a, bytes);
     }
 
-    fn walk(x: *Expander, pieces: []const Piece, parent: ?u16, record: bool) error{OutOfMemory}!void {
+    /// The body's own text: line breaks indented, tabs the indent unit.
+    fn put(x: *Expander, text: []const u8) Error!void {
+        for (text) |c| switch (c) {
+            '\n' => {
+                if (x.vars.crlf and !(x.out.items.len > 0 and x.out.items[x.out.items.len - 1] == '\r')) try x.add("\r");
+                try x.add("\n");
+                try x.add(x.indent);
+            },
+            '\t' => try x.add(x.vars.tab),
+            else => try x.add(&.{c}),
+        };
+    }
+
+    fn walk(x: *Expander, pieces: []const Piece, parent: ?u16, record: bool) Error!void {
         for (pieces) |pc| switch (pc) {
             .text => |t| try x.put(t),
             .stop => |st| {
@@ -337,7 +356,7 @@ const Expander = struct {
                 const value = try x.variable(v.name);
                 if (value) |t| {
                     if (t.len > 0) {
-                        try x.put(t);
+                        try x.add(t); // as it is, not indented again
                         continue;
                     }
                 }
@@ -362,8 +381,10 @@ const Expander = struct {
         if (eq(n, "CLIPBOARD")) return v.clipboard orelse "";
         const dated = [_][]const u8{ "CURRENT_YEAR", "CURRENT_YEAR_SHORT", "CURRENT_MONTH", "CURRENT_DATE", "CURRENT_HOUR", "CURRENT_MINUTE", "CURRENT_SECOND" };
         for (dated) |d| if (eq(n, d)) {
-            const now = v.now_s orelse return "";
-            const local: u64 = @intCast(@max(0, now + @as(i64, v.zone_min) * 60));
+            // Within years 1970 to 9999; a zone within a day.
+            const now = std.math.clamp(v.now_s orelse return "", 0, 253402300799);
+            const zone = std.math.clamp(@as(i64, v.zone_min), -24 * 60, 24 * 60);
+            const local: u64 = @intCast(std.math.clamp(now + zone * 60, 0, 253402300799));
             const es: std.time.epoch.EpochSeconds = .{ .secs = local };
             const day = es.getEpochDay().calculateYearDay();
             const md = day.calculateMonthDay();
@@ -388,7 +409,7 @@ const testing = std.testing;
 
 fn run(a: std.mem.Allocator, body: []const u8, vars: Vars, indent: []const u8) !Expanded {
     var d: Diagnostic = .{};
-    return expand(a, try parse(a, body, &d), vars, indent);
+    return expand(a, try parse(a, body, &d), vars, indent, max_output);
 }
 
 fn expectStop(x: Expanded, i: usize, number: u16, text: []const u8) !void {
@@ -446,6 +467,34 @@ test "snippet (#558): the indentation after each line break; CRLF" {
     try testing.expectEqual(14, x.stops[1].from);
 }
 
+test "snippet (#558 review): mirrors nested to blow up, and a long indentation, stop at the budget; values not indented again; $0 only in a default not used is no end; tabs as the indent unit; any time" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diagnostic = .{};
+    // Each stop holds the one before ten times: 10^8 bytes.
+    var body: std.ArrayList(u8) = .empty;
+    try body.appendSlice(a, "${1:x}");
+    for (2..9) |n| {
+        try body.print(a, "${{{d}:", .{n});
+        for (0..10) |_| try body.print(a, "${d}", .{n - 1});
+        try body.appendSlice(a, "}");
+    }
+    try testing.expectError(error.TooLarge, expand(a, try parse(a, body.items, &d), .{}, "", max_output));
+    const lines = try a.alloc(u8, 60_000);
+    @memset(lines, '\n');
+    try testing.expectError(error.TooLarge, expand(a, try parse(a, lines, &d), .{}, &@as([32]u8, @splat(' ')), max_output));
+    const sel = try run(a, "{\n\t$TM_SELECTED_TEXT\n}", .{ .selected = "a\n  b", .tab = "  " }, "    ");
+    try testing.expectEqualStrings("{\n      a\n  b\n    }", sel.text);
+    // `$0` in an empty variable's default is used; in one with a value, not.
+    const used = try run(a, "${1:a}${TM_SELECTED_TEXT:$0}", .{}, "");
+    try testing.expectEqual(2, used.stops.len);
+    const unused = try run(a, "${1:a}${TM_SELECTED_TEXT:$0}", .{ .selected = "s" }, "");
+    try testing.expectEqual(0, unused.stops[1].number);
+    try testing.expectEqual(unused.text.len, unused.stops[1].from);
+    for ([_]i64{ std.math.minInt(i64), -1, std.math.maxInt(i64) }) |t| _ = try run(a, "$CURRENT_YEAR $CURRENT_SECOND", .{ .now_s = t, .zone_min = std.math.maxInt(i16) }, "");
+}
+
 test "snippet (#558): refused in words, with a column" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -491,7 +540,10 @@ fn within(a: std.mem.Allocator, body: []const u8) !void {
         error.InvalidSnippet => return,
         else => return e,
     };
-    const x = try expand(a, p, .{ .file_name = "f.zig" }, "  ");
+    const x = expand(a, p, .{ .file_name = "f.zig" }, "  ", max_output) catch |e| switch (e) {
+        error.TooLarge => return,
+        else => return e,
+    };
     for (x.stops) |st| try testing.expect(st.from <= st.to and st.to <= x.text.len);
 }
 

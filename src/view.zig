@@ -456,6 +456,8 @@ pub const View = struct {
     snippet_set: ?*const @import("snippets.zig").Set = null,
     /// A snippet using `$CLIPBOARD` waiting for the clipboard's text.
     snippet_pending: ?@import("view/snippeting.zig").Pending = null,
+    /// What the text's node last said of a snippet (#558 review).
+    snippet_said: @import("view/snippeting.zig").Said = .{},
     /// Where the selection being dragged started, while the left button
     /// is held on the text.
     // ponytail: an offset, not an anchor: an edit during a drag (another

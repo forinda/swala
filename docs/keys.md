@@ -56,8 +56,8 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+K Ctrl+F` | Format the selection (`format_selection`) |
 | `Ctrl+K Ctrl+H` | Output in the bottom panel, or closed (`toggle_output`) |
 | `Ctrl+Space` | Suggestions at the caret (`trigger_completion`) |
-| `Tab`, `Shift+Tab` | While a snippet is being filled in: its next tab stop, the one before (`next_tab_stop`, `previous_tab_stop`); the last stop ends it |
-| `Escape` | While a snippet is being filled in: stop (`end_snippet`); the text stays |
+| `Tab`, `Shift+Tab` | While a snippet is being filled in: its next tab stop, the one before (`next_tab_stop`, `previous_tab_stop`); the last stop ends it. Fixed keys, ahead of `keymap.json`; with Tab moving the focus, use the palette's Snippet: Next Tab Stop and Snippet: Previous Tab Stop |
+| `Escape` | While a snippet is being filled in: stop (`end_snippet`); the text and the selections stay (under Vim it leaves insert mode too) |
 | `Ctrl+Shift+M` | Show the problems panel and focus it (`focus_problems`) |
 | `Ctrl+J` | Show or hide the bottom panel, on the tab shown last (`toggle_panel`) |
 | `Ctrl+Grave` (Ctrl+\`) | Show the terminal and give it the keys, a terminal opened if none is; again, hide it (`toggle_terminal`) |

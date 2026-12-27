@@ -58,7 +58,7 @@ test "snippets (#558): insert_snippet by name; Tab and Shift+Tab its stops, Esca
     try std.testing.expectEqual(.{ 5, 6 }, h.range(0));
     // Said to screen readers: where in it the caret is.
     const doc = nodeOf(&h.ui, .document, "text") orelse return error.TestExpectedNode;
-    try std.testing.expectEqualStrings("Snippet, tab stop 1 of 2", doc.description);
+    try std.testing.expectEqualStrings("Snippet, tab stop 1 of 1", doc.description);
     h.key(.tab, .{});
     try h.frame();
     try std.testing.expectEqual(.{ 9, 9 }, h.range(0)); // $0: done
