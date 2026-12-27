@@ -38,15 +38,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh auth setup-git && tools/release.sh publish
       # The website's install page lists the releases (read at its build):
-      # its Netlify build hook, a secret, rebuilds it. A failure here only
-      # warns: the release is out either way.
+      # a `swala-release` repository dispatch rebuilds it on GitHub Pages
+      # (its Pages workflow), sent with a token that may write to that
+      # repository (WEBSITE_DISPATCH_TOKEN: fine-grained, forinda/swala-website
+      # only, Contents read and write). A failure here only warns: the
+      # release is out either way.
       - name: Rebuild the website for the release
         if: steps.publish.outputs.released != ''
         env:
-          HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
+          GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
         run: |
-          if [ -z "$HOOK" ]; then echo "NETLIFY_BUILD_HOOK isn't set: the website isn't rebuilt"; exit 0; fi
-          curl -fsS -X POST --max-time 30 "$HOOK" >/dev/null || echo "::warning::The website's build hook failed: rebuild it by hand (Netlify, Deploys, Trigger deploy)."
+          if [ -z "$GH_TOKEN" ]; then echo "WEBSITE_DISPATCH_TOKEN isn't set: the website isn't rebuilt"; exit 0; fi
+          gh api repos/forinda/swala-website/dispatches -f event_type=swala-release >/dev/null || echo "::warning::The website's rebuild couldn't be started: run its Pages workflow by hand (forinda/swala-website, Actions, Pages, Run workflow)."
       - name: Open or update the release pull request
         env:
           GH_TOKEN: ${{ github.token }}
