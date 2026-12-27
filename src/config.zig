@@ -331,6 +331,10 @@ pub const LanguageServer = struct {
     /// Takes swala's JSON schemas (#505, a plugin's `json_schemas`):
     /// fetches none itself, asks swala (`lsp/schemas.zig`).
     json_schemas: bool = false,
+    /// Laid over `settings` while the folder isn't trusted (#547, a
+    /// plugin's `untrusted_settings`): what keeps a server from running
+    /// the folder's own code, such as its TypeScript.
+    untrusted_settings: ?std.json.Value = null,
 };
 
 /// A tool's program (#151, Zed's `lsp.<server>.binary`): `${env:X}`,
@@ -983,7 +987,7 @@ pub const Config = struct {
 
     /// `over` laid on `base`: objects merged key by key, `over` winning;
     /// anything else `over`. Each within `max_settings_depth`, so is this.
-    fn mergeJson(a: std.mem.Allocator, base: ?std.json.Value, over: std.json.Value) error{OutOfMemory}!std.json.Value {
+    pub fn mergeJson(a: std.mem.Allocator, base: ?std.json.Value, over: std.json.Value) error{OutOfMemory}!std.json.Value {
         const b = base orelse return over;
         if (b != .object or over != .object) return over;
         var out: std.json.ObjectMap = .empty;
@@ -1408,7 +1412,7 @@ pub const Config = struct {
     }
 
     fn fromPlugin(id: []const u8, s: plugin.Server, language: []const u8) LanguageServer {
-        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime, .add_on = s.add_on, .json_schemas = s.json_schemas };
+        return .{ .language = language, .command = s.command, .file_types = s.file_types, .settings = s.settings, .plugin = id, .server = s.name, .install_hint = s.install_hint, .download = s.download, .runtime = s.runtime, .add_on = s.add_on, .json_schemas = s.json_schemas, .untrusted_settings = s.untrusted_settings };
     }
 
     /// Each `pick` replaced by the plugin's server it names; one naming

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "typescript",
   "name": "TypeScript",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "TypeScript and JavaScript through typescript-language-server, with the project's own TypeScript, else the one it downloads; TypeScript 7 (its native tsc) when picked.",
   "publisher": "swala",
   "authors": ["The swala authors"],
@@ -15,6 +15,7 @@
         "file_types": [".ts", ".mts", ".cts"],
         "command": ["typescript-language-server", "--stdio"], "runtime": "node",
         "settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } },
+        "untrusted_settings": { "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } },
         "install_hint": "Node.js 22.22.2 or later is needed: install it, then npm install -g typescript-language-server typescript",
         "download": {
           "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
@@ -31,6 +32,7 @@
         "file_types": [".tsx"],
         "command": ["typescript-language-server", "--stdio"], "runtime": "node",
         "settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } },
+        "untrusted_settings": { "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } },
         "install_hint": "Node.js 22.22.2 or later is needed: install it, then npm install -g typescript-language-server typescript",
         "download": {
           "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
@@ -47,6 +49,7 @@
         "file_types": [".js", ".mjs", ".cjs"],
         "command": ["typescript-language-server", "--stdio"], "runtime": "node",
         "settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } },
+        "untrusted_settings": { "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } },
         "install_hint": "Node.js 22.22.2 or later is needed: install it, then npm install -g typescript-language-server typescript",
         "download": {
           "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",
@@ -63,6 +66,7 @@
         "file_types": [".jsx"],
         "command": ["typescript-language-server", "--stdio"], "runtime": "node",
         "settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } },
+        "untrusted_settings": { "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } },
         "install_hint": "Node.js 22.22.2 or later is needed: install it, then npm install -g typescript-language-server typescript",
         "download": {
           "linux-x86_64": { "url": "https://registry.npmjs.org/typescript-language-server/-/typescript-language-server-6.1.0.tgz",

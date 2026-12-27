@@ -229,7 +229,9 @@ the editor instead, its whole height, the divider beside it moved with Left and 
 height); the choice is written as `panel.position`.
 Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
 runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
-packages. In a folder you don't trust, set `"zig": null` first. A server that stops is started again after a few
+packages. In a folder you don't trust, set `"zig": null` first. TypeScript and JavaScript files there run swala's own
+TypeScript, not the project's `node_modules/typescript` (the status bar says "swala's (the folder isn't trusted)"):
+trusting the folder starts them again on the project's, or the version Select TypeScript Version… picked. A server that stops is started again after a few
 seconds, up to five times in three minutes. At most 8 run at once.
 
 ### Completion
