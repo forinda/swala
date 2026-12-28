@@ -63,12 +63,54 @@ test "new window (#552): Ctrl+Shift+N starts swala again with nothing named; thi
     defer std.testing.allocator.free(root);
     h.key(.n, .{ .ctrl = true, .shift = true });
     try h.frame();
+    try h.frame();
+    try h.frame();
     try std.testing.expectEqual(1, fake.starts.items.len);
     const got = fake.starts.items[0];
     try std.testing.expectEqual(2, got.len);
     try std.testing.expectEqualStrings("--new-window", got[1]);
-    try std.testing.expect(!fake.token);
+    // zui's launch token in its environment (z-ui#1040): its window
+    // comes to the front.
+    try std.testing.expect(fake.token);
     try std.testing.expectEqualStrings(root, h.view.project.root);
+}
+
+test "new window (zui#1040): no launch token made, it starts without one" {
+    if (!nw.supported) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var fake: Fake = undefined;
+    try setUp(&h, &p, &fake);
+    defer p.deinit();
+    defer fake.arena.deinit();
+    h.w.launch_refuse = true;
+    h.key(.n, .{ .ctrl = true, .shift = true });
+    for (0..4) |_| try h.frame();
+    try std.testing.expectEqual(1, fake.starts.items.len);
+    try std.testing.expect(!fake.token);
+}
+
+test "new window (zui#1040): a start that fails while waiting for its token is said" {
+    if (!nw.supported) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var fake: Fake = undefined;
+    try setUp(&h, &p, &fake);
+    defer p.deinit();
+    defer fake.arena.deinit();
+    fake.fail = true;
+    h.key(.n, .{ .ctrl = true, .shift = true });
+    for (0..4) |_| try h.frame();
+    try std.testing.expectEqual(0, fake.starts.items.len);
+    var said = false;
+    for (h.ui.semantics) |n| if (std.mem.indexOf(u8, n.label, "Couldn't open a new window") != null) {
+        said = true;
+    };
+    try std.testing.expect(said);
 }
 
 test "open folder in new window (#552): a path after --, a name with a dash too; a file, a missing folder and this window's own refused" {
@@ -89,6 +131,8 @@ test "open folder in new window (#552): a path after --, a name with a dash too;
     var args: std.json.ObjectMap = .empty;
     try args.put(a, "path", .{ .string = "-dash" });
     try std.testing.expectEqual(null, try commands.run(&h.view, a, @import("../../Buffer.zig").local, "open_folder_in_new_window", .{ .object = args }));
+    // Started once its launch token comes (zui#1040), frames later.
+    for (0..3) |_| try h.frame();
     try std.testing.expectEqual(1, fake.starts.items.len);
     try std.testing.expectEqualStrings("--", fake.starts.items[0][2]);
     try std.testing.expectEqualStrings(dash, fake.starts.items[0][3]);
@@ -100,10 +144,8 @@ test "open folder in new window (#552): a path after --, a name with a dash too;
         try std.testing.expect(std.mem.indexOf(u8, why, "refused") != null);
         try std.testing.expect(std.mem.indexOf(u8, why, c[1]) != null);
     }
+    for (0..3) |_| try h.frame();
     try std.testing.expectEqual(1, fake.starts.items.len);
-    // A launch that fails is said, nothing else changes.
-    fake.fail = true;
-    try std.testing.expect((try h.view.newWindowFor(null)) != null);
 }
 
 test "new window (#552): an agent's or a remote client's refused, nothing started" {

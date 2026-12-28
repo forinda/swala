@@ -33,6 +33,7 @@ const log = std.log.scoped(.swala);
 /// run, text typed, a press on the text placed; true when the
 /// text or its selections changed.
 pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
+    try pumpWindows(v, f);
     var moved = false;
     // Modifiers as they were when the left button went down, in event
     // order (Alt can be released in the same frame as the click).
@@ -1266,14 +1267,77 @@ pub fn newWindowFor(v: *View, folder: ?[]const u8) error{OutOfMemory}!?[]const u
         if (@import("file_menu.zig").realRootOf(v)) |mine| if (std.mem.eql(u8, mine, real.?)) return "that folder is open in this window";
     }
     var none: std.process.Environ.Map = .init(a);
-    var env = try nw.environ(a, if (fs.env) |e| &e.process else &none);
-    defer env.deinit();
-    launcher.start(try nw.argv(a, env.get("APPIMAGE"), real), &env) catch |e| return switch (e) {
+    const from = if (fs.env) |e| &e.process else &none;
+    // Past `max_waiting`, at once, without a token.
+    if (v.window_waits.items.len >= nw.max_waiting) {
+        var env = try nw.environ(a, from);
+        defer env.deinit();
+        return startWith(launcher, try nw.argv(a, env.get("APPIMAGE"), real), &env);
+    }
+    // Else started in a frame once zui has a launch token for it
+    // (z-ui#1040), so its window comes to the front. The wait's own
+    // arena holds what it starts with.
+    const gpa = v.editor.gpa;
+    try v.window_waits.ensureUnusedCapacity(gpa, 1);
+    const w = try gpa.create(nw.Waiting);
+    w.arena = .init(gpa);
+    errdefer {
+        w.arena.deinit();
+        gpa.destroy(w);
+    }
+    const wa = w.arena.allocator();
+    w.env = try nw.environ(wa, from);
+    w.argv = try nw.argv(wa, w.env.get("APPIMAGE"), if (real) |r| try wa.dupe(u8, r) else null);
+    w.request = null;
+    w.asked_ms = 0;
+    v.window_waits.appendAssumeCapacity(w);
+    return null;
+}
+
+fn startWith(launcher: @import("../new_window.zig").Launcher, args: []const []const u8, env: *const std.process.Environ.Map) error{OutOfMemory}!?[]const u8 {
+    launcher.start(args, env) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Unsupported => cant,
         error.SpawnFailed => "swala couldn't be started again",
     };
     return null;
+}
+
+/// Each frame: windows waiting for their launch token (z-ui#1040)
+/// asked for one, started with it once it comes, without it when none
+/// can be made or after `token_ms`; a failure said.
+pub fn pumpWindows(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
+    const nw = @import("../new_window.zig");
+    var i: usize = 0;
+    while (i < v.window_waits.items.len) {
+        const w = v.window_waits.items[i];
+        var go = false;
+        if (w.request == null) {
+            if (f.launchToken()) |r| {
+                w.request = r;
+                w.asked_ms = f.time_ms;
+            } else go = true;
+        } else {
+            for (f.launch_tokens) |ans| if (ans.request == w.request.?) {
+                go = true;
+                if (ans.token) |t| try w.env.put(t.kind.env(), t.text());
+            };
+            if (!go and f.time_ms - w.asked_ms >= nw.token_ms) go = true;
+        }
+        if (!go) {
+            f.redrawIn(nw.token_ms);
+            i += 1;
+            continue;
+        }
+        _ = v.window_waits.orderedRemove(i);
+        defer {
+            w.env.deinit();
+            w.arena.deinit();
+            v.editor.gpa.destroy(w);
+        }
+        const why = if (v.window_launcher) |l| try startWith(l, w.argv, &w.env) else cant;
+        if (why) |y| sayNoWindow(v, y);
+    }
 }
 
 /// Makes the folder `path` (absolute) the project: project search

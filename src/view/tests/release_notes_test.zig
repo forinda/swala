@@ -127,7 +127,8 @@ test "release notes (#586 review): the page has the keys when it opens; End, Tab
     var items: usize = 0;
     var last_link: ?zui.semantics.Node = null;
     for (h.ui.semantics) |n| {
-        if (n.role == .group and std.mem.startsWith(u8, n.label, "Heading ")) headings += 1;
+        // Headings with a level (zui#1046), named by their text.
+        if (n.role == .heading and n.level >= 1 and std.mem.startsWith(u8, n.label, "swala ")) headings += 1;
         if (n.role == .list_item) items += 1;
         if (n.role == .link) last_link = n;
     }

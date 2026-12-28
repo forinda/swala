@@ -1335,6 +1335,10 @@ const App = struct {
     fn build(app: *App, f: *zui.Ui.Frame) !void {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
+        // Fonts a change replaced (it may run inside a build): let go of
+        // before this frame draws anything, the last one that used them
+        // over (#592 review).
+        if (f.window_id == .main) if (app.startup) |s| if (app.ui) |ui| s.releaseDying(ui);
         if (f.window_id != .main) {
             if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;

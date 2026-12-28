@@ -328,6 +328,8 @@ pub const View = struct {
     open_wanted: ?OpenKind = null,
     /// How a new window is started (#552), set by main; none: refused.
     window_launcher: ?@import("new_window.zig").Launcher = null,
+    /// Windows waiting for their launch token (`input.pumpWindows`).
+    window_waits: std.ArrayList(*@import("new_window.zig").Waiting) = .empty,
     /// What the open dialog up is for.
     open_kind: OpenKind = .files,
     /// The project's folder when Open Folder chose it (owned;
@@ -1661,6 +1663,12 @@ pub const View = struct {
     }
 
     pub fn deinit(v: *View) void {
+        for (v.window_waits.items) |w| {
+            w.env.deinit();
+            w.arena.deinit();
+            v.editor.gpa.destroy(w);
+        }
+        v.window_waits.deinit(v.editor.gpa);
         v.breakpoints.deinit();
         @import("view/debugging.zig").deinit(v);
         @import("view/composer.zig").deinit(v);
