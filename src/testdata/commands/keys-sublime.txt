@@ -73,6 +73,7 @@ Ctrl+Period	code_actions
 Ctrl+Right	{"move":{"motion":"word_right","extend":false}}
 Ctrl+S	save
 Ctrl+Shift+0	window_zoom_reset
+Ctrl+Shift+5	split_terminal
 Ctrl+Shift+Alt+A	unstage_change
 Ctrl+Shift+Alt+C	copy_relative_path
 Ctrl+Shift+D	toggle_run_and_debug
@@ -229,6 +230,7 @@ shortcut skip_match	Ctrl+K Ctrl+D
 shortcut split_editor	Ctrl+Backslash
 shortcut split_lines	Ctrl+Shift+L
 shortcut split_selections	Ctrl+K Shift+S
+shortcut split_terminal	Ctrl+Shift+5
 shortcut stage_change	Ctrl+Alt+A
 shortcut stage_file	Ctrl+K Alt+A
 shortcut step_into	F11

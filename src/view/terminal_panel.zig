@@ -96,6 +96,15 @@ pub const Term = struct {
     echo_until: i64 = 0,
     /// An agent's terminal (#516): its output kept here too.
     capture: ?*Capture = null,
+    /// The dock tab it's in (#585): a tab is the run of terminals in
+    /// `Terminals.list` with the same `tab`, side by side.
+    tab: u32 = 0,
+    /// Its share of its tab's width.
+    pane: zui.widgets.Pane = .{ .min = 80 },
+    /// Where it was drawn last, and its grid's id (`.none` while its
+    /// tab isn't shown).
+    rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    id: zui.Id = .none,
 
     fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
         if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
@@ -217,9 +226,20 @@ pub const Terminals = struct {
     /// The colors terminals are drawn in (the theme's, #94).
     colors: ?Colors = null,
     next_number: u32 = 1,
+    next_tab: u32 = 1,
     /// A new terminal asked for, opened in the next build (it needs the
     /// grid's size).
     want_new: bool = false,
+    /// It splits the shown tab (#585) rather than opening a tab.
+    want_split: bool = false,
+    /// The split that had the keys last frame (#585), or none: when it
+    /// goes (closed, another tab shown) the keys go to the one shown.
+    held_id: zui.Id = .none,
+    /// `split_terminal`'s keys, for the menu (the frame's).
+    split_keys: []const u8 = "",
+    /// The terminals' list's selection on the shown tab's own row, not
+    /// its split (#585).
+    list_on_tab: bool = false,
     /// The next terminal's folder (`openIn`), once.
     next_cwd: [std.fs.max_path_bytes]u8 = undefined,
     next_cwd_len: usize = 0,
@@ -339,6 +359,7 @@ pub const Terminals = struct {
         @memcpy(p.want_profile_buf[0..n], name[0..n]);
         p.want_profile = p.want_profile_buf[0..n];
         p.openNew();
+        p.want_split = false;
     }
 
     /// Another terminal started in `dir` (absolute; #531's Open in
@@ -348,6 +369,7 @@ pub const Terminals = struct {
         @memcpy(p.next_cwd[0..dir.len], dir);
         p.next_cwd_len = dir.len;
         p.openNew();
+        p.want_split = false;
     }
 
     /// `new_terminal`: another terminal, shown and given the keys.
@@ -355,6 +377,82 @@ pub const Terminals = struct {
         p.shown = true;
         p.focus_grid = true;
         p.want_new = true;
+        p.want_split = false;
+    }
+
+    /// `split_terminal` (#585): another terminal beside the shown one in
+    /// its tab, given the keys; with none, the first.
+    // ponytail: side by side only; a split starts in the folder, not the
+    // shell beside it's cwd (OSC 7 would tell it); the right-click menu
+    // opens on the split with the keys only; Ctrl+Shift+5 isn't typeable on
+    // AZERTY (the palette is); the session keeps no layout (it keeps no
+    // terminals). Each when someone asks.
+    pub fn openSplit(p: *Terminals) void {
+        p.openNew();
+        p.want_split = p.list.items.len > 0;
+    }
+
+    /// The terminals of the tab terminal `i` is in: `list[from..to]`.
+    pub fn tabRange(p: *const Terminals, i: usize) struct { from: usize, to: usize } {
+        const items = p.list.items;
+        if (i >= items.len) return .{ .from = i, .to = i };
+        var from = i;
+        while (from > 0 and items[from - 1].tab == items[i].tab) from -= 1;
+        var to = i + 1;
+        while (to < items.len and items[to].tab == items[i].tab) to += 1;
+        return .{ .from = from, .to = to };
+    }
+
+    /// How many tabs there are.
+    pub fn tabCount(p: *const Terminals) usize {
+        var n: usize = 0;
+        for (p.list.items, 0..) |t, i| {
+            if (i == 0 or p.list.items[i - 1].tab != t.tab) n += 1;
+        }
+        return n;
+    }
+
+    /// Split `i` given the keys: the grid's id and rect become its; a
+    /// selection by press starts over there.
+    pub fn focusSplit(p: *Terminals, i: usize) void {
+        if (i >= p.list.items.len or i == p.active) return;
+        p.active = i;
+        p.list_on_tab = false;
+        const t = p.list.items[i];
+        if (t.id != .none) {
+            p.grid_id = t.id;
+            p.grid_rect = t.rect;
+        }
+        p.anchor = null;
+        p.last_press = null;
+        p.drag = null;
+        p.mouse_held = null;
+    }
+
+    /// The next split of the shown tab (or the previous), wrapping; false
+    /// when it has one.
+    pub fn stepSplit(p: *Terminals, back: bool) bool {
+        const r = p.tabRange(p.active);
+        const n = r.to - r.from;
+        if (n < 2) return false;
+        const at = p.active - r.from;
+        p.focusSplit(r.from + (if (back) at + n - 1 else at + 1) % n);
+        return true;
+    }
+
+    fn splitOf_(p: *const Terminals, t: *const Term, r: anytype) SplitOf {
+        var i: usize = 0;
+        for (p.list.items[r.from..r.to], 0..) |x, j| if (x == t) {
+            i = j;
+        };
+        return .{ .tab = p.list.items[r.from].number, .i = i, .n = r.to - r.from };
+    }
+
+    /// The split whose grid is `id`, among those shown.
+    pub fn splitOf(p: *const Terminals, id: zui.Id) ?usize {
+        if (id == .none) return null;
+        for (p.list.items, 0..) |t, i| if (t.id == id) return i;
+        return null;
     }
 
     /// A debugger's `runInTerminal` (#327): `profile` (its program, args,
@@ -465,11 +563,24 @@ pub const Terminals = struct {
         const asked_cwd: ?[]const u8 = if (asked_len > 0) cwd_buf[0..asked_len] else null;
         // The profile picked, taken whatever happens next: a later
         // new_terminal opens the default (#353 review).
-        const picked = p.want_profile;
+        var picked = p.want_profile;
         p.want_profile = null;
         // A debugger's program (#327): its own profile, its outcome kept.
         var run = p.want_run;
         p.want_run = null;
+        // A split (#585): beside the shown one, running its profile when
+        // it ran one offered (else the default; never a run's program).
+        const split = p.want_split and run == null and p.active < p.list.items.len;
+        p.want_split = false;
+        var split_buf: [128]u8 = undefined;
+        if (split and picked == null) {
+            const t = p.list.items[p.active];
+            if (t.profiled and t.capture == null) for (p.profiles) |x| if (std.mem.eql(u8, x.name, t.shell) and t.shell.len <= split_buf.len) {
+                @memcpy(split_buf[0..t.shell.len], t.shell);
+                picked = split_buf[0..t.shell.len];
+                break;
+            };
+        }
         defer if (run) |*w| {
             const r = &p.ran[@backingInt(w.owner)];
             if (r.* == null or r.*.?.token != w.token) r.* = .{ .token = w.token, .pid = null, .why = p.failed orelse "the terminal couldn't start it" };
@@ -537,6 +648,16 @@ pub const Terminals = struct {
         };
         t.* = .{ .pty = pt, .screen = screen, .number = p.next_number, .shell = name, .profiled = prof != null, .rows = rows, .cols = cols };
         p.next_number += 1;
+        if (split) {
+            // Half of the one split.
+            const was = p.list.items[p.active];
+            t.tab = was.tab;
+            was.pane.size /= 2;
+            t.pane.size = was.pane.size;
+        } else {
+            t.tab = p.next_tab;
+            p.next_tab += 1;
+        }
         // An agent's: its output kept (#516).
         var capture: ?u32 = null;
         if (run) |w| if (w.capture) |limit| {
@@ -563,8 +684,11 @@ pub const Terminals = struct {
         if (capture != null and p.list.items.len > 0) {
             p.list.appendAssumeCapacity(t);
         } else {
-            p.list.insertAssumeCapacity(@min(p.active + 1, p.list.items.len), t);
-            p.active = @min(p.active + 1, p.list.items.len - 1);
+            // A split right of the shown one; a tab after the shown tab's
+            // last split (#585: never inside a split tab).
+            const at = if (split) p.active + 1 else if (p.active < p.list.items.len) p.tabRange(p.active).to else p.list.items.len;
+            p.list.insertAssumeCapacity(at, t);
+            p.focusSplit(at);
         }
         if (p.list.items.len == 1) p.active = 0;
     }
@@ -573,6 +697,11 @@ pub const Terminals = struct {
     pub fn close(p: *Terminals, i: usize, sources: ?*zui.Sources) void {
         const gpa = p.gpa orelse return;
         if (i >= p.list.items.len) return;
+        // A split's room to its neighbour in its tab, the left one first,
+        // which takes the keys if it had them (#585).
+        const r = p.tabRange(i);
+        const neighbour: ?usize = if (r.to - r.from < 2) null else if (i > r.from) i - 1 else i + 1;
+        if (neighbour) |n| p.list.items[n].pane.size += p.list.items[i].pane.size;
         const t = p.list.orderedRemove(i);
         const pid = t.pty.pid;
         // An agent's, closed before it ended: hung up, as it is.
@@ -583,7 +712,13 @@ pub const Terminals = struct {
         // Not ended yet: reaped later, by `pump`.
         if (!pty_mod.Pty.reapPid(pid)) p.orphans.append(gpa, pid) catch log.warn("terminal: shell {d} left unreaped", .{pid});
         gpa.destroy(t);
-        p.active = zui.widgets.tabAfterClose(p.active, i, p.list.items.len + 1);
+        if (neighbour) |n| {
+            const at = if (n > i) n - 1 else n;
+            if (p.active == i) {
+                p.active = at;
+                p.focus_grid = true;
+            } else if (p.active > i) p.active -= 1;
+        } else p.active = zui.widgets.tabAfterClose(p.active, i, p.list.items.len + 1);
         if (p.list.items.len == 0) {
             p.shown = false;
             p.give_back = true;
@@ -668,10 +803,18 @@ pub const Terminals = struct {
     }
 
     /// The next terminal (or the previous), wrapping.
+    /// By tab (#585), to its first split.
+    /// ponytail: not the split used last in that tab.
     pub fn cycle(p: *Terminals, back: bool) void {
         const n = p.list.items.len;
-        if (n == 0) return;
-        p.active = if (back) (p.active + n - 1) % n else (p.active + 1) % n;
+        if (n == 0 or p.active >= n) return;
+        const r = p.tabRange(p.active);
+        const to = if (back) p.tabRange(if (r.from == 0) n - 1 else r.from - 1).from else if (r.to == n) 0 else r.to;
+        // The old tab's grids aren't there any more: what comes for them
+        // until the next build is the new tab's, which takes the keys.
+        for (p.list.items) |x| x.id = .none;
+        p.focusSplit(to);
+        p.focus_grid = true;
     }
 
     /// A key pressed on the grid; whether it sent anything. Enter on a
@@ -934,34 +1077,81 @@ pub const Terminals = struct {
     /// a close button on each; Delete closes the selected one.
     fn buildList(p: *Terminals, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
         const ch = zui.widgets.controlHeight(f);
-        const n = p.list.items.len;
-        var names: [max_terms][64]u8 = undefined;
-        var sel = p.active;
-        var l = try zui.widgets.beginList(f, @src(), rect, n, &sel, .{ .label = "Terminals" });
+        // A row per tab; a split tab's under it a row per split (#585).
+        // ponytail: split rows always shown, the tab's row not folding.
+        const Row = struct { term: usize, root: bool, splits: usize };
+        var rows: [2 * max_terms]Row = undefined;
+        var n: usize = 0;
+        var sel: usize = 0;
+        var i: usize = 0;
+        while (i < p.list.items.len) {
+            const r = p.tabRange(i);
+            const k = r.to - r.from;
+            rows[n] = .{ .term = r.from, .root = true, .splits = k };
+            const here = p.active >= r.from and p.active < r.to;
+            if (here and (k < 2 or p.list_on_tab)) sel = n;
+            n += 1;
+            if (k >= 2) for (r.from..r.to) |j| {
+                rows[n] = .{ .term = j, .root = false, .splits = k };
+                if (p.active == j and !p.list_on_tab) sel = n;
+                n += 1;
+            };
+            i = r.to;
+        }
+        var names: [2 * max_terms][96]u8 = undefined;
+        const was = sel;
+        var l = try zui.widgets.beginList(f, @src(), rect, n, &sel, .{ .label = "Terminals", .tree = true });
         p.list_id = l.id;
         if (p.focus_list) {
             p.focus_list = false;
             f.focus(l.id);
         }
-        var close_at: ?usize = null;
+        var close_at: ?Row = null;
         while (try l.next()) |r| {
-            const label_ = p.list.items[r.index].label(&names[r.index]);
-            try zui.widgets.label(f, .{ .x = r.rect.x + @round(8 * f.scale), .y = r.rect.y, .w = @max(0, r.rect.w - ch - @round(8 * f.scale)), .h = r.rect.h }, label_, .{});
+            const row = rows[r.index];
+            const t = p.list.items[row.term];
+            var nb: [64]u8 = undefined;
+            const label_ = if (row.root and row.splits >= 2)
+                std.fmt.bufPrint(&names[r.index], "{s} ({d} splits)", .{ t.label(&nb), row.splits }) catch t.label(&names[r.index])
+            else
+                t.label(&names[r.index]);
+            // ponytail: a split tab's row doesn't fold, so says nothing of it.
+            const content = try r.disclosure(if (row.root) 0 else 1, .leaf);
+            try zui.widgets.label(f, .{ .x = content.x, .y = r.rect.y, .w = @max(0, r.rect.x + r.rect.w - ch - content.x), .h = r.rect.h }, label_, .{});
             const close_label = try std.fmt.allocPrint(f.arena, "Close {s}", .{label_});
-            if (try zui.widgets.iconButton(f, @src(), .{ .x = r.rect.x + r.rect.w - ch, .y = r.rect.y + @round((r.rect.h - ch) / 2), .w = ch, .h = ch }, zui.icons.lucide.x, close_label, .{ .key = p.list.items[r.index].number, .variant = .flat })) close_at = r.index;
+            if (try zui.widgets.iconButton(f, @src(), .{ .x = r.rect.x + r.rect.w - ch, .y = r.rect.y + @round((r.rect.h - ch) / 2), .w = ch, .h = ch }, zui.icons.lucide.x, close_label, .{ .key = @as(u64, t.number) * 2 + @intFromBool(row.root), .variant = .flat })) close_at = row;
         }
         const res = try l.end();
         // Delete on the list closes the selected one.
         for (f.events, 0..) |e, k| if (e == .key and e.key.pressed and e.key.sym == .delete and k < f.targets.len and f.targets[k] == l.id) {
-            close_at = sel;
+            if (sel < n) close_at = rows[sel];
         };
         // Arrows choose which shows; a press or Enter gives it the keys.
-        if (sel < n) p.active = sel;
+        // The tab's own row selected stays there (Up past it, Delete on
+        // it); its split shown is the one shown already when it's that tab.
+        if (sel < n and sel != was) {
+            const row = rows[sel];
+            const r = p.tabRange(row.term);
+            if (!(row.root and p.active >= r.from and p.active < r.to)) p.focusSplit(row.term);
+            p.list_on_tab = row.root and row.splits >= 2;
+        }
         if (res.pressed != null or res.activated != null) p.focus_grid = true;
-        if (close_at) |i| {
-            p.close(i, f.sources);
+        if (close_at) |row| {
+            // A tab's row closes every split of it.
+            if (row.root) {
+                const r = p.tabRange(row.term);
+                var j = r.to;
+                while (j > r.from) {
+                    j -= 1;
+                    p.close(j, f.sources);
+                }
+            } else p.close(row.term, f.sources);
             // The keys stay in the list while it's there, else the grid's.
-            if (p.list.items.len >= 2) p.focus_list = true else if (p.list.items.len == 1) p.focus_grid = true;
+            p.list_on_tab = false;
+            if (p.list.items.len >= 2) {
+                p.focus_list = true;
+                p.focus_grid = false;
+            } else if (p.list.items.len == 1) p.focus_grid = true;
         }
     }
 
@@ -1001,25 +1191,71 @@ pub const Terminals = struct {
         const rows: u16 = @intFromFloat(std.math.clamp(@floor(grid.h / p.cell.h), 1, 500));
         if (p.want_new) {
             p.want_new = false;
-            try p.spawn(rows, cols);
+            // A split starts at half (laid out again right after).
+            try p.spawn(rows, if (p.want_split) @max(1, cols / 2) else cols);
         }
 
         if (list_w > 0) try p.buildList(f, .{ .x = rect.x + rect.w - list_w, .y = rect.y, .w = list_w, .h = rect.h });
-        p.grid_id = f.id(@src(), 0);
-        p.grid_rect = grid;
         p.grid_serial = f.serial;
-        const t = p.current() orelse {
+        for (p.list.items) |x| x.id = .none;
+        if (p.current() == null) {
             p.grid_id = .none;
+            p.grid_rect = grid;
             if (p.failed) |why| _ = try zui.text.draw(&f.list, f.arena, faces, why, grid.x, grid.y + m.ascent, size, c.text_muted);
             return;
-        };
-        if (t.rows != rows or t.cols != cols) {
-            t.rows = rows;
-            t.cols = cols;
-            t.pty.resize(.{ .rows = rows, .cols = cols, .width = @intFromFloat(grid.w), .height = @intFromFloat(grid.h) });
-            t.screen.resize(rows, cols) catch {};
         }
-        const it = try f.interact(p.grid_id, grid, .{ .click = true, .focus = true, .scroll = true });
+        // The shown tab's splits side by side (#585), a divider between
+        // each two; each its own grid, pty size and node.
+        // ponytail: side by side only, no splits stacked.
+        const tr = p.tabRange(p.active);
+        const nsplit = tr.to - tr.from;
+        var panes: [max_terms]zui.widgets.Pane = undefined;
+        for (p.list.items[tr.from..tr.to], 0..) |x, j| panes[j] = x.pane;
+        const rects: []const zui.DrawList.Rect = if (nsplit < 2) &.{grid} else try zui.widgets.splitN(f, @src(), grid, .row, panes[0..nsplit], .{ .key = p.list.items[tr.from].tab, .label = "Resize Terminal Split" });
+        var its: [max_terms]zui.Interaction = undefined;
+        for (p.list.items[tr.from..tr.to], rects, 0..) |x, rr, j| {
+            x.pane.size = panes[j].size;
+            // A gap each side of the divider.
+            const g = @round(4 * s);
+            x.rect = if (nsplit < 2) rr else .{ .x = rr.x + (if (j > 0) g else 0), .y = rr.y, .w = @max(0, rr.w - (if (j > 0) g else 0) - (if (j + 1 < nsplit) g else 0)), .h = rr.h };
+            x.id = f.id(@src(), x.number);
+            const xc: u16 = @intFromFloat(std.math.clamp(@floor(x.rect.w / p.cell.w), 1, 1000));
+            if (x.rows != rows or x.cols != xc) {
+                x.rows = rows;
+                x.cols = xc;
+                x.pty.resize(.{ .rows = rows, .cols = xc, .width = @intFromFloat(x.rect.w), .height = @intFromFloat(x.rect.h) });
+                x.screen.resize(rows, xc) catch {};
+            }
+        }
+        // The keys asked for, or the split that had them gone: the shown
+        // split's, before any split says it has them.
+        const held_gone = p.held_id != .none and f.input != null and (f.input.?.focused == .none or f.input.?.focused == p.held_id) and for (p.list.items[tr.from..tr.to]) |x| {
+            if (x.id == p.held_id) break false;
+        } else true;
+        if (p.focus_grid or held_gone) {
+            p.focus_grid = false;
+            f.focus(p.current().?.id);
+        }
+        for (p.list.items[tr.from..tr.to], 0..) |x, j| {
+            its[j] = try f.interact(x.id, x.rect, .{ .click = true, .focus = true, .scroll = true });
+            // F6 or a click gave another split the keys: it's the shown one.
+            if (its[j].focused and tr.from + j != p.active) p.focusSplit(tr.from + j);
+        }
+        const t = p.current().?;
+        p.grid_id = t.id;
+        p.grid_rect = t.rect;
+        const it = its[p.active - tr.from];
+        p.held_id = if (it.focused) t.id else .none;
+        // Output where the keys aren't isn't read later, stale, when they
+        // come (#585). ponytail: nor said as it comes.
+        for (p.list.items, 0..) |x, k| if (k != p.active) {
+            x.heard = false;
+        };
+        // The others drawn as they are, unfocused.
+        for (p.list.items[tr.from..tr.to]) |x| if (x != t) {
+            _ = try draw(f, x, x.rect, p.cell.w, p.cell.h, lead + m.ascent, faces, size, false, true, x.id, p.splitOf_(x, tr));
+        };
+        const area = t.rect;
         // Its menu (#487): a right click, or Shift+F10 or the Menu key with
         // the keys on the grid; while the program has the mouse or a
         // full-screen program's screen shows, Shift+right click (as xterm
@@ -1031,6 +1267,7 @@ pub const Terminals = struct {
             .{ .label = "Clear" },
             .{ .separator = true },
             .{ .label = "New Terminal" },
+            .{ .label = "Split Terminal", .shortcut = p.split_keys },
             .{ .label = "Kill Terminal" },
         };
         var pick: ?zui.widgets.MenuPick = null;
@@ -1042,10 +1279,10 @@ pub const Terminals = struct {
             const menu_id = f.id(menu_src, 0);
             for (f.events, 0..) |e, ei| if (ei < f.targets.len and f.targets[ei] == menu_id and e == .pointer_button and
                 e.pointer_button.button == .right and e.pointer_button.pressed) f.focus(p.grid_id);
-            pick = try zui.widgets.contextMenu(f, menu_src, grid, &items, .{ .label = "Terminal" });
+            pick = try zui.widgets.contextMenu(f, menu_src, area, &items, .{ .label = "Terminal" });
         } else {
             p.right_id = f.id(menu_src, 1);
-            _ = try f.interact(p.right_id, grid, .{ .context = true });
+            _ = try f.interact(p.right_id, area, .{ .context = true });
             if (p.shift_menu) pick = try zui.widgets.popupMenu(f, p.grid_id, p.shift_menu_at, &p.shift_menu, &items, .{ .label = "Terminal" });
         }
         if (pick) |got| switch (got.item) {
@@ -1054,7 +1291,8 @@ pub const Terminals = struct {
             2 => t.screen.selectAll(),
             3 => t.screen.clear(),
             5 => p.openNew(),
-            6 => p.kill_number = t.number, // as the strip's Kill, next frame
+            6 => p.openSplit(),
+            7 => p.kill_number = t.number, // as the strip's Kill, next frame
             else => {},
         };
         // A held press selects as the pointer moves.
@@ -1074,7 +1312,7 @@ pub const Terminals = struct {
             if (t.screen.linkAt(at, &buf)) |link| {
                 f.cursor = .pointer;
                 const tip = try std.fmt.allocPrint(f.arena, "{s} (Ctrl+click to open)", .{try shownLink(f.arena, link)});
-                const cell: zui.DrawList.Rect = .{ .x = grid.x + @as(f32, @floatFromInt(at.col)) * p.cell.w, .y = grid.y + @as(f32, @floatFromInt(at.row)) * p.cell.h, .w = p.cell.w, .h = p.cell.h };
+                const cell: zui.DrawList.Rect = .{ .x = area.x + @as(f32, @floatFromInt(at.col)) * p.cell.w, .y = area.y + @as(f32, @floatFromInt(at.row)) * p.cell.h, .w = p.cell.w, .h = p.cell.h };
                 try zui.widgets.tooltip(f, @src(), cell, tip, .{ .widget = .none, .key = std.hash.Wyhash.hash(0, link), .delay_ms = 0 });
             }
         };
@@ -1102,10 +1340,6 @@ pub const Terminals = struct {
                 },
             }
         }
-        if (p.focus_grid) {
-            p.focus_grid = false;
-            f.focus(p.grid_id);
-        }
         // The cursor blinks when the program asks (DECSCUSR, mode 12),
         // at the desktop's pace, starting over as it moves or is typed at.
         const cur = t.screen.cursor();
@@ -1119,8 +1353,14 @@ pub const Terminals = struct {
         if (input or p.blink_from == null) p.blink_from = f.time_ms;
         const lit = !it.focused or !cur.blinking or @import("text_pane.zig").blinkOn(f, p.blink_from.?, false);
         const find_done = p.updateFind(f, t);
-        const shown = try draw(f, t, grid, p.cell.w, p.cell.h, lead + m.ascent, faces, size, it.focused, lit, p.grid_id);
-        try p.buildFind(f, t, grid, find_done);
+        const shown = try draw(f, t, area, p.cell.w, p.cell.h, lead + m.ascent, faces, size, it.focused, lit, p.grid_id, p.splitOf_(t, tr));
+        // Which split has the keys, while there are two or more.
+        // In the gap around it, off the cells.
+        if (nsplit >= 2 and it.focused) {
+            const o = @round(3 * s);
+            try f.draw(.{ .border = .{ .bounds = .{ .x = area.x - o, .y = area.y - o, .w = area.w + 2 * o, .h = area.h + 2 * o }, .color = c.accent, .width = @round(2 * s), .radius = .all(0) } });
+        }
+        try p.buildFind(f, t, area, find_done);
         // New output, politely (#95): the last lines, at most once per
         // `announce_ms`, each time a status node of its own.
         if (t.heard) {
@@ -1132,7 +1372,7 @@ pub const Terminals = struct {
                 p.said_len = lastLines(shown.text, shown.cursor_row, &p.said).len;
             } else f.redrawIn(@intCast(announce_ms - since));
         }
-        if (p.said_len > 0) try f.describe(.{ .id = f.id(@src(), p.said_count), .role = .status, .label = try std.fmt.allocPrint(f.arena, "Terminal: {s}", .{p.said[0..p.said_len]}), .bounds = grid });
+        if (p.said_len > 0) try f.describe(.{ .id = f.id(@src(), p.said_count), .role = .status, .label = try std.fmt.allocPrint(f.arena, "Terminal: {s}", .{p.said[0..p.said_len]}), .bounds = area });
     }
 };
 
@@ -1185,7 +1425,10 @@ test "lastLines: the last lines with text up to the cursor's row, joined, cut on
 }
 
 /// Draws the screen and describes it; what it says, a line per row.
-fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, lit: bool, id: zui.Id) !struct { text: []const u8, cursor_row: usize } {
+/// Which split of its tab a terminal is (#585), for its label.
+const SplitOf = struct { tab: u32, i: usize, n: usize };
+
+fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, ascent: f32, faces: []const zui.text.Face, size: f32, focused: bool, lit: bool, id: zui.Id, split: SplitOf) !struct { text: []const u8, cursor_row: usize } {
     const colors = t.screen.drawnColors();
     try f.draw(.{ .rect = .{ .bounds = rect, .color = colors.background } });
     var cells: [1000]vt.Screen.Cell = undefined;
@@ -1325,7 +1568,12 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
     }
     var nb: [64]u8 = undefined;
     var lb: [80]u8 = undefined;
-    const label = std.fmt.bufPrint(&lb, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
+    const label = if (split.n < 2)
+        std.fmt.bufPrint(&lb, "Terminal {s}", .{t.label(&nb)}) catch "Terminal"
+    else blk: {
+        const title = t.screen.title();
+        break :blk std.fmt.bufPrint(&lb, "Terminal {d}, split {d} of {d}: {s}", .{ t.number, split.i + 1, split.n, cutAt(if (title.len > 0) title[0..@min(title.len, 40)] else t.shell) }) catch "Terminal";
+    };
     try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true, .caret = if (found) |sel| zui.semantics.Caret.of(@min(sel[0], text.items.len), @min(sel[1], text.items.len), text.items.len) else if (caret_shown) zui.semantics.Caret.of(caret, caret, text.items.len) else null });
     return .{ .text = text.items, .cursor_row = if (caret_shown) cur.row else t.rows };
 }

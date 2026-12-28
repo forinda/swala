@@ -52,6 +52,8 @@ with its description and a JSON Schema of its arguments.
 | `toggle_output` | The bottom panel on Output (what swala, its language servers and its grammars said), or closed when it shows Output |
 | `toggle_terminal`, `new_terminal` | The terminal dock shown (a terminal opened if none is) or hidden; another terminal |
 | `new_terminal_with_profile` | A terminal profile picked in the palette, then a terminal running it |
+| `split_terminal` | Another terminal beside the shown one in its tab, running its profile (else the default); with none open, the first |
+| `focus_next_terminal_split`, `focus_previous_terminal_split` | The keys to the next or previous terminal of the shown split tab, wrapping (Alt+Right, Alt+Left over a split tab) |
 | `kill_terminal` | The active terminal closed, its shell hung up; the last one closing hides the panel |
 | `open_diff` | The file's changes since HEAD in the text's place, Unified, Split or Guided (Guided: HEAD's lines left and yours right, a band between joining each change to the lines it replaces, with » rolling it back and + staging it; the layout kept as `diff.layout`) (a file chosen in Source Control too, and a change's Open diff): a header with the file's status, its folder and name, its added and removed counts, how much is staged (Not staged, Staged, Partly staged), Roll back file and Stage file (Unstage file once all is staged); each change a card under git's `@@ -a,n +b,m @@` header with its own Roll back and Stage (Shift+click or Shift+arrows select lines in a change: "N lines selected", then Roll back lines and Stage lines act on those alone); a footer counting the changes. Escape closes them; Enter or a double click on a line, or Open File in the header (`open_file_from_diff`), shows the text there; the tab reads "name (Changes)" while they show, and another file shown (a tab, the Explorer) is its text. A file new to the repository shows every line added (Untracked, or Added once staged); a file in no repository or one git ignores says so |
 | `open_file_from_diff` | From the diff view, the file's text at the selected row's line (a change's header: its first line), in view, the keys there (Ctrl+K O; Open File in the diff's header); `open_diff` goes back |
@@ -175,5 +177,5 @@ The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_co
 `author` (a number: an agent's edits are its own, undone separately from yours), and `info`: the running swala's rows
 of `swala --info`, each `{"key", "label", "value"}`. Any program can speak it. A few
 commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
-`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `open_in_terminal`, `toggle_panel` and
+`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `split_terminal`, `focus_next_terminal_split`, `focus_previous_terminal_split`, `kill_terminal`, `open_in_terminal`, `toggle_panel` and
 `toggle_maximized_panel` (a terminal is a shell taking the keys, and the panel may come back on it).

@@ -973,17 +973,17 @@ test "terminal (#369): two terminals listed down the right side, each with its c
     h.key(.grave, .{ .ctrl = true });
     try h.frame();
     try h.frame();
-    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals") == null);
+    try std.testing.expect(harness.nodeOf(&h.ui, .tree, "Terminals") == null);
     try std.testing.expect(harness.nodeNamed(&h.ui, "New Terminal") != null);
     h.clickNode(.button, "New Terminal");
     try h.frame();
     try h.frame();
     try std.testing.expectEqual(2, h.view.terminals.list.items.len);
-    const list = harness.nodeOf(&h.ui, .list, "Terminals") orelse return error.TestNoList;
+    const list = harness.nodeOf(&h.ui, .tree, "Terminals") orelse return error.TestNoList;
     try std.testing.expect(list.bounds.x > termNode(&h).?.bounds.x + termNode(&h).?.bounds.w - 1);
     try std.testing.expectEqual(1, h.view.terminals.active);
     var first: ?zui.semantics.Node = null;
-    for (h.ui.semantics) |n| if (n.role == .list_item and first == null and n.bounds.x >= list.bounds.x) {
+    for (h.ui.semantics) |n| if (n.role == .treeitem and first == null and n.bounds.x >= list.bounds.x) {
         first = n;
     };
     h.click(.{ .x = first.?.bounds.x + 10, .y = first.?.bounds.y + first.?.bounds.h / 2 });
@@ -998,7 +998,7 @@ test "terminal (#369): two terminals listed down the right side, each with its c
     try h.frame();
     try h.frame();
     try std.testing.expectEqual(1, h.view.terminals.list.items.len);
-    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals") == null);
+    try std.testing.expect(harness.nodeOf(&h.ui, .tree, "Terminals") == null);
 }
 
 test "terminal (#369): kill_terminal closes the one shown; the last closing hides the panel" {
@@ -1115,18 +1115,18 @@ test "terminal (#369 review): arrows in the terminals' list choose one and keep 
     h.view.terminals.focus_list = true;
     try h.frame();
     try h.frame();
-    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    try std.testing.expect(harness.nodeOf(&h.ui, .tree, "Terminals").?.state.focused);
     const was = h.view.terminals.active;
     h.key(.up, .{});
     try h.frame();
     try h.frame();
     try std.testing.expect(h.view.terminals.active != was);
-    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    try std.testing.expect(harness.nodeOf(&h.ui, .tree, "Terminals").?.state.focused);
     h.key(.delete, .{});
     try h.frame();
     try h.frame();
     try std.testing.expectEqual(2, h.view.terminals.list.items.len);
-    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    try std.testing.expect(harness.nodeOf(&h.ui, .tree, "Terminals").?.state.focused);
     // A row's Close: its button gone, the keys in the list.
     h.view.terminals.openNew();
     try h.frame();
@@ -1139,7 +1139,7 @@ test "terminal (#369 review): arrows in the terminals' list choose one and keep 
     try h.frame();
     try h.frame();
     try std.testing.expectEqual(2, h.view.terminals.list.items.len);
-    try std.testing.expect(harness.nodeOf(&h.ui, .list, "Terminals").?.state.focused);
+    try std.testing.expect(harness.nodeOf(&h.ui, .tree, "Terminals").?.state.focused);
     h.key(.delete, .{});
     try h.frame();
     try h.frame();
