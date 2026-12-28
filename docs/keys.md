@@ -218,9 +218,11 @@ your `keymap.json` for you, its comments and other bindings kept:
   them, Escape cancels. A key already bound, keys sharing a start with another binding (the shorter would wait for
   the longer), or one the desktop usually takes (GNOME's and KDE's own) is said while you record. The old keys go:
   taken out of your file when only you bound them, else set to `null`.
-- **Remove** (or Delete on a row) takes the keys away the same way; the row stays, "removed in your keymap.json",
-  and **Reset** brings them back. Reset takes your binding out, so what's below it (the preset's, a machine's)
-  applies again.
+- **Remove** (or Delete on a row) takes the keys away the same way. Keys something below you binds (the preset, a
+  machine's file) are set to `null`: the row stays, "removed in your keymap.json", and **Reset** brings them back.
+  Keys only you bound are taken out of your file; add them again to get them back. Reset takes your binding out, so
+  what's below it (the preset's, a machine's) applies again.
+- Actions that need arguments (`select`, `set_option` …) are listed too; their keys are set in keymap.json.
 - Nothing can be changed there on the Folder tab, without a folder for your settings, or while your keymap.json
   can't be read: the page says which.
 - A row marked "Waits for a longer chord" never runs alone (`ctrl+k` with `ctrl+k ctrl+c` bound); "Replaces …" names

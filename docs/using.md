@@ -314,8 +314,8 @@ terminal beside the one shown, in the same tab: its own shell (the one beside it
 default), its own screen, a divider between them that you drag or move with the arrow keys. The one with the keys is
 outlined; Alt+Left and Alt+Right move the keys between a split tab's terminals (`focus_previous_terminal_split`,
 `focus_next_terminal_split`; over a tab that isn't split those keys stay the shell's), and so do F6 and a click. Each
-reads to a screen reader as "Terminal 2, split 2 of 2: bash", its number as in the terminals' list. A split that ends gives its room and the keys to the one
-beside it; the last one closes the tab. In the terminals' list a split tab is one row ("1: bash (2 splits)") with its
+reads to a screen reader as "Terminal 2, split 2 of 2: bash", its number as in the terminals' list. A split you close (Kill, its row's close, or Enter once its shell
+has exited and it says so) gives its room and the keys to the one beside it; the last one closes the tab. In the terminals' list a split tab is one row ("1: bash (2 splits)") with its
 splits under it; closing that row closes them all. Ctrl+PageUp/Down go by tab. Find (Ctrl+F), selection, copy and
 paste act on the split with the keys. Splits are side by side only, and a folder's session doesn't keep them (it
 doesn't keep terminals). The strip's New Terminal with Profile dropdown lists the profiles, the default marked;

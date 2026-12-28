@@ -55,6 +55,16 @@ test "keyboard shortcuts (#583): list_keybindings gives each binding's title, ke
     try std.testing.expectEqualStrings("Save", save.object.get("title").?.string);
     try std.testing.expectEqualStrings("built_in", save.object.get("source").?.string);
     try std.testing.expectEqual(0, save.object.get("conflicts").?.array.items.len);
+    try std.testing.expect(!save.object.get("removed").?.bool);
+    // Unbound by keymap.json: listed, and said to be removed (#593 review).
+    h.view.keymap.from = .user; // as load reads the user's file
+    _ = try h.view.keymap.apply("{ \"ctrl+s\": null }", "keymap.json");
+    h.view.keymap.from = null;
+    const again = try std.json.parseFromSliceLeaky(std.json.Value, a, (try commands.run(&h.view, a, Buffer.local, "list_keybindings", .{ .object = .empty })).?, .{});
+    const gone = for (again.array.items) |e| {
+        if (std.mem.eql(u8, e.object.get("action").?.string, "save") and std.mem.eql(u8, e.object.get("keys").?.string, "Ctrl+S")) break e;
+    } else return error.TestNoSave;
+    try std.testing.expect(gone.object.get("removed").?.bool);
 }
 
 test "keyboard shortcuts (#583 review): while keys are recorded in the Settings tab, Alt+F and F10 are recorded, not the menu bar's" {

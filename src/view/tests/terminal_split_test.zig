@@ -447,3 +447,39 @@ test "split terminal (#585 review): text right after Alt+Left in the same frame 
     try std.testing.expectEqual(0, h.view.terminals.active);
     try std.testing.expect(splits(&h, &buf)[0].state.focused);
 }
+
+test "split terminal (#593 review): a long profile name and no title: each split still says its number and place" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    const long = "a-profile-named-at-length-sixty-bytes-for-the-label-buffer-x";
+    const profiles = [_]Profile{.{ .name = long, .path = "/bin/sh" }};
+    h.view.terminals.profiles = &profiles;
+    h.view.terminals.default_profile = long;
+    h.view.terminals.openProfile(0);
+    try h.frame();
+    try h.frame();
+    h.key(.@"5", .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    var buf: [8]zui.semantics.Node = undefined;
+    const s = splits(&h, &buf);
+    try std.testing.expectEqual(2, s.len);
+    try std.testing.expect(std.mem.startsWith(u8, s[0].label, "Terminal 1, split 1 of 2: "));
+    try std.testing.expect(std.mem.startsWith(u8, s[1].label, "Terminal 2, split 2 of 2: "));
+}
+
+test "split terminal (#593 review): text right after a key bound to focus_previous_terminal_split, in the same frame, goes to the split it moved to" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try h.view.keymap.bind("ctrl+alt+j", .focus_previous_terminal_split);
+    try openSplit(&h);
+    h.key(.j, .{ .ctrl = true, .alt = true });
+    h.w.inject(.{ .text = .init("echo S$((590+3))") });
+    h.key(.enter, .{});
+    try waitIn(&h, 0, "S593");
+    try std.testing.expectEqual(0, h.view.terminals.active);
+}

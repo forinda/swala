@@ -224,7 +224,9 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         if (sel < off) {
             switch (pages[sel]) {
                 .welcome => try v.showWelcome(),
-                .about => try v.showAbout(),
+                // Its tab chosen: shown as it is, What's New kept
+                // (#593 review), not About opened afresh.
+                .about => v.revealAbout(),
                 .settings => v.showSettings(),
                 .plugin => v.showPluginTab(),
             }

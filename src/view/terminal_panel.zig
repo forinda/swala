@@ -1251,7 +1251,9 @@ pub const Terminals = struct {
         for (p.list.items, 0..) |x, k| if (k != p.active) {
             x.heard = false;
         };
-        // The others drawn as they are, unfocused.
+        // The others drawn as they are, unfocused; a find left on one the
+        // keys just left cleared first (#593 review).
+        if (p.find_for) |fnum| if (fnum != t.number) p.stopFind();
         for (p.list.items[tr.from..tr.to]) |x| if (x != t) {
             _ = try draw(f, x, x.rect, p.cell.w, p.cell.h, lead + m.ascent, faces, size, false, true, x.id, p.splitOf_(x, tr));
         };
@@ -1572,7 +1574,15 @@ fn draw(f: *zui.Ui.Frame, t: *Term, rect: zui.DrawList.Rect, cw: f32, lh: f32, a
         std.fmt.bufPrint(&lb, "Terminal {s}", .{t.label(&nb)}) catch "Terminal"
     else blk: {
         const title = t.screen.title();
-        break :blk std.fmt.bufPrint(&lb, "Terminal {d}, split {d} of {d}: {s}", .{ t.number, split.i + 1, split.n, cutAt(if (title.len > 0) title[0..@min(title.len, 40)] else t.shell) }) catch "Terminal";
+        break :blk std.fmt.bufPrint(&lb, "Terminal {d}, split {d} of {d}: {s}", .{
+            t.number, split.i + 1, split.n,
+            cutAt(blk2: {
+                // The title, else the profile's name, at most 40 bytes either
+                // way: the number and place always fit (#593 review).
+                const name = if (title.len > 0) title else t.shell;
+                break :blk2 name[0..@min(name.len, 40)];
+            }),
+        }) catch "Terminal";
     };
     try f.describe(.{ .id = id, .role = .document, .label = label, .value = text.items, .bounds = rect, .multiline = true, .read_only = true, .caret = if (found) |sel| zui.semantics.Caret.of(@min(sel[0], text.items.len), @min(sel[1], text.items.len), text.items.len) else if (caret_shown) zui.semantics.Caret.of(caret, caret, text.items.len) else null });
     return .{ .text = text.items, .cursor_row = if (caret_shown) cur.row else t.rows };
