@@ -105,6 +105,7 @@ open_find	fields=true terminal=false edits=false
 open_folder	fields=true terminal=false edits=false
 open_folder_in_new_window	fields=true terminal=false edits=false
 open_in_terminal	fields=true terminal=false edits=false
+open_keyboard_shortcuts	fields=true terminal=true edits=false
 open_launch_json	fields=false terminal=false edits=false
 open_palette	fields=true terminal=true edits=false
 open_project_search	fields=true terminal=true edits=false

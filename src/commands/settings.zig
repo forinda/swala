@@ -13,6 +13,22 @@ const Buffer = @import("../Buffer.zig");
 
 pub const commands = [_]Spec{
     .{
+        .name = "open_keyboard_shortcuts",
+        .title = "Preferences: Open Keyboard Shortcuts",
+        .description = "Open the settings at Keyboard Shortcuts (#583): every action a key can name, with its keys and where they come from; recorded, removed or reset there, written to your keymap.json.",
+        .run = simple(View.openKeyboardShortcuts),
+        .in_fields = true,
+        .over_terminal = true,
+        .keys = &.{"ctrl+k ctrl+s"},
+    },
+    .{
+        .name = "list_keybindings",
+        .title = null,
+        .description = "Every key binding and every action a key can name as JSON (#583): title, action, keys (empty for none), source (built_in, shipped, machine, user, folder) and conflicts (shadowed, replaces <action>, desktop <why>).",
+        .run = listKeybindings,
+        .action = false,
+    },
+    .{
         .name = "open_settings",
         .title = "Open Settings",
         .description = "Open the settings window: the settings most people change, written to your config.json.",
@@ -166,4 +182,31 @@ fn windowZoomOut(v: *View) error{}!void {
 
 fn windowZoomReset(v: *View) error{}!void {
     v.windowZoomReset();
+}
+
+/// `list_keybindings` (#583): `shortcuts_page.entries` as JSON.
+fn listKeybindings(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    const page = @import("../shortcuts_page.zig");
+    const list = try page.entries(c.arena, &v.keymap, v.keymap.preset_of);
+    var w: std.Io.Writer.Allocating = .init(c.arena);
+    var js: std.json.Stringify = .{ .writer = &w.writer };
+    js.beginArray() catch return error.OutOfMemory;
+    for (list) |e| {
+        var conflicts: std.ArrayList([]const u8) = .empty;
+        for (e.conflicts) |x| try conflicts.append(c.arena, switch (x) {
+            .shadowed => "shadowed",
+            .replaces => |o| try std.fmt.allocPrint(c.arena, "replaces {s}", .{o}),
+            .desktop => |why| try std.fmt.allocPrint(c.arena, "desktop {s}", .{why}),
+        });
+        const source: []const u8 = if (e.keys.len == 0) "" else if (e.source) |src| switch (src) {
+            .shipped => "shipped",
+            .machine => "machine",
+            .user => "user",
+            .project => "folder",
+        } else "built_in";
+        js.write(.{ .title = e.title, .action = e.action, .keys = e.keys, .source = source, .conflicts = conflicts.items }) catch return error.OutOfMemory;
+    }
+    js.endArray() catch return error.OutOfMemory;
+    return w.written();
 }

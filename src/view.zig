@@ -101,6 +101,11 @@ pub const View = struct {
     /// `open_settings` ran: the app lists the themes anew and, when the
     /// settings live in their window, opens it (main.zig).
     settings_asked: bool = false,
+    /// `open_keyboard_shortcuts` ran (#583): the app shows that page.
+    shortcuts_wanted: bool = false,
+    /// The Keyboard Shortcuts page records keys in the Settings tab
+    /// (#583, set by the app each frame): the keymap gives them up.
+    recording_keys: bool = false,
     /// The Settings tab is open (#123): after Welcome in the strip.
     settings_tab: bool = false,
     /// It's the tab shown: the app draws its rows in `settings_area`.
@@ -1596,6 +1601,12 @@ pub const View = struct {
         if (!v.settings_window) v.showSettings();
     }
 
+    /// The settings at Keyboard Shortcuts (#583).
+    pub fn openKeyboardShortcuts(v: *View) Editor.Error!void {
+        v.shortcuts_wanted = true;
+        try v.openSettings();
+    }
+
     pub fn deinit(v: *View) void {
         v.breakpoints.deinit();
         @import("view/debugging.zig").deinit(v);
@@ -2330,6 +2341,7 @@ test {
     _ = @import("view/tests/open_folder_test.zig");
     _ = @import("view/tests/new_window_test.zig");
     _ = @import("view/tests/layout_test.zig");
+    _ = @import("view/tests/shortcuts_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

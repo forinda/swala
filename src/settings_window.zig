@@ -26,6 +26,9 @@ const config = @import("config.zig");
 const jsonc = @import("jsonc.zig");
 const plugin = @import("plugin.zig");
 const plugin_icon = @import("plugin_icon.zig");
+const keymap = @import("keymap.zig");
+const keymap_file = @import("keymap_file.zig");
+const shortcuts_page = @import("shortcuts_page.zig");
 const suggest = @import("suggest.zig");
 const plugin_index = @import("plugin_index.zig");
 const plugin_install = @import("plugin_install.zig");
@@ -328,6 +331,8 @@ pub const Context = struct {
     gpa: std.mem.Allocator,
     io: Io,
     config: *const config.Config,
+    /// The keys in use (#583): the Keyboard Shortcuts page; null: none.
+    keymap: ?*const keymap.Keymap = null,
     /// The user's folder, there or not (`layers.Layers.user_path`).
     user_path: ?[]const u8,
     /// The user's config.json was left out as unreadable.
@@ -469,6 +474,8 @@ pub const PluginsPage = struct {
 pub const Outcome = struct {
     /// A setting was written: config.json is to be read again.
     wrote: bool = false,
+    /// The user's keymap.json was written (#583): read again.
+    keymap_wrote: bool = false,
     /// "Open config.json" was pressed: the user's file is to be opened.
     open_file: bool = false,
     /// Open the folder's `.swala/config.json` (#345).
@@ -625,7 +632,7 @@ fn pluginFound(c: *const config.Config, p: *const plugin.Plugin, q: []const u8) 
 
 /// Where a sidebar row goes (#344): a section of the General page, the
 /// Plugins page, a plugin's settings.
-const Go = union(enum) { section: usize, plugins, plugin: *const plugin.Plugin };
+const Go = union(enum) { section: usize, shortcuts, plugins, plugin: *const plugin.Plugin };
 
 /// A row of the sidebar.
 const Entry = struct {
@@ -670,8 +677,10 @@ pub const Window = struct {
     failed_buf: [160]u8 = undefined,
     failed: []const u8 = "",
     /// The page shown: 0 General, 1 Plugins (#100), 2 a plugin's
-    /// settings (#268: `settings_of`).
+    /// settings (#268: `settings_of`), 3 Keyboard Shortcuts (#583).
     page: usize = 0,
+    /// The Keyboard Shortcuts page's search, selection and recording.
+    shortcuts: shortcuts_page.State = .{},
     /// The plugin whose settings page shows (#268), by id.
     settings_of_buf: [plugin.max_id]u8 = undefined,
     settings_of_len: usize = 0,
@@ -729,6 +738,7 @@ pub const Window = struct {
         w.font.deinit(gpa);
         w.query.deinit(gpa);
         w.search.deinit(gpa);
+        w.shortcuts.deinit(gpa);
         w.* = undefined;
     }
 
@@ -837,6 +847,8 @@ pub const Window = struct {
             if (q.len > 0 and n == 0) continue;
             try out.append(a, .{ .label = if (q.len > 0) try std.fmt.allocPrint(a, "{s} ({d})", .{ sec.title, n }) else sec.title, .go = .{ .section = k }, .found = if (q.len > 0) n else 0 });
         }
+        // Its own page and search (#583), found by its name.
+        if (ctx.keymap != null and (q.len == 0 or hit(q, "Keyboard Shortcuts", "keymap keybindings"))) try out.append(a, .{ .label = "Keyboard Shortcuts", .go = .shortcuts });
         const pp = ctx.plugins orelse return out.items;
         var kids: std.ArrayList(Entry) = .empty;
         var total: usize = 0;
@@ -865,6 +877,7 @@ pub const Window = struct {
         const general = q.len > 0 or w.page == 0;
         for (list, 0..) |e, i| switch (e.go) {
             .section => |k| if (general and k == w.section_at) return i,
+            .shortcuts => if (q.len == 0 and w.page == 3) return i,
             .plugins => {},
             .plugin => |p| if (!general and w.page == 2 and std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) return i,
         };
@@ -927,6 +940,10 @@ pub const Window = struct {
             .section => |k| {
                 w.page = 0;
                 w.go_section = k;
+            },
+            .shortcuts => {
+                w.page = 3;
+                w.search.clearRetainingCapacity(); // its own search
             },
             .plugins => w.want_plugins = true,
             .plugin => |p| {
@@ -1096,6 +1113,10 @@ pub const Window = struct {
             w.want_plugins = false;
             out.show_plugins = true;
         }
+        if (q.len == 0 and w.page == 3) if (ctx.keymap) |km| {
+            try w.shortcutsPage(f, ctx, km, view, x, width, locked, &out);
+            return out;
+        };
         if (q.len == 0 and w.page == 2) if (ctx.plugins) |pp| {
             for (pp.installed) |*p| if (std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) {
                 try w.pluginSettingsPage(f, ctx, p, view, x, width, locked, &out);
@@ -1105,6 +1126,37 @@ pub const Window = struct {
         w.page = 0; // none, or gone (removed, rescanned)
         try w.generalPage(f, ctx, view, x, width, locked, q, &out);
         return out;
+    }
+
+    /// Opens the Keyboard Shortcuts page (#583: `open_keyboard_shortcuts`).
+    pub fn showShortcuts(w: *Window) void {
+        w.page = 3;
+        w.search.clearRetainingCapacity();
+        w.shortcuts.focus_search = true;
+    }
+
+    /// The Keyboard Shortcuts page (#583), its changes written to the
+    /// user's keymap.json.
+    fn shortcutsPage(w: *Window, f: *zui.Ui.Frame, ctx: Context, km: *const keymap.Keymap, view: zui.DrawList.Rect, x: f32, width: f32, locked: bool, out: *Outcome) !void {
+        const pad = @round(f.theme.spacing.xl * f.scale);
+        const rect: zui.DrawList.Rect = .{ .x = x, .y = view.y, .w = width, .h = @max(0, view.h - pad) };
+        _ = locked; // config.json's state: keymap.json has its own
+        const locked_why: ?[]const u8 = if (ctx.kind == .project)
+            "keys are set for you, on the User tab"
+        else if (ctx.user_path == null)
+            "there's no folder for your settings"
+        else if (km.user_broken)
+            "your keymap.json can't be read; fix it by hand first"
+        else
+            null;
+        const asked = try shortcuts_page.build(&w.shortcuts, f, .{ .gpa = ctx.gpa, .keymap = km, .locked = locked_why }, rect);
+        if (asked.n == 0) return;
+        // A change's edits together: one write, all or nothing.
+        keymap_file.write(ctx.gpa, ctx.io, ctx.user_path, asked.writes[0..asked.n]) catch |e| {
+            w.shortcuts.sayFailed("Not saved: keymap.json couldn't be written ({t}).", .{e});
+            return;
+        };
+        out.keymap_wrote = true;
     }
 
     /// The General page: every section's rows, those matching `q` while
@@ -1754,6 +1806,9 @@ const Harness = struct {
     trusted: bool = true,
     /// The settings without the folder's layer, while it has one.
     user_config: ?config.Config = null,
+    /// The keys (#583), read again from the user's keymap.json after a
+    /// write, as the app does.
+    keys: ?keymap.Keymap = null,
 
     /// `init` with a folder open: `folder` its `.swala/config.json`
     /// (null: no `.swala/` yet).
@@ -1800,6 +1855,7 @@ const Harness = struct {
         h.win = .{};
         h.closed = false;
         h.page = null;
+        h.keys = null;
         h.fonts = &.{};
         h.profiles = &.{};
         h.out = .{};
@@ -1810,6 +1866,7 @@ const Harness = struct {
         h.w.close();
         h.ui.deinit();
         h.win.deinit(testing.allocator);
+        if (h.keys) |*k| k.deinit();
         h.config.deinit();
         if (h.user_config) |*u| u.deinit();
         for (&h.dirs) |*d| d.close(testing.io);
@@ -1847,7 +1904,15 @@ const Harness = struct {
             .folder_trusted = h.trusted,
             .folder_broken = h.config.broken & 8 != 0,
             .user_config = if (h.user_config) |*u| u else null,
+            .keymap = if (h.keys) |*k| k else null,
         });
+        if (out.keymap_wrote) {
+            h.out.keymap_wrote = true;
+            const layer = [_]keymap.Keymap.Layer{.{ .dir = h.dirs[2], .path = "user", .kind = .user }};
+            const fresh = try keymap.Keymap.load(testing.allocator, testing.io, &layer, .vscode);
+            h.keys.?.deinit();
+            h.keys = fresh;
+        }
         if (out.open_folder_file) h.out.open_folder_file = true;
         if (out.open_file) h.out.open_file = true;
         if (out.install) |x| h.out.install = x;
@@ -3194,4 +3259,192 @@ test "narrow (#344): the sidebar folds into a Section dropdown above the rows" {
     try h.click(.menuitem, "Terminal");
     try h.frame();
     try testing.expect(inView(&h, .combobox, "Default profile", 400));
+}
+
+/// The Keyboard Shortcuts page shown (#583), the preset's keys in use.
+fn openShortcuts(h: *Harness) !void {
+    h.keys = try keymap.Keymap.preset(testing.allocator, .vscode);
+    try h.frame();
+    try h.click(.treeitem, "Keyboard Shortcuts");
+    try h.frame();
+}
+
+fn shortcutRow(h: *Harness, prefix: []const u8) ?zui.semantics.Node {
+    for (h.ui.semantics) |n| if (n.role == .list_item and std.mem.startsWith(u8, n.label, prefix)) return n;
+    return null;
+}
+
+fn typeIn(h: *Harness, text: []const u8) !void {
+    h.w.inject(.{ .text = .init(text) });
+    try h.frame();
+}
+
+test "keyboard shortcuts (#583): the page lists each action with its keys and source; searched by name and by keys" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try openShortcuts(&h);
+    _ = h.node(.list, "Keyboard shortcuts") orelse return error.TestNoList;
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "ctrl+s");
+    _ = shortcutRow(&h, "Save: Ctrl+S, built in") orelse return error.TestNoSave;
+    try std.testing.expectEqual(null, shortcutRow(&h, "Copy:"));
+}
+
+test "keyboard shortcuts (#583): keys recorded for a row are written to keymap.json and in force; the old ones unbound" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try openShortcuts(&h);
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "ctrl+s");
+    try h.click(.list_item, shortcutRow(&h, "Save: Ctrl+S").?.label);
+    try h.click(.button, "Change Keys…");
+    try h.frame();
+    _ = h.node(.text_input, "Keys for Save") orelse return error.TestNoRecorder;
+    try std.testing.expect(h.win.shortcuts.recording());
+    press(&h, .s, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Ctrl+Alt+S", h.node(.text_input, "Keys for Save").?.value);
+    press(&h, .enter, .{});
+    try h.frame();
+    try std.testing.expect(!h.win.shortcuts.recording());
+    var buf: [512]u8 = undefined;
+    const text = try h.tmp.dir.readFile(testing.io, "user/keymap.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"ctrl+alt+s\": \"save\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"ctrl+s\": null") != null);
+    // In force: the keymap read again.
+    try std.testing.expectEqualStrings("save", h.keys.?.boundTo((try keymap.parseKeys("ctrl+alt+s")).slice()).?);
+    try std.testing.expectEqual(null, h.keys.?.boundTo((try keymap.parseKeys("ctrl+s")).slice()));
+}
+
+test "keyboard shortcuts (#583): Escape cancels a recording; a taken key said while recording; Reset takes the user's binding out" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "user/keymap.json", .data = "{\n  // mine\n  \"ctrl+q\": \"save\"\n}\n" });
+    try openShortcuts(&h);
+    const layer = [_]keymap.Keymap.Layer{.{ .dir = h.dirs[2], .path = "user", .kind = .user }};
+    h.keys.?.deinit();
+    h.keys = try keymap.Keymap.load(testing.allocator, testing.io, &layer, .vscode);
+    try h.frame();
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "ctrl+q");
+    try h.click(.list_item, shortcutRow(&h, "Save: Ctrl+Q, from your keymap.json").?.label);
+    try h.click(.button, "Change Keys…");
+    try h.frame();
+    press(&h, .c, .{ .ctrl = true });
+    try h.frame();
+    try std.testing.expectEqualStrings("Ctrl+C", h.node(.text_input, "Keys for Save").?.value);
+    // The taken key its own status, read as it comes.
+    try std.testing.expect(h.node(.status, "Ctrl+C is Copy's now: Enter gives it to Save.") != null);
+    press(&h, .escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.win.shortcuts.recording());
+    try std.testing.expect(!h.out.keymap_wrote);
+    // Started from the button, the focus back on the list (#583 review).
+    try std.testing.expect(h.node(.list, "Keyboard shortcuts").?.state.focused);
+    try h.click(.button, "Reset");
+    var buf: [512]u8 = undefined;
+    const text = try h.tmp.dir.readFile(testing.io, "user/keymap.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "// mine") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "ctrl+q") == null);
+}
+
+test "keyboard shortcuts (#583): the page drawn, a binding of yours the desktop takes marked" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "user/keymap.json", .data = "{ \"ctrl+alt+left\": \"save\" }" });
+    h.ui.theme = @import("theme.zig").Theme.vscode_dark.ui;
+    h.ui.follow_system = false;
+    try openShortcuts(&h);
+    const layer = [_]keymap.Keymap.Layer{.{ .dir = h.dirs[2], .path = "user", .kind = .user }};
+    h.keys.?.deinit();
+    h.keys = try keymap.Keymap.load(testing.allocator, testing.io, &layer, .vscode);
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "save");
+    const row = shortcutRow(&h, "Save: Ctrl+Alt+Left, from your keymap.json") orelse return error.TestNoRow;
+    try std.testing.expect(std.mem.indexOf(u8, row.description, "desktop") != null);
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/settings_shortcuts_dark.png");
+}
+
+test "keyboard shortcuts (#583 review): by keys alone: Enter on a row records, a held key counts once, Escape gives the row the focus back; Delete removes" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try openShortcuts(&h);
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "\"Ctrl+S\"");
+    // Tab to the list, Down to Save, Enter.
+    while (!(h.node(.list, "Keyboard shortcuts") orelse return error.TestNoList).state.focused) {
+        press(&h, .tab, .{});
+        try h.frame();
+    }
+    var i: usize = 0;
+    while (!std.mem.startsWith(u8, (shortcutRowSelected(&h) orelse return error.TestNoRow).label, "Save: Ctrl+S")) : (i += 1) {
+        if (i > 8) return error.TestNoSave;
+        press(&h, .down, .{});
+        try h.frame();
+    }
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.win.shortcuts.recording());
+    try std.testing.expect(h.node(.text_input, "Keys for Save").?.state.focused);
+    press(&h, .k, .{ .ctrl = true });
+    h.w.inject(.{ .key = .{ .sym = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = true, .repeat = true } });
+    try h.frame();
+    try std.testing.expectEqualStrings("Ctrl+K", h.node(.text_input, "Keys for Save").?.value);
+    press(&h, .escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.win.shortcuts.recording());
+    try std.testing.expect(h.node(.list, "Keyboard shortcuts").?.state.focused);
+    try std.testing.expect(std.mem.startsWith(u8, shortcutRowSelected(&h).?.label, "Save: Ctrl+S"));
+    press(&h, .delete, .{});
+    try h.frame();
+    try std.testing.expect(h.out.keymap_wrote);
+    var buf: [512]u8 = undefined;
+    const got = try h.tmp.dir.readFile(testing.io, "user/keymap.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"ctrl+s\": null") != null);
+}
+
+test "keyboard shortcuts (#583 review): an unreadable keymap.json of yours makes the page read only, saying why" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "user/keymap.json", .data = "[1, 2" });
+    try openShortcuts(&h);
+    const layer = [_]keymap.Keymap.Layer{.{ .dir = h.dirs[2], .path = "user", .kind = .user }};
+    h.keys.?.deinit();
+    h.keys = try keymap.Keymap.load(testing.allocator, testing.io, &layer, .vscode);
+    try h.frame();
+    var said = false;
+    for (h.ui.semantics) |n| if (n.role == .status and std.mem.startsWith(u8, n.label, "Read only: your keymap.json can't be read")) {
+        said = true;
+    };
+    try std.testing.expect(said);
+    const b = h.node(.button, "Change Keys…") orelse h.node(.button, "Add Keys…");
+    try std.testing.expect(b.?.state.disabled);
+    try std.testing.expectEqualStrings("your keymap.json can't be read; fix it by hand first", b.?.description);
+}
+
+test "keyboard shortcuts (#583 review): searching the settings for it finds the page" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    h.keys = try keymap.Keymap.preset(testing.allocator, .vscode);
+    try h.frame();
+    try h.click(.search_input, "Search settings");
+    try typeIn(&h, "shortcut");
+    try h.click(.treeitem, "Keyboard Shortcuts");
+    try h.frame();
+    try std.testing.expect(h.node(.search_input, "Search keyboard shortcuts") != null);
+}
+
+fn shortcutRowSelected(h: *Harness) ?zui.semantics.Node {
+    for (h.ui.semantics) |n| if (n.role == .list_item and n.state.selected) return n;
+    return null;
 }

@@ -162,6 +162,9 @@ pub const menus = [_]Menu{
 pub const State = struct {
     /// The problems panel is shown (View › Problems checked).
     problems_open: bool,
+    /// The bar takes its keys (F10, Alt, Alt+letter); off while the
+    /// Keyboard Shortcuts page records them (#583).
+    keys: bool = true,
     /// The panel shows Output (#361).
     output_shown: bool = false,
     /// The Debug Console the panel's tab shown (#327).
@@ -344,7 +347,7 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
     const first_node = f.semantics.nodes.items.len;
     // F10 the debugger's while debugging (Step Over); Alt and
     // Alt+letter still the bar's.
-    const choice = try zui.widgets.menuBar(f, @src(), rect, built[0..count], .{ .label = "Main Menu", .f10 = state.debug == .idle });
+    const choice = try zui.widgets.menuBar(f, @src(), rect, built[0..count], .{ .label = "Main Menu", .f10 = state.debug == .idle, .keys = state.keys });
     // Its title is read as "More", not as the ellipsis.
     for (f.semantics.nodes.items[first_node..]) |*n| if (n.role == .menuitem and std.mem.eql(u8, n.label, more_title)) {
         n.label = "More";
