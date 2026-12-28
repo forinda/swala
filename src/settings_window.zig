@@ -3424,6 +3424,10 @@ test "keyboard shortcuts (#583 review): an unreadable keymap.json of yours makes
     try openShortcuts(&h);
     const layer = [_]keymap.Keymap.Layer{.{ .dir = h.dirs[2], .path = "user", .kind = .user }};
     h.keys.?.deinit();
+    // The broken file is warned of on purpose.
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
     h.keys = try keymap.Keymap.load(testing.allocator, testing.io, &layer, .vscode);
     try h.frame();
     var said = false;
