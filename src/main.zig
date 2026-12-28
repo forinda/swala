@@ -3947,6 +3947,9 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     try std.testing.expectEqualStrings("Plugins reloaded.", said.text(&s.view));
     // A grammar a crash flag turned off (a gone swala's): tried again.
     if (@import("syntax/crash.zig").Flags.supported) if (app.files) |fs| if (fs.set.flags) |fl| if (fl.dir) |d| {
+        const level = std.testing.log_level;
+        defer std.testing.log_level = level;
+        std.testing.log_level = .err; // the crash's warning, on purpose
         try d.writeFile(io, .{ .sub_path = "crashed-json-3277871", .data = "" });
         fs.set.crashed = @splat(null);
         const json = @import("syntax/languages.zig").byName("json").?;
