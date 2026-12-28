@@ -1243,6 +1243,13 @@ test "Kernel (#321): an interrupt by signal is SIGINT to the kernel's process gr
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const l = quietLogs();
     defer testing.log_level = l;
+    // SIGINT as swala gives it to a kernel (its own handler, reset to
+    // the default at exec), not ignored as a shell's background job
+    // has it: an ignored one is inherited and `sleep` would live on.
+    var old: linux.Sigaction = undefined;
+    const dfl: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.INT, &dfl, &old);
+    defer _ = linux.sigaction(.INT, &old, null);
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
