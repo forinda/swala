@@ -39,7 +39,7 @@ fn actionsOf(v: *const View, buf: *[max_actions]Action) []const Action {
         n = 2;
     }
     // A file's text shown (not a page, an image, a notebook).
-    if (v.document == null or v.welcome_shown or v.about_shown or v.settings_shown or v.md_preview_shown) return buf[0..n];
+    if (v.document == null or v.pageShown() or v.md_preview_shown) return buf[0..n];
     const none: ?[]const u8 = if (v.git_marks.hunks.len > 0) null else if (v.git_marks.kind == .none) "not a file git tracks" else "no changes against HEAD";
     buf[n] = .{ .icon = zui.icons.lucide.arrow_up, .label = "Previous Change", .tip = "Previous Change", .action = .previous_change, .off = none };
     buf[n + 1] = .{ .icon = zui.icons.lucide.arrow_down, .label = "Next Change", .tip = "Next Change", .action = .next_change, .off = none };

@@ -83,9 +83,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, state: menu_ba
     const start = try zui.widgets.windowControlsStart(f, @src(), rect, .{});
     // The buttons first: the menus get the room they leave (#171).
     const controls = try zui.widgets.windowControls(f, @src(), rect, .{});
-    // The layout buttons left of the window buttons (#533).
+    // The layout buttons left of the window buttons (#533), clear of
+    // those at the start too (#588 review).
     const lw = layout_menu.width(v, rect.h);
-    if (lw > 0 and rect.w - controls - lw > 0) try layout_menu.buttons(v, f, .{ .x = rect.x, .y = rect.y, .w = rect.w - controls, .h = rect.h });
+    if (lw > 0 and rect.w - start - controls - lw > 0) try layout_menu.buttons(v, f, .{ .x = rect.x + start, .y = rect.y, .w = rect.w - start - controls, .h = rect.h });
     const used = controls + lw;
     const end = rect.x + rect.w - used;
     const logo = @round(rect.h - 12 * s);

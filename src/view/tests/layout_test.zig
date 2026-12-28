@@ -132,6 +132,21 @@ test "layout (#533): the editor title actions: changes off outside git, said why
     try std.testing.expectEqual(2, @import("../groups.zig").count(&h.view));
 }
 
+test "layout (#588 review): a plugin's details page has no file actions" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try std.testing.expect(nodeOf(&h.ui, .button, "Split Editor") != null);
+    h.view.showPluginDetails("pets", "Pets", true);
+    try frames(&h, 2);
+    try std.testing.expectEqual(null, nodeOf(&h.ui, .button, "Split Editor"));
+}
+
 /// The first node of `role` labelled `label`; a menu bar by role alone.
 fn firstOf(ui: *const zui.Ui, role: zui.semantics.Role, label: []const u8) ?zui.semantics.Node {
     for (ui.semantics) |n| if (n.role == role and (role == .menubar or std.mem.eql(u8, n.label, label))) return n;

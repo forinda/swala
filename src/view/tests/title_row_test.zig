@@ -157,3 +157,26 @@ test "title row: a window too narrow for the logo and \"…\": the logo goes fir
         }
     }
 }
+
+test "title row (#588 review): the layout buttons never cover the window buttons at the start" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.title_bar = .app;
+    h.w.offers_decorations = false;
+    h.w.decorations = .client;
+    h.ui.system.button_layout = .{ .start = .{ .close, null, null }, .end = .{ .minimize, .maximize, null } };
+    var seen: usize = 0;
+    var w: i32 = 60;
+    while (w <= 400) : (w += 4) {
+        try h.w.resize(w, 300, 1);
+        try h.frame();
+        const close = nodeOf(&h.ui, .button, "Close") orelse continue;
+        if (nodeOf(&h.ui, .toggle_button, "Toggle Panel") != null) seen += 1;
+        for ([_]struct { zui.semantics.Role, []const u8 }{ .{ .toggle_button, "Toggle Primary Side Bar" }, .{ .toggle_button, "Toggle Panel" }, .{ .toggle_button, "Toggle Secondary Side Bar" }, .{ .button, "Customize Layout" } }) |c| {
+            const b = nodeOf(&h.ui, c[0], c[1]) orelse continue;
+            try std.testing.expect(b.bounds.x >= close.bounds.x + close.bounds.w);
+        }
+    }
+    try std.testing.expect(seen > 0);
+}

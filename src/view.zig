@@ -267,6 +267,8 @@ pub const View = struct {
     /// The window's pieces toggled since the app last wrote them (#533):
     /// a bit per `config.Options.chrome_keys` index.
     chrome_toggled: u32 = 0,
+    /// Each toggled piece's value asked for, by the same bit.
+    chrome_wanted: u32 = 0,
     /// Customize Layout's menu (#533).
     layout_menu: @import("view/layout_menu.zig").State = .{},
     /// Where `recent` is kept (swala's state folder); none in tests
@@ -968,7 +970,9 @@ pub const View = struct {
         if (v.settings_shown or v.plugin_tab_shown) return;
         if (v.welcome_shown) {
             const page = v.pageRect(col, notice_h);
-            _ = try welcome.build(f, page, &v.keymap, &v.recent, v.canStartWindows());
+            // A choice made there followed too (#588 review), in this
+            // group (activated for the draw).
+            if (try welcome.build(f, page, &v.keymap, &v.recent, v.canStartWindows())) |c| try v.followWelcome(f, c);
             return;
         }
         if (v.about_shown) {
@@ -1268,8 +1272,13 @@ pub const View = struct {
     /// Shows or hides piece `i` of the window (#533,
     /// `config.Options.chrome_keys`); the app writes it to config.json.
     pub fn toggleChrome(v: *View, i: usize) void {
-        v.options.setChrome(i, !v.options.chromeAt(i));
-        v.chrome_toggled |= @as(u32, 1) << @intCast(i);
+        const on = !v.options.chromeAt(i);
+        v.options.setChrome(i, on);
+        const bit = @as(u32, 1) << @intCast(i);
+        v.chrome_toggled |= bit;
+        // The value asked for (#588 review): another file shown before
+        // the app writes it copies the config's options back in.
+        if (on) v.chrome_wanted |= bit else v.chrome_wanted &= ~bit;
     }
 
     /// Customize Layout's menu (#533).

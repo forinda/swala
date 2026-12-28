@@ -1674,18 +1674,29 @@ const App = struct {
         if (toggled == 0) return;
         app.view.chrome_toggled = 0;
         for (Options.chrome_keys, 0..) |k, i| if (toggled & (@as(u32, 1) << @intCast(i)) != 0) {
-            const on = app.view.options.chromeAt(i);
+            const on = app.view.chrome_wanted & (@as(u32, 1) << @intCast(i)) != 0;
+            const folders = layoutAbove(app.config.from.chrome[i]);
             @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, k[1], if (on) "true" else "false") catch |e| {
                 std.log.scoped(.swala).warn("{s} not written: {t}", .{ k[1], e });
-                // Kept for this run (another file shown copies the config's in).
-                if (!layoutAbove(app.config.from.chrome[i])) app.config.options.setChrome(i, on);
-                app.view.say(.warning, "{s} changed until swala closes: config.json couldn't be written ({t}).", .{ k[1], e });
+                if (folders) {
+                    // The folder's own value stays in force (#588 review).
+                    app.view.options.setChrome(i, app.config.options.chromeAt(i));
+                    app.view.say(.warning, "{s} not saved: config.json couldn't be written ({t}).", .{ k[1], e });
+                } else {
+                    // Kept for this run (another file shown copies the config's in).
+                    app.config.options.setChrome(i, on);
+                    app.view.options.setChrome(i, on);
+                    app.view.say(.warning, "{s} changed until swala closes: config.json couldn't be written ({t}).", .{ k[1], e });
+                }
                 continue;
             };
-            if (layoutAbove(app.config.from.chrome[i])) {
+            if (folders) {
                 app.view.options.setChrome(i, app.config.options.chromeAt(i));
                 app.view.say(.info, "This folder sets its own {s}: written for other folders.", .{k[1]});
-            } else app.config.options.setChrome(i, on);
+            } else {
+                app.config.options.setChrome(i, on);
+                app.view.options.setChrome(i, on);
+            }
         };
     }
 
@@ -2418,6 +2429,51 @@ test "a piece of the window toggled (#533) is written to the user's config.json 
     app.saveChrome();
     try std.testing.expect(!view.options.chrome.title_buttons);
     try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "written for other folders") != null);
+}
+
+test "a piece of the window toggled (#588 review) is written as asked though another file shown in the same frame put the config's back" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    const i = configMod.Options.chromeIndex("tabs").?;
+    view.toggleChrome(i);
+    try app.apply(); // Next Tab: `shown` copies the config's options in
+    app.saveChrome();
+    try std.testing.expect(!view.options.chrome.tabs);
+    try std.testing.expect(!config.options.chrome.tabs);
+    var buf: [256]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"tabs\": false") != null);
+}
+
+test "a piece of the window a folder sets, toggled when config.json can't be written (#588 review), goes back to the folder's, said not saved" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    // No home for the user's config.json: the write fails.
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = null, .language = null };
+    const i = configMod.Options.chromeIndex("status_bar").?;
+    config.from.chrome[i] = .project;
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
+    view.toggleChrome(i);
+    app.saveChrome();
+    try std.testing.expect(view.options.chrome.status_bar);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "not saved") != null);
 }
 
 test "the diff layout picked is in force at once, before config.json is read again (#469)" {

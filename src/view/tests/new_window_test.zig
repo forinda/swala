@@ -92,10 +92,13 @@ test "open folder in new window (#552): a path after --, a name with a dash too;
     try std.testing.expectEqual(1, fake.starts.items.len);
     try std.testing.expectEqualStrings("--", fake.starts.items[0][2]);
     try std.testing.expectEqualStrings(dash, fake.starts.items[0][3]);
-    for ([_][]const u8{ "a.txt", "none", h.view.project.root }) |path| {
-        args.putAssumeCapacity("path", .{ .string = path });
+    // This window's own folder by "." (relative to it, #588 review):
+    // refused for being open here, not for not being there.
+    for ([_][2][]const u8{ .{ "a.txt", "isn't a folder" }, .{ "none", "isn't a folder" }, .{ ".", "open in this window" } }) |c| {
+        args.putAssumeCapacity("path", .{ .string = c[0] });
         const why = (try commands.run(&h.view, a, @import("../../Buffer.zig").local, "open_folder_in_new_window", .{ .object = args })) orelse return error.TestExpectedRefusal;
         try std.testing.expect(std.mem.indexOf(u8, why, "refused") != null);
+        try std.testing.expect(std.mem.indexOf(u8, why, c[1]) != null);
     }
     try std.testing.expectEqual(1, fake.starts.items.len);
     // A launch that fails is said, nothing else changes.
@@ -288,4 +291,45 @@ test "new window (#552): the Welcome tab's button beside a recent folder; none w
 fn firstOf(ui: *const zui.Ui, role: zui.semantics.Role) ?zui.semantics.Node {
     for (ui.semantics) |n| if (n.role == role) return n;
     return null;
+}
+
+test "new window (#588 review): the Welcome tab's button works in a group not active" {
+    if (!nw.supported) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    var fake: Fake = undefined;
+    try setUp(&h, &p, &fake);
+    defer p.deinit();
+    defer fake.arena.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.w.resize(1400, 500, 1);
+    h.view.recent_store = .{ .io = std.testing.io, .dir = p.tmp.dir };
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const other = real_buf[0..try p.tmp.dir.realPathFile(std.testing.io, "a b", &real_buf)];
+    h.view.noteRecent(.folder, other);
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "x.txt", .data = "x" });
+    const x = try std.fs.path.join(std.testing.allocator, &.{ h.view.project.root, "x.txt" });
+    defer std.testing.allocator.free(x);
+    try std.testing.expect(try h.view.openFile(x));
+    try h.frame();
+    // Welcome in the second group, the first active.
+    h.key(.backslash, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.group == 1);
+    try h.view.showWelcome();
+    try h.frame();
+    h.key(.@"1", .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.group);
+    const said = try std.fmt.allocPrint(std.testing.allocator, "Open a b ({s}) in New Window", .{std.fs.path.dirname(other).?});
+    defer std.testing.allocator.free(said);
+    h.clickNode(.button, said);
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, fake.starts.items.len);
+    try std.testing.expectEqualStrings(other, fake.starts.items[0][3]);
 }
