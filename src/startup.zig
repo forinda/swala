@@ -845,7 +845,10 @@ test "font changes (zui#1026): the fonts replaced are let go of, not kept until 
     try ui.run(io, &w, &s.view, View.build);
     // A font file's, then another: the file's taken out of the glyph
     // cache (its slot reads other bytes now) and freed.
-    try addFont(&tmp, "mine.ttf", zui.fonts.mono);
+    // Written plainly: `addFont` dates its files, which Zig doesn't do
+    // on Windows yet; a path needs no catalog.
+    try tmp.dir.createDirPath(testing.io, "data/fonts");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "data/fonts/mine.ttf", .data = zui.fonts.mono });
     var fb: [512]u8 = undefined;
     try s.setFont(&ui, try std.fmt.bufPrint(&fb, "{s}/data/fonts/mine.ttf", .{env.get("HOME").?}));
     const id = s.faces[0].id;
