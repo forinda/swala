@@ -176,17 +176,17 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
         const h = @max(content.height(content.ctx, tw - 2 * pad), 1) + 2 * pad;
         if (paint) {
             if (b.kind == .code and !lead) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y, .w = width, .h = h }, .color = c.surface, .radius = .all(@round(4 * sc)) } });
-            // Headings and items as screen readers walk them (zui has no
-            // heading role: a group named for its level, as the preview's).
-            var level_buf: [16]u8 = undefined;
+            // Headings (with their level) and items as screen readers
+            // walk them.
             const node: ?zui.semantics.Role = switch (b.kind) {
-                .heading => .group,
+                .heading => .heading,
                 .item => .list_item,
                 else => null,
             };
             if (node) |role| try f.beginNode(.{
                 .role = role,
-                .label = if (role == .group) try f.arena.dupe(u8, std.fmt.bufPrint(&level_buf, "Heading {d}", .{b.level}) catch "Heading") else text,
+                .label = text,
+                .level = if (role == .heading) b.level else 0,
                 .bounds = .{ .x = x, .y = y, .w = width, .h = h },
             });
             defer if (node != null) f.endNode();

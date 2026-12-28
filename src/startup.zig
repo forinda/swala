@@ -527,8 +527,7 @@ pub const Startup = struct {
         try s.retired.ensureUnusedCapacity(s.gpa, 1);
         const old: Retired = .{ .loaded = s.ui_loaded, .faces = s.ui_faces };
         try s.loadUiFonts(ui, setting);
-        s.retired.appendAssumeCapacity(old);
-        ui.glyphs.clear();
+        s.retire(ui, old);
         // A `ui_font` naming a family read the catalog: the text's and
         // the terminal's fonts take its fallbacks too (#507 review).
         s.catchUpUiFonts(ui);
@@ -536,18 +535,34 @@ pub const Startup = struct {
 
     /// Another font while swala runs (config.json's `font` changed): the
     /// view and widgets draw with it from the next frame, glyphs drawn
-    /// anew. The fonts it replaces stay mapped until `deinit`.
-    // ponytail: zui's glyph cache can't drop a font, so each change keeps
-    // the old files mapped (cheap: pages are read only when used); a
-    // `GlyphCache.removeFont` would let them go.
+    /// anew. The fonts it replaces are let go of (`retire`).
     pub fn setFont(s: *Startup, ui: *zui.Ui, setting: []const u8) !void {
         try s.retired.ensureUnusedCapacity(s.gpa, 1);
         const old: Retired = .{ .loaded = s.loaded, .faces = s.faces };
         try s.loadFonts(ui, setting);
-        s.retired.appendAssumeCapacity(old);
         s.view.faces = s.faces;
-        ui.glyphs.clear();
+        s.retire(ui, old);
         s.catchUpUiFonts(ui);
+    }
+
+    /// Fonts replaced, nothing drawing with them any more: out of the
+    /// glyph cache (zui#1026: a draw list still naming one draws another
+    /// font, never freed memory) and freed. One zui won't drop (the last
+    /// font on other bytes) kept until `deinit`; the room was reserved.
+    /// Bytes a live face reads too (the bundled fonts, embedded, are in
+    /// every set) are left: zui drops a font by its bytes.
+    fn retire(s: *Startup, ui: *zui.Ui, old: Retired) void {
+        for (old.faces) |face| {
+            if (s.inUse(face.font.data.ptr)) continue;
+            ui.glyphs.dropFont(face.id) catch {
+                s.retired.appendAssumeCapacity(old);
+                ui.glyphs.clear();
+                return;
+            };
+        }
+        s.gpa.free(old.faces);
+        var l = old.loaded;
+        l.deinit();
     }
 
     /// The terminal's fonts (`terminal.font`, #310) into `term_faces`:
@@ -591,6 +606,14 @@ pub const Startup = struct {
         s.term_loaded = null;
     }
 
+    /// Whether a face drawn now reads the font bytes at `ptr`.
+    fn inUse(s: *const Startup, ptr: [*]const u8) bool {
+        for ([_][]const zui.text.Face{ s.faces, s.ui_faces, s.term_faces }) |set| for (set) |face| {
+            if (face.font.data.ptr == ptr) return true;
+        };
+        return false;
+    }
+
     /// Another terminal font while swala runs (config.json's
     /// `terminal.font` changed), as `setFont`: the grid measured and drawn
     /// in it from the next frame; the old fonts kept until `deinit`.
@@ -605,9 +628,8 @@ pub const Startup = struct {
             s.term_faces = old_faces;
             return e;
         };
-        if (old_loaded) |l| s.retired.appendAssumeCapacity(.{ .loaded = l, .faces = old_faces });
         s.view.terminal_faces = s.term_faces;
-        ui.glyphs.clear();
+        if (old_loaded) |l| s.retire(ui, .{ .loaded = l, .faces = old_faces }) else ui.glyphs.clear();
         s.catchUpUiFonts(ui);
     }
 
@@ -780,6 +802,42 @@ test "Startup.init reads the settings, opens the file and shows it in a headless
     for (ui.semantics) |n| {
         if (n.role == .document) break;
     } else return error.TestExpectedEqual;
+}
+
+test "font changes (zui#1026): the fonts replaced are let go of, not kept until exit; the next frame draws" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try testEnv(&env, &tmp);
+    try env.put("SWALA_FONT_DISCOVERY", "off");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "const hello = 1;\n" });
+    var path_buf: [256]u8 = undefined;
+    var ui = zui.Ui.init(gpa);
+    defer ui.deinit();
+    var s: Startup = undefined;
+    try s.init(gpa, io, &env, &ui, tmpFile(&path_buf, &tmp, "a.zig"), .begin(io), false);
+    defer s.deinit();
+    var w: zui.headless.Window = try .open(gpa, 300, 120, 1);
+    defer w.close();
+    try ui.run(io, &w, &s.view, View.build);
+    // A font file's, then another: the file's taken out of the glyph
+    // cache (its slot reads other bytes now) and freed.
+    try addFont(&tmp, "mine.ttf", zui.fonts.mono);
+    var fb: [512]u8 = undefined;
+    try s.setFont(&ui, try std.fmt.bufPrint(&fb, "{s}/data/fonts/mine.ttf", .{env.get("HOME").?}));
+    const id = s.faces[0].id;
+    const bytes = s.faces[0].font.data.ptr;
+    try testing.expect(bytes != zui.fonts.mono.ptr);
+    try s.setFont(&ui, "monospace");
+    try testing.expect(ui.glyphs.fonts.items[id].data.ptr != bytes);
+    try s.setUiFont(&ui, null);
+    try s.setTerminalFont(&ui, null);
+    try testing.expectEqual(0, s.retired.items.len);
+    try ui.run(io, &w, &s.view, View.build);
+    try testing.expectEqual(2, ui.frames_shown);
 }
 
 test "Startup.init: a file that can't be read is CannotOpen, with the reason" {
