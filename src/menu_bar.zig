@@ -154,6 +154,7 @@ pub const menus = [_]Menu{
     } },
     .{ .title = "&Help", .items = &.{
         act("Welcome", .show_welcome),
+        act("What's New", .show_release_notes),
         act("About swala", .show_about),
     } },
 };

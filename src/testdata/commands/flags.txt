@@ -148,6 +148,7 @@ show_accessibility_help	fields=true terminal=false edits=false
 show_change	fields=true terminal=false edits=false
 show_hover	fields=false terminal=false edits=true
 show_plugins	fields=true terminal=true edits=false
+show_release_notes	fields=true terminal=false edits=false
 show_stash	fields=true terminal=false edits=false
 show_welcome	fields=true terminal=false edits=false
 skip_operation	fields=true terminal=false edits=false

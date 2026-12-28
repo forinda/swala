@@ -109,6 +109,7 @@ show_accessibility_help
 show_change
 show_hover
 show_plugins
+show_release_notes
 show_stash
 show_welcome
 skip_operation

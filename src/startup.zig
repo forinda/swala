@@ -33,6 +33,7 @@ const plugin = @import("plugin.zig");
 const suggest = @import("suggest.zig");
 const plugin_index = @import("plugin_index.zig");
 const build_options = @import("build_options");
+const release_notes = @import("release_notes.zig");
 const Keymap = @import("keymap.zig").Keymap;
 const Files = @import("files.zig").Files;
 const Rope = @import("rope.zig").Rope;
@@ -210,6 +211,9 @@ pub const Startup = struct {
     view: View,
     /// Why `init` failed with `error.CannotOpen`.
     open_error: anyerror = error.Unexpected,
+    /// What's New to show (#586): looked at before anything this run
+    /// writes into the state folder (`signals` runs only).
+    upgrade: release_notes.Upgrade = .none,
 
     /// Sets everything up for `path` (null: an untitled document) in
     /// `env`, the fonts and theme into `ui`, timing each phase from
@@ -363,6 +367,12 @@ pub const Startup = struct {
             if (signals) s.flag_names.install();
             s.flags.path = crash.stateDir(&s.state_buf, env.get("XDG_STATE_HOME"), env.get("HOME")).?;
         }
+        s.upgrade = .none;
+        if (signals) if (s.state_dir) |dir| {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            s.upgrade = release_notes.look(io, dir, build_options.version, try release_notes.sections(arena.allocator(), release_notes.changelog));
+        };
         s.set = highlight.Set.init(gpa, &s.theme);
         s.set.flags = &s.flags;
         errdefer s.set.deinit();

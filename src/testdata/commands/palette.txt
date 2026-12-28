@@ -145,6 +145,7 @@ show_accessibility_help	Show Accessibility Help
 show_change	Show Change Against HEAD
 show_hover	Show Hover
 show_plugins	View: Show Plugins
+show_release_notes	What's New
 show_stash	Git: Show Latest Stash
 show_welcome	Welcome
 skip_match	Skip to Next Occurrence

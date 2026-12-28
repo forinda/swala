@@ -92,6 +92,7 @@ with its description and a JSON Schema of its arguments.
 | `select_ui_font` | The installed font families in the palette ("Preferences: Interface Font"), the one in use highlighted, Inter (default) first: Enter writes `ui_font` to the user's config.json |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `show_about` | The About swala tab: swala, its build and the system as `swala --info` prints them, with Copy |
+| `show_release_notes`, `release_notes` | What's New: the release notes built in, this version's and those before it ([What's New](using.md#whats-new)); the same as JSON (each version, its date and items; `since` a version leaves it and older out) |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `close_other_tabs` | Close every tab of the editor group but the one shown |
