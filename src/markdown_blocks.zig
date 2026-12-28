@@ -33,6 +33,9 @@ pub const Options = struct {
     first: ?*zui.Id = null,
     /// Code blocks colored by their language (#401); null: one color.
     colors: ?Colors = null,
+    /// The text can be selected (each block a Tab stop); false: only its
+    /// links are (a long page read by keyboard, #586).
+    selectable: bool = true,
 };
 
 /// What code blocks are colored with.
@@ -131,6 +134,8 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
     const rule_h = @round(14 * sc);
     for (blocks, 0..) |b, i| {
         const lead = opts.signature and i == 0 and b.kind == .code;
+        // A heading apart from what's above it (#586).
+        if (b.kind == .heading and i > 0) y += @round(8 * sc);
         const size: f32 = switch (b.kind) {
             .heading => if (b.level <= 1) f.theme.text_sizes.title else if (b.level == 2) f.theme.text_sizes.heading * 1.1 else f.theme.text_sizes.heading,
             else => f.theme.text_sizes.body,
@@ -171,8 +176,22 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
         const h = @max(content.height(content.ctx, tw - 2 * pad), 1) + 2 * pad;
         if (paint) {
             if (b.kind == .code and !lead) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = y, .w = width, .h = h }, .color = c.surface, .radius = .all(@round(4 * sc)) } });
-            if (b.kind == .item) try ws.label(f, .{ .x = x + left - indent, .y = y, .w = indent, .h = @round(size * 1.5 * sc) }, b.marker, .{ .color = c.text_muted });
-            const r = try ws.richLabel(f, @src(), .{ .x = x + left + pad, .y = y + pad, .w = tw - 2 * pad, .h = h - 2 * pad }, text, spans, .{ .size = size, .key = opts.key *% 4099 +% i, .selectable = true });
+            // Headings and items as screen readers walk them (zui has no
+            // heading role: a group named for its level, as the preview's).
+            var level_buf: [16]u8 = undefined;
+            const node: ?zui.semantics.Role = switch (b.kind) {
+                .heading => .group,
+                .item => .list_item,
+                else => null,
+            };
+            if (node) |role| try f.beginNode(.{
+                .role = role,
+                .label = if (role == .group) try f.arena.dupe(u8, std.fmt.bufPrint(&level_buf, "Heading {d}", .{b.level}) catch "Heading") else text,
+                .bounds = .{ .x = x, .y = y, .w = width, .h = h },
+            });
+            defer if (node != null) f.endNode();
+            if (b.kind == .item) try ws.labelDraw(f, .{ .x = x + left - indent, .y = y, .w = indent, .h = @round(size * 1.5 * sc) }, b.marker, .{ .color = c.text_muted });
+            const r = try ws.richLabel(f, @src(), .{ .x = x + left + pad, .y = y + pad, .w = tw - 2 * pad, .h = h - 2 * pad }, text, spans, .{ .size = size, .key = opts.key *% 4099 +% i, .selectable = opts.selectable });
             if (opts.first) |first| if (first.* == .none) {
                 first.* = r.id;
             };

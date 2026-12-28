@@ -229,6 +229,8 @@ pub const View = struct {
     /// (`notes`).
     about_page: enum { info, notes } = .info,
     notes: ?@import("view/release_notes_page.zig").Notes = null,
+    /// What's New's page given the keys when next drawn (#586 review).
+    notes_focus: bool = false,
     /// The Plugins view shows in the side bar (#348), in the explorer's
     /// place; the app draws it in `plugins_area` after the view.
     plugins_shown: bool = false,
@@ -1186,16 +1188,20 @@ pub const View = struct {
     /// What's New (#586: Help › What's New, `show_release_notes`): every
     /// section up to this version, in the About tab's place.
     pub fn showReleaseNotes(v: *View) Editor.Error!void {
-        try v.openNotes(null, true);
+        try v.openNotes(null, true, false);
     }
 
     /// What's New after an update from `since` (main.zig's check).
-    pub fn openNotes(v: *View, since: ?@import("release_notes.zig").Version, every: bool) error{OutOfMemory}!void {
+    /// `behind`: its tab opened, the file shown kept (one named on the
+    /// command line, #586 review).
+    pub fn openNotes(v: *View, since: ?@import("release_notes.zig").Version, every: bool, behind: bool) error{OutOfMemory}!void {
         const fresh = try @import("view/release_notes_page.zig").make(v.editor.gpa, since, every);
         if (v.notes) |*n| n.deinit();
         v.notes = fresh;
         v.about_page = .notes;
         v.about = true;
+        if (behind) return;
+        v.notes_focus = true;
         v.about_shown = true;
         v.welcome_shown = false;
         v.settings_shown = false;
@@ -1217,7 +1223,7 @@ pub const View = struct {
     /// The About page in `page`; Copy puts `--info`'s plain text on the
     /// clipboard.
     fn buildAbout(v: *View, f: *zui.Ui.Frame, page: zui.DrawList.Rect) !void {
-        if (v.about_page == .notes) if (v.notes) |*n| return @import("view/release_notes_page.zig").build(f, page, n, v.faces);
+        if (v.about_page == .notes) if (v.notes) |*n| return @import("view/release_notes_page.zig").build(f, page, n, v.faces, &v.notes_focus);
         const info = @import("info.zig");
         var palette: ?[16]zui.Color = null;
         if (v.terminals.colors) |c| palette = c.ansi;
@@ -1412,8 +1418,8 @@ pub const View = struct {
     /// Whether the About tab shows in any group (#317): its rows are
     /// refreshed while it does.
     pub fn aboutShownAnywhere(v: *const View) bool {
-        if (v.about_shown) return true;
-        for (v.groups.items) |g| if (g.saved) |s| if (s.about_shown) return true;
+        if (v.about_shown and v.about_page == .info) return true;
+        for (v.groups.items) |g| if (g.saved) |s| if (s.about_shown and s.about_page == .info) return true;
         return false;
     }
 

@@ -14,6 +14,7 @@
 //! build none); `json` for agents.
 
 const std = @import("std");
+const log = std.log.scoped(.release_notes);
 
 /// The changelog built in (#586).
 pub const changelog = @embedFile("changelog");
@@ -84,7 +85,20 @@ pub fn sections(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]Sec
         var date: []const u8 = "";
         if (std.mem.cutPrefix(u8, head[close + 1 ..], " - ")) |d| date = std.mem.trim(u8, d, " ");
         const body_start = @min(line_end + 1, next);
-        const body = std.mem.trim(u8, text[body_start..next], " \r\n");
+        // The file's link definitions ("[0.9.0]: https://…") end the
+        // last section: Markdown here has no reference links.
+        var body_end = next;
+        var at = body_start;
+        while (at < next) {
+            const e = std.mem.indexOfScalarPos(u8, text, at, '\n') orelse next;
+            const l = text[at..@min(e, next)];
+            if (l.len > 0 and l[0] == '[' and std.mem.indexOf(u8, l, "]: ") != null) {
+                body_end = at;
+                break;
+            }
+            at = e + 1;
+        }
+        const body = std.mem.trim(u8, text[body_start..body_end], " \r\n");
         if (body.len > max_section) continue;
         try out.append(a, .{ .version = v, .name = name, .date = date, .body = body });
     }
@@ -123,21 +137,39 @@ pub fn markdown(a: std.mem.Allocator, picked: []const Section) error{OutOfMemory
     var w: std.Io.Writer.Allocating = .init(a);
     const out = &w.writer;
     for (picked) |s| {
-        out.print("## swala {s}{s}{s}\n\n", .{ s.name, if (s.date.len > 0) " · " else "", s.date }) catch return error.OutOfMemory;
-        // Breaking items, with their continuation lines.
+        if (s.version.order(picked[0].version) != .eq) out.writeAll("---\n\n") catch return error.OutOfMemory;
+        out.print("# swala {s}{s}{s}\n\n", .{ s.name, if (s.date.len > 0) " · " else "", s.date }) catch return error.OutOfMemory;
+        // Breaking items, with their continuation lines, without their
+        // "Breaking:" (their heading says it); a heading left with
+        // nothing under it dropped.
         var breaking: std.ArrayList(u8) = .empty;
         var rest: std.ArrayList(u8) = .empty;
+        var heading: []const u8 = "";
         var in_breaking = false;
         var lines = std.mem.splitScalar(u8, s.body, '\n');
         while (lines.next()) |l| {
+            if (std.mem.startsWith(u8, l, "#")) {
+                in_breaking = false;
+                heading = l;
+                continue;
+            }
             if (std.mem.startsWith(u8, l, "- ")) in_breaking = std.mem.startsWith(u8, l, "- **Breaking:**");
-            if (std.mem.startsWith(u8, l, "#")) in_breaking = false;
-            const into = if (in_breaking) &breaking else &rest;
-            try into.appendSlice(a, l);
-            try into.append(a, '\n');
+            if (in_breaking) {
+                try breaking.appendSlice(a, if (std.mem.cutPrefix(u8, l, "- **Breaking:**")) |t| try std.mem.concat(a, u8, &.{ "-", t }) else l);
+                try breaking.append(a, '\n');
+                continue;
+            }
+            if (heading.len > 0 and std.mem.trim(u8, l, " \r").len > 0) {
+                try rest.appendSlice(a, "\n");
+                try rest.appendSlice(a, heading);
+                try rest.appendSlice(a, "\n\n");
+                heading = "";
+            }
+            try rest.appendSlice(a, l);
+            try rest.append(a, '\n');
         }
         if (breaking.items.len > 0) out.print("### Breaking changes\n\n{s}\n", .{breaking.items}) catch return error.OutOfMemory;
-        out.print("{s}\n\n[Full release notes](https://github.com/forinda/swala/releases/tag/v{s})\n\n", .{ std.mem.trim(u8, rest.items, "\n"), s.name }) catch return error.OutOfMemory;
+        out.print("{s}\n\n[swala {s} release notes](https://github.com/forinda/swala/releases/tag/v{s})\n\n", .{ std.mem.trim(u8, rest.items, "\n"), s.name, s.name }) catch return error.OutOfMemory;
     }
     return w.written();
 }
@@ -160,18 +192,41 @@ pub const Upgrade = union(enum) {
 /// version, a dev build (`0.0.0`) or one without a section in `all` is
 /// none. `version.txt` written for the next run but for a dev build.
 pub fn check(io: std.Io, dir: std.Io.Dir, current_text: []const u8, all: []const Section) Upgrade {
+    const out = look(io, dir, current_text, all);
+    remember(io, dir, current_text);
+    return out;
+}
+
+/// `check` without writing: before this run writes any state (#586
+/// review: a first run's own `recent.txt` isn't an older version's).
+pub fn look(io: std.Io, dir: std.Io.Dir, current_text: []const u8, all: []const Section) Upgrade {
     const current = Version.parse(current_text) orelse return .none;
     if (current.isZero()) return .none;
-    var buf: [64]u8 = undefined;
-    const last: ?Version = if (dir.readFile(io, file_name, &buf)) |t| Version.parse(t) else |_| null;
-    const older_state = last == null and (exists(io, dir, "recent.txt") or exists(io, dir, "sessions"));
+    const last = lastRun(io, dir);
     var out: Upgrade = .none;
     if (last) |l| {
         if (current.order(l) == .gt) out = .{ .since = l };
-    } else if (older_state) out = .{ .since = null };
-    if (current.order(last orelse current) != .lt) dir.writeFile(io, .{ .sub_path = file_name, .data = current_text }) catch {};
+    } else if (exists(io, dir, "recent.txt") or exists(io, dir, "sessions")) out = .{ .since = null };
     if (out != .none and !has(all, current)) return .none;
     return out;
+}
+
+/// `current` written into `version.txt` (through a file of its own,
+/// renamed: another swala starting may read it meanwhile), unless it's
+/// a dev build or older than what's there. A failure logged.
+pub fn remember(io: std.Io, dir: std.Io.Dir, current_text: []const u8) void {
+    const current = Version.parse(current_text) orelse return;
+    if (current.isZero()) return;
+    if (current.order(lastRun(io, dir) orelse current) == .lt) return;
+    var file = dir.createFileAtomic(io, file_name, .{ .replace = true }) catch |e| return log.warn("{s}: {t}; What's New may show again", .{ file_name, e });
+    defer file.deinit(io);
+    file.file.writeStreamingAll(io, current_text) catch |e| return log.warn("{s}: {t}; What's New may show again", .{ file_name, e });
+    file.replace(io) catch |e| return log.warn("{s}: {t}; What's New may show again", .{ file_name, e });
+}
+
+fn lastRun(io: std.Io, dir: std.Io.Dir) ?Version {
+    var buf: [64]u8 = undefined;
+    return if (dir.readFile(io, file_name, &buf)) |t| Version.parse(t) else |_| null;
 }
 
 fn exists(io: std.Io, dir: std.Io.Dir, name: []const u8) bool {
@@ -324,4 +379,59 @@ test "release notes (#586): the upgrade check: newer, first install, older state
     try testing.expectEqual(Upgrade{ .since = null }, check(io, d, "0.10.0", all));
     // A version past the changelog's: nothing shown.
     try testing.expectEqual(Upgrade.none, check(io, d, "0.11.0", all));
+}
+
+test "release notes (#586 review): link definitions left out, Breaking: said once, an emptied heading dropped, links named" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text =
+        \\## [0.2.0] - 2026-02-01
+        \\
+        \\### Changed
+        \\
+        \\- **Breaking:** `a` is `b` now
+        \\
+        \\### Fixed
+        \\
+        \\- a fix
+        \\
+        \\## [0.1.0] - 2026-01-01
+        \\
+        \\- first
+        \\
+        \\[Unreleased]: https://github.com/forinda/swala/compare/v0.2.0...HEAD
+        \\[0.2.0]: https://github.com/forinda/swala/releases/tag/v0.2.0
+        \\
+    ;
+    const all = try sections(a, text);
+    try testing.expectEqualStrings("- first", all[1].body);
+    const page = try markdown(a, all);
+    try testing.expect(std.mem.indexOf(u8, page, "Breaking:") == null);
+    try testing.expect(std.mem.indexOf(u8, page, "- `a` is `b` now") != null);
+    try testing.expect(std.mem.indexOf(u8, page, "### Changed") == null);
+    try testing.expect(std.mem.indexOf(u8, page, "### Fixed\n\n- a fix") != null);
+    try testing.expect(std.mem.indexOf(u8, page, "[swala 0.1.0 release notes]") != null);
+    try testing.expect(std.mem.indexOf(u8, page, "]: http") == null);
+    // The changelog built in has no definition in any body either.
+    for (try sections(a, changelog)) |s| try testing.expect(std.mem.indexOf(u8, s.body, "]: https://") == null);
+}
+
+test "release notes (#586 review): look writes nothing, so a first run's own recent.txt isn't older state" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const all = try sections(arena.allocator(), sample);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    try testing.expectEqual(Upgrade.none, look(io, tmp.dir, "0.10.0", all));
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, file_name, .{}));
+    // The run then writes recent.txt and remembers its version.
+    try tmp.dir.writeFile(io, .{ .sub_path = "recent.txt", .data = "/x\n" });
+    remember(io, tmp.dir, "0.10.0");
+    try testing.expectEqual(Upgrade.none, look(io, tmp.dir, "0.10.0", all));
+    // An older one doesn't write over a newer.
+    remember(io, tmp.dir, "0.9.0");
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("0.10.0", try tmp.dir.readFile(io, file_name, &buf));
 }

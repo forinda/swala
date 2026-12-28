@@ -236,6 +236,7 @@ fn projectResults(v: *View, c: Call) Error!?[]const u8 {
 /// `release_notes` (#586): the built-in changelog's sections as JSON.
 fn releaseNotes(_: *View, c: Call) Error!?[]const u8 {
     const rn = @import("../release_notes.zig");
+    if (c.args.count() > @intFromBool(c.args.contains("since"))) return error.BadArguments;
     const since_text = if (c.args.get("since")) |x| (if (x == .string) x.string else return error.BadArguments) else "";
     const since: ?rn.Version = if (since_text.len == 0) .{ .major = 0, .minor = 0, .patch = 0 } else rn.Version.parse(since_text) orelse return error.BadArguments;
     const all = try rn.sections(c.arena, rn.changelog);

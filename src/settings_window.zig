@@ -1228,10 +1228,7 @@ pub const Window = struct {
             var preset: usize = @backingInt(c.keymap_preset);
             if (hit(q, "Keymap", "keymap_preset") and try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = try keyed(a, ctx, "keymap_preset"), .disabled = locked }))
                 out.wrote = w.write(ctx, "keymap_preset", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.KeymapPreset, @fromBackingInt(@intCast(preset)))})) or out.wrote;
-            // What's New after an update (#586).
-            var notes = c.options.release_notes_show_on_update;
-            if (hit(q, "Show What's New after an update", "release_notes.show_on_update") and try ed.switchRow(@src(), "Show What's New after an update", &notes, .{ .subtitle = try keyed(a, ctx, "release_notes.show_on_update"), .disabled = locked }))
-                out.wrote = w.write(ctx, "release_notes.show_on_update", if (notes) "true" else "false") or out.wrote;
+
             if (c.from.keymap_preset == ctx.kind and !locked and hit(q, "Keymap", "keymap_preset") and try ed.buttonRow(@src(), "Reset keymap", .{}))
                 out.wrote = w.write(ctx, "keymap_preset", null) or out.wrote;
             if (c.from.font_size == ctx.kind and !locked and hit(q, "Font size", "font_size") and try ed.buttonRow(@src(), "Reset font size", .{}))
@@ -1240,6 +1237,10 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "tab_width", null) or out.wrote;
             if (c.from.line_numbers == ctx.kind and !locked and hit(q, "Line numbers", "line_numbers") and try ed.buttonRow(@src(), "Reset line numbers", .{}))
                 out.wrote = w.write(ctx, "line_numbers", null) or out.wrote;
+            // What's New after an update (#586).
+            var notes = c.options.release_notes_show_on_update;
+            if (hit(q, "Show What's New after an update", "release_notes.show_on_update") and try ed.switchRow(@src(), "Show What's New after an update", &notes, .{ .subtitle = try keyed(a, ctx, "release_notes.show_on_update"), .disabled = locked }))
+                out.wrote = w.write(ctx, "release_notes.show_on_update", if (notes) "true" else "false") or out.wrote;
             y += try ed.end() + gap;
         }
 

@@ -563,13 +563,13 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.len < 2 and !restored) try view.showWelcome();
     // What's New after an update (#586): version.txt in the state folder
     // remembered every run; the notes shown unless turned off.
+    // Looked at by Startup.init before this run wrote any state; not
+    // as git's editor (`--wait`), which leaves it for a run of its own.
     if (s.state_dir) |d| if (!waiting) {
-        var notes_arena: std.heap.ArenaAllocator = .init(gpa);
-        defer notes_arena.deinit();
-        const rn = @import("release_notes.zig");
-        switch (rn.check(io, d, build_options.version, try rn.sections(notes_arena.allocator(), rn.changelog))) {
+        @import("release_notes.zig").remember(io, d, build_options.version);
+        switch (s.upgrade) {
             .none => {},
-            .since => |since| if (s.config.options.release_notes_show_on_update) try view.openNotes(since, false),
+            .since => |since| if (s.config.options.release_notes_show_on_update) try view.openNotes(since, false, path != null),
         }
     };
     if (args.len > 2) {

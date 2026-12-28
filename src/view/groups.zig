@@ -48,6 +48,8 @@ pub const Saved = struct {
     welcome_shown: bool,
     about: bool,
     about_shown: bool,
+    /// About or What's New in that slot (#586 review: each group's own).
+    about_page: @FieldType(View, "about_page") = .info,
     settings_tab: bool,
     settings_shown: bool,
     /// A plugin's details tab (#348), as Settings' (#353 review).
@@ -128,6 +130,7 @@ fn save(v: *View) Saved {
         .welcome_shown = v.welcome_shown,
         .about = v.about,
         .about_shown = v.about_shown,
+        .about_page = v.about_page,
         .settings_tab = v.settings_tab,
         .settings_shown = v.settings_shown,
         .plugin_tab = v.plugin_tab,
@@ -160,6 +163,7 @@ fn load(v: *View, s: Saved) void {
     v.welcome_shown = s.welcome_shown;
     v.about = s.about;
     v.about_shown = s.about_shown;
+    v.about_page = s.about_page;
     v.settings_tab = s.settings_tab;
     v.settings_shown = s.settings_shown;
     v.plugin_tab = s.plugin_tab;

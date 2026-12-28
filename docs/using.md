@@ -112,7 +112,9 @@ the pull requests and the full release notes on GitHub. No network: the notes co
 shows Welcome instead, and a development build shows nothing. swala remembers the last version run in
 `version.txt` in its state folder (`~/.local/state/swala`). Help › What's New (`show_release_notes`) shows them
 any time; `release_notes.show_on_update` set to `false` in config.json (or the settings' **Show What's New after an
-update**) stops it opening by itself. It shares the About tab's place: one or the other shows.
+update**) stops it opening by itself. With a file named on the command line its tab opens behind that file. The page
+has the keys when it opens: the arrows, Page Up/Down, Space, Home and End scroll it, and Tab goes from link to link. It
+shares the About tab's place: one or the other shows.
 
 ## Editing
 
