@@ -332,6 +332,9 @@ pub const Server = struct {
     builtin: bool,
     /// How to install its program (#212); owned, empty for none.
     install_hint: []u8 = &.{},
+    /// Not installed, its notice waiting for another's to be shown: tried
+    /// again by `poll` once it has been.
+    say_later: bool = false,
     /// Its plugin's download for this system (#99): `url` and `program`
     /// owned. The program goes to `argv[0]` (`<plugin>/bin/<name>`).
     download: ?Download = null,
@@ -584,6 +587,11 @@ pub fn release(s: *Servers) void {
 
 /// Before the view builds: restarts due, what the servers sent.
 pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
+    // A missing server's notice that waited for another's (#600 review).
+    for (s.servers.items) |sv| if (sv.say_later and s.notice == null) {
+        sv.say_later = false;
+        s.start(sv);
+    };
     for (f.timers) |t| for (s.servers.items) |sv| if (sv.timer == t) {
         sv.timer = null;
         s.start(sv);
@@ -1559,9 +1567,21 @@ fn start(s: *Servers, sv: *Server) void {
         } else if (sv.install_hint.len > 0) {
             // A plugin's server not installed (#212): how to, said once
             // a run.
-            const said = std.hash.Wyhash.hash(0, std.fs.path.basename(sv.argv[0]));
+            // By the program as configured (#600 review: two plugins'
+            // `/a/bin/server` and `/b/bin/server` apart).
+            const said = std.hash.Wyhash.hash(0, sv.argv[0]);
+            if (std.mem.indexOfScalar(u64, s.missing_said[0..s.missing_said_len], said) != null) {
+                sv.gave_up = true;
+                return;
+            }
+            // Another's notice not shown yet: this one tries again next
+            // frame (a lookup on PATH, nothing forked) rather than
+            // overwriting it.
+            if (s.notice != null) {
+                sv.say_later = true;
+                return;
+            }
             sv.gave_up = true;
-            if (std.mem.indexOfScalar(u64, s.missing_said[0..s.missing_said_len], said) != null) return;
             if (s.missing_said_len < s.missing_said.len) {
                 s.missing_said[s.missing_said_len] = said;
                 s.missing_said_len += 1;
@@ -3036,6 +3056,35 @@ test "a plugin's server not installed (#212): its install hint said once, not tr
     try m.s.restart(null);
     try m.frame(61_000);
     try m.frame(62_000);
+    try testing.expectEqual(null, m.s.notice);
+}
+
+test "a plugin's server not installed (#600 review): two missing at once, each said in turn; two programs of one name apart" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var m: Rig = undefined;
+    try m.init("{\"language_servers\":{\"python\":{\"command\":[\"/one/bin/server\"],\"file_types\":[\".py\"]},\"ruby\":{\"command\":[\"/two/bin/server\"],\"file_types\":[\".rb\"]}}}");
+    defer m.deinit();
+    const ls = @constCast(m.config.language_servers);
+    for (ls) |*l| {
+        l.plugin = l.language;
+        l.install_hint = if (std.mem.eql(u8, l.language, "python")) "hint-one" else "hint-two";
+    }
+    m.f.fail = error.NotFound;
+    _ = try m.open("m.py", "x");
+    _ = try m.open("m.rb", "x");
+    var seen: [2]bool = .{ false, false };
+    var at: i64 = 0;
+    for (0..2) |_| {
+        try m.frame(at);
+        at += 1000;
+        const n = m.s.notice orelse return error.TestNoNotice;
+        if (std.mem.indexOf(u8, n.text, "hint-one") != null) seen[0] = true;
+        if (std.mem.indexOf(u8, n.text, "hint-two") != null) seen[1] = true;
+        m.s.notice = null;
+    }
+    try testing.expect(seen[0] and seen[1]);
+    try m.s.restart(null);
+    try m.frame(at);
     try testing.expectEqual(null, m.s.notice);
 }
 
