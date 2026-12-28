@@ -194,6 +194,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "panel.position": "bottom",          // the panel's place: bottom, left or right of the editor (move_panel writes it)
   "git.autofetch": false,              // true: fetch every remote every 3 minutes while a trusted repository folder is open
   "explorer.git_status": true,         // explorer rows colored and lettered by their Git status, folders holding changes colored
+  "release_notes.show_on_update": true, // What's New opens once after an update (Help › What's New any time)
   "activity_bar": true,                // the window's pieces, each shown unless false (Customize Layout… writes them):
   "status_bar": true,
   "menu_bar": true,                    // hidden, the Command Palette has its items

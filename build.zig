@@ -118,6 +118,7 @@ pub fn build(b: *std.Build) void {
     addTreeSitter(b, bench.root_module, target, .ReleaseFast);
     addVt(b, bench.root_module, target, .ReleaseFast);
     bench.root_module.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
+    bench.root_module.addAnonymousImport("changelog", .{ .root_source_file = b.path("CHANGELOG.md") });
     const run_bench = b.addRunArtifact(bench);
     run_bench.setCwd(b.path("."));
     run_bench.addPassthruArgs();
@@ -276,6 +277,8 @@ fn setUp(b: *std.Build, m: *std.Build.Module, options: *std.Build.Step.Options, 
     addVt(b, m, target, optimize);
     // swala's logo, drawn on the Welcome tab.
     m.addAnonymousImport("logo", .{ .root_source_file = b.path("assets/logo.svg") });
+    // The release notes (#586): What's New after an update.
+    m.addAnonymousImport("changelog", .{ .root_source_file = b.path("CHANGELOG.md") });
 }
 
 /// tree-sitter (vendor/tree-sitter, MIT): swala's one third-party

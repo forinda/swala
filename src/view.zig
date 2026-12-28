@@ -225,6 +225,10 @@ pub const View = struct {
     about_stale: bool = true,
     /// Its title: "swala" and the version.
     about_title: []const u8 = "swala " ++ @import("build_options").version,
+    /// What the About tab shows (#586): swala's info, or What's New
+    /// (`notes`).
+    about_page: enum { info, notes } = .info,
+    notes: ?@import("view/release_notes_page.zig").Notes = null,
     /// The Plugins view shows in the side bar (#348), in the explorer's
     /// place; the app draws it in `plugins_area` after the view.
     plugins_shown: bool = false,
@@ -1111,6 +1115,7 @@ pub const View = struct {
     /// The About swala tab, opened and shown (Help › About swala, #317),
     /// its rows made afresh.
     pub fn showAbout(v: *View) Editor.Error!void {
+        v.about_page = .info;
         v.about = true;
         v.about_shown = true;
         v.about_stale = true;
@@ -1178,6 +1183,31 @@ pub const View = struct {
         return v.plugin_tab_name_buf[0..v.plugin_tab_name_len];
     }
 
+    /// What's New (#586: Help › What's New, `show_release_notes`): every
+    /// section up to this version, in the About tab's place.
+    pub fn showReleaseNotes(v: *View) Editor.Error!void {
+        try v.openNotes(null, true);
+    }
+
+    /// What's New after an update from `since` (main.zig's check).
+    pub fn openNotes(v: *View, since: ?@import("release_notes.zig").Version, every: bool) error{OutOfMemory}!void {
+        const fresh = try @import("view/release_notes_page.zig").make(v.editor.gpa, since, every);
+        if (v.notes) |*n| n.deinit();
+        v.notes = fresh;
+        v.about_page = .notes;
+        v.about = true;
+        v.about_shown = true;
+        v.welcome_shown = false;
+        v.settings_shown = false;
+        v.plugin_tab_shown = false;
+    }
+
+    /// The About tab's title: "About swala", or What's New's.
+    pub fn aboutLabel(v: *const View) []const u8 {
+        if (v.about_page == .notes) if (v.notes) |n| return n.title;
+        return "About swala";
+    }
+
     /// Closes the About tab; the file behind it shows.
     pub fn closeAbout(v: *View) void {
         v.about = false;
@@ -1187,6 +1217,7 @@ pub const View = struct {
     /// The About page in `page`; Copy puts `--info`'s plain text on the
     /// clipboard.
     fn buildAbout(v: *View, f: *zui.Ui.Frame, page: zui.DrawList.Rect) !void {
+        if (v.about_page == .notes) if (v.notes) |*n| return @import("view/release_notes_page.zig").build(f, page, n, v.faces);
         const info = @import("info.zig");
         var palette: ?[16]zui.Color = null;
         if (v.terminals.colors) |c| palette = c.ansi;
@@ -1621,6 +1652,7 @@ pub const View = struct {
         }
         v.backups.deinit(v.editor.gpa);
         if (v.about_arena) |*a| a.deinit();
+        if (v.notes) |*n| n.deinit();
         if (v.formatting) |r| if (r.job) |j| j.deinit();
         v.linting.deinit(v.editor.gpa);
         v.server_download.deinit();
@@ -2342,6 +2374,8 @@ test {
     _ = @import("view/tests/new_window_test.zig");
     _ = @import("view/tests/layout_test.zig");
     _ = @import("view/tests/shortcuts_test.zig");
+    _ = @import("view/release_notes_page.zig");
+    _ = @import("view/tests/release_notes_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

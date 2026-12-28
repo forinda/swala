@@ -561,6 +561,17 @@ pub fn main(init: std.process.Init) !u8 {
     // none, the Welcome tab.
     const restored = try @import("session.zig").restore(view);
     if (args.len < 2 and !restored) try view.showWelcome();
+    // What's New after an update (#586): version.txt in the state folder
+    // remembered every run; the notes shown unless turned off.
+    if (s.state_dir) |d| if (!waiting) {
+        var notes_arena: std.heap.ArenaAllocator = .init(gpa);
+        defer notes_arena.deinit();
+        const rn = @import("release_notes.zig");
+        switch (rn.check(io, d, build_options.version, try rn.sections(notes_arena.allocator(), rn.changelog))) {
+            .none => {},
+            .since => |since| if (s.config.options.release_notes_show_on_update) try view.openNotes(since, false),
+        }
+    };
     if (args.len > 2) {
         const failed = try s.files.openAll(gpa, args[2..]);
         defer gpa.free(failed);
@@ -3401,6 +3412,7 @@ test {
     _ = @import("keymap.zig");
     _ = @import("keymap_file.zig");
     _ = @import("shortcuts_page.zig");
+    _ = @import("release_notes.zig");
     _ = @import("regex/class.zig");
     _ = @import("regex/syntax.zig");
     _ = @import("regex/compile.zig");

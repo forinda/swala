@@ -128,7 +128,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     for (list, fixed[off..]) |o, *x| x.* = o.pinned;
     for (pages[0..off], labels[0..off]) |p, *l| l.* = switch (p) {
         .welcome => "Welcome",
-        .about => "About swala",
+        .about => v.aboutLabel(),
         .settings => "Settings",
         .plugin => try std.fmt.allocPrint(f.arena, "Plugin: {s}", .{v.pluginTabTitle()}),
     };

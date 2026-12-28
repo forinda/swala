@@ -141,6 +141,21 @@ pub const commands = [_]Spec{
         .in_fields = true,
     },
     .{
+        .name = "show_release_notes",
+        .title = "What's New",
+        .description = "Show What's New: the release notes built into this swala, its version's first and those before it, in the About tab's place.",
+        .run = simple(View.showReleaseNotes),
+        .in_fields = true,
+    },
+    .{
+        .name = "release_notes",
+        .title = null,
+        .description = "The release notes built into this swala as JSON: each version (newest first, up to this one), its date and its items. With since (a version), only those after it.",
+        .args = spec.schema(struct { since: []const u8 = "" }),
+        .run = releaseNotes,
+        .action = false,
+    },
+    .{
         .name = "problems",
         .title = null,
         .description = "The errors, warnings and infos of the open files, from every source: path, line and column (from 1, columns in code points), severity, message, source.",
@@ -216,4 +231,15 @@ fn replaceProject(v: *View, c: Call) Error!?[]const u8 {
 fn projectResults(v: *View, c: Call) Error!?[]const u8 {
     if (c.args.count() != 0) return error.BadArguments;
     return v.project.json(v.editor.gpa, c.arena) catch return error.OutOfMemory; // writing to memory
+}
+
+/// `release_notes` (#586): the built-in changelog's sections as JSON.
+fn releaseNotes(_: *View, c: Call) Error!?[]const u8 {
+    const rn = @import("../release_notes.zig");
+    const since_text = if (c.args.get("since")) |x| (if (x == .string) x.string else return error.BadArguments) else "";
+    const since: ?rn.Version = if (since_text.len == 0) .{ .major = 0, .minor = 0, .patch = 0 } else rn.Version.parse(since_text) orelse return error.BadArguments;
+    const all = try rn.sections(c.arena, rn.changelog);
+    const current = rn.Version.parse(@import("build_options").version) orelse return try rn.json(c.arena, all);
+    const upto = if (rn.has(all, current) or all.len == 0) current else all[0].version;
+    return try rn.json(c.arena, try rn.pick(c.arena, all, since, upto));
 }

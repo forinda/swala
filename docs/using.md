@@ -104,6 +104,16 @@ swala --info --json           # the same facts as JSON, for scripts and bug temp
 The rows go below the art when the terminal is too narrow for both, and a row longer than the room it has (twenty plugins) ends in "…" there; `--json` has it whole. Help › About swala (`show_about`) shows the same
 in the window, with the window's size (Display) too, and a **Copy** button that puts the plain text on the clipboard.
 
+## What's New
+
+After an update, swala opens **What's New in swala X.Y.Z** beside Welcome once: the release notes built into it,
+each version since the one you ran last (newest first), breaking changes first under their own heading, links to
+the pull requests and the full release notes on GitHub. No network: the notes come with the build. A first install
+shows Welcome instead, and a development build shows nothing. swala remembers the last version run in
+`version.txt` in its state folder (`~/.local/state/swala`). Help › What's New (`show_release_notes`) shows them
+any time; `release_notes.show_on_update` set to `false` in config.json (or the settings' **Show What's New after an
+update**) stops it opening by itself. It shares the About tab's place: one or the other shows.
+
 ## Editing
 
 - **Multiple cursors:** Ctrl+Alt+Up and Ctrl+Alt+Down add a cursor above or below, Alt+click adds one where you click,

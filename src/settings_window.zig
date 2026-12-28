@@ -597,7 +597,7 @@ fn tenths(x: f64) f64 {
     return std.math.clamp(@round(x * 10) / 10, 1, config.Options.max_line_height);
 }
 const sections = [_]Section{
-    .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" } } },
+    .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" }, .{ .title = "Show What's New after an update", .key = "release_notes.show_on_update" } } },
     .{ .title = "Appearance", .rows = &([_]RowName{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } ++ chrome_rows) },
     .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" }, .{ .title = "Line height", .key = "line_height" } } },
     .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Terminal line height", .key = "terminal.line_height" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
@@ -1228,6 +1228,10 @@ pub const Window = struct {
             var preset: usize = @backingInt(c.keymap_preset);
             if (hit(q, "Keymap", "keymap_preset") and try ed.comboRow(@src(), "Keymap", &presets, &preset, .{ .subtitle = try keyed(a, ctx, "keymap_preset"), .disabled = locked }))
                 out.wrote = w.write(ctx, "keymap_preset", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.KeymapPreset, @fromBackingInt(@intCast(preset)))})) or out.wrote;
+            // What's New after an update (#586).
+            var notes = c.options.release_notes_show_on_update;
+            if (hit(q, "Show What's New after an update", "release_notes.show_on_update") and try ed.switchRow(@src(), "Show What's New after an update", &notes, .{ .subtitle = try keyed(a, ctx, "release_notes.show_on_update"), .disabled = locked }))
+                out.wrote = w.write(ctx, "release_notes.show_on_update", if (notes) "true" else "false") or out.wrote;
             if (c.from.keymap_preset == ctx.kind and !locked and hit(q, "Keymap", "keymap_preset") and try ed.buttonRow(@src(), "Reset keymap", .{}))
                 out.wrote = w.write(ctx, "keymap_preset", null) or out.wrote;
             if (c.from.font_size == ctx.kind and !locked and hit(q, "Font size", "font_size") and try ed.buttonRow(@src(), "Reset font size", .{}))
