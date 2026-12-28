@@ -715,7 +715,7 @@ test "composer (#517): sessions kept per folder, listed after a restart newest f
     // Idle: both listed, s1 a button, s2 said not reopenable.
     cm.session.stop();
     try r.frames(2);
-    try testing.expect(r.node(.label, "Recent sessions") != null);
+    try testing.expect(r.node(.heading, "Recent sessions") != null);
     try testing.expect(r.node(.label, "Untitled session · just now (its agent can't reopen it)") != null);
     // s2 refused; s1 reopened by its replay.
     const no = (try r.run(Buffer.local, "open_composer_session", "{\"id\":\"s2\"}")).?;

@@ -189,6 +189,10 @@ pub const Startup = struct {
     term_with_catalog: bool = true,
     /// Fonts replaced while swala ran (`setFont`), kept until `deinit`.
     retired: std.ArrayList(Retired),
+    /// Fonts replaced, let go of at the start of the next frame
+    /// (`releaseDying`): a change made inside a frame's build leaves
+    /// that frame drawing with them.
+    dying: std.ArrayList(Retired) = .empty,
     /// What startup read; fonts read it again (`setFont`).
     env: *const std.process.Environ.Map,
     /// The theme's two variants (they own what they hold), and the one
@@ -297,6 +301,7 @@ pub const Startup = struct {
         s.env = env;
         s.catalog = null;
         s.retired = .empty;
+        s.dying = .empty;
         errdefer if (s.catalog) |*c| c.deinit();
         // The catalog read once when any font setting names a family, so
         // the text's fonts get the system's fallbacks too (#503).
@@ -524,7 +529,7 @@ pub const Startup = struct {
     /// Another interface font while swala runs (`ui_font` changed), as
     /// `setFont`.
     pub fn setUiFont(s: *Startup, ui: *zui.Ui, setting: ?[]const u8) !void {
-        try s.retired.ensureUnusedCapacity(s.gpa, 1);
+        try s.dying.ensureUnusedCapacity(s.gpa, 1);
         const old: Retired = .{ .loaded = s.ui_loaded, .faces = s.ui_faces };
         try s.loadUiFonts(ui, setting);
         s.retire(ui, old);
@@ -537,7 +542,7 @@ pub const Startup = struct {
     /// view and widgets draw with it from the next frame, glyphs drawn
     /// anew. The fonts it replaces are let go of (`retire`).
     pub fn setFont(s: *Startup, ui: *zui.Ui, setting: []const u8) !void {
-        try s.retired.ensureUnusedCapacity(s.gpa, 1);
+        try s.dying.ensureUnusedCapacity(s.gpa, 1);
         const old: Retired = .{ .loaded = s.loaded, .faces = s.faces };
         try s.loadFonts(ui, setting);
         s.view.faces = s.faces;
@@ -545,24 +550,34 @@ pub const Startup = struct {
         s.catchUpUiFonts(ui);
     }
 
-    /// Fonts replaced, nothing drawing with them any more: out of the
-    /// glyph cache (zui#1026: a draw list still naming one draws another
-    /// font, never freed memory) and freed. One zui won't drop (the last
-    /// font on other bytes) kept until `deinit`; the room was reserved.
-    /// Bytes a live face reads too (the bundled fonts, embedded, are in
-    /// every set) are left: zui drops a font by its bytes.
+    /// Fonts replaced: queued for `releaseDying` (the room reserved), the
+    /// glyphs drawn anew.
     fn retire(s: *Startup, ui: *zui.Ui, old: Retired) void {
-        for (old.faces) |face| {
-            if (s.inUse(face.font.data.ptr)) continue;
-            ui.glyphs.dropFont(face.id) catch {
-                s.retired.appendAssumeCapacity(old);
-                ui.glyphs.clear();
-                return;
-            };
+        s.dying.appendAssumeCapacity(old);
+        ui.glyphs.clear();
+    }
+
+    /// At the start of a frame, before anything draws (no frame holds
+    /// the old faces then): fonts replaced since taken out of the glyph
+    /// cache (zui#1026: a draw list still naming one draws another font,
+    /// never freed memory) and freed. Bytes a live face reads too (the
+    /// bundled fonts, embedded, are in every set) are left: zui drops a
+    /// font by its bytes. One zui won't drop (the last font on other
+    /// bytes) kept until `deinit`.
+    pub fn releaseDying(s: *Startup, ui: *zui.Ui) void {
+        while (s.dying.pop()) |old| {
+            const dropped = for (old.faces) |face| {
+                if (s.inUse(face.font.data.ptr)) continue;
+                ui.glyphs.dropFont(face.id) catch break false;
+            } else true;
+            if (!dropped) {
+                s.retired.append(s.gpa, old) catch {};
+                continue;
+            }
+            s.gpa.free(old.faces);
+            var l = old.loaded;
+            l.deinit();
         }
-        s.gpa.free(old.faces);
-        var l = old.loaded;
-        l.deinit();
     }
 
     /// The terminal's fonts (`terminal.font`, #310) into `term_faces`:
@@ -618,7 +633,7 @@ pub const Startup = struct {
     /// `terminal.font` changed), as `setFont`: the grid measured and drawn
     /// in it from the next frame; the old fonts kept until `deinit`.
     pub fn setTerminalFont(s: *Startup, ui: *zui.Ui, setting: ?[]const u8) !void {
-        try s.retired.ensureUnusedCapacity(s.gpa, 1);
+        try s.dying.ensureUnusedCapacity(s.gpa, 1);
         const old_loaded = s.term_loaded;
         const old_faces = s.term_faces;
         s.term_loaded = null;
@@ -650,6 +665,11 @@ pub const Startup = struct {
             r.loaded.deinit();
         }
         s.retired.deinit(s.gpa);
+        for (s.dying.items) |*r| {
+            s.gpa.free(r.faces);
+            r.loaded.deinit();
+        }
+        s.dying.deinit(s.gpa);
         if (s.catalog) |*c| c.deinit();
         s.config.deinit();
         languages.plugins = &.{};
@@ -832,10 +852,16 @@ test "font changes (zui#1026): the fonts replaced are let go of, not kept until 
     const bytes = s.faces[0].font.data.ptr;
     try testing.expect(bytes != zui.fonts.mono.ptr);
     try s.setFont(&ui, "monospace");
+    // Changed inside a frame's build: that frame may still draw with it,
+    // so it's let go of only at the next frame's start.
+    try testing.expect(ui.glyphs.fonts.items[id].data.ptr == bytes);
+    s.releaseDying(&ui);
     try testing.expect(ui.glyphs.fonts.items[id].data.ptr != bytes);
     try s.setUiFont(&ui, null);
     try s.setTerminalFont(&ui, null);
+    s.releaseDying(&ui);
     try testing.expectEqual(0, s.retired.items.len);
+    try testing.expectEqual(0, s.dying.items.len);
     try ui.run(io, &w, &s.view, View.build);
     try testing.expectEqual(2, ui.frames_shown);
 }

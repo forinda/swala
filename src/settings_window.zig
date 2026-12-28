@@ -3310,7 +3310,7 @@ test "keyboard shortcuts (#583): keys recorded for a row are written to keymap.j
     try std.testing.expect(h.win.shortcuts.recording());
     press(&h, .s, .{ .ctrl = true, .alt = true });
     try h.frame();
-    try std.testing.expectEqualStrings("Ctrl+Alt+S", h.node(.text_input, "Keys for Save").?.value);
+    try std.testing.expectEqualStrings("Control+Alt+S", h.node(.text_input, "Keys for Save").?.value);
     press(&h, .enter, .{});
     try h.frame();
     try std.testing.expect(!h.win.shortcuts.recording());
@@ -3340,7 +3340,7 @@ test "keyboard shortcuts (#583): Escape cancels a recording; a taken key said wh
     try h.frame();
     press(&h, .c, .{ .ctrl = true });
     try h.frame();
-    try std.testing.expectEqualStrings("Ctrl+C", h.node(.text_input, "Keys for Save").?.value);
+    try std.testing.expectEqualStrings("Control+C", h.node(.text_input, "Keys for Save").?.value);
     // The taken key its own status, read as it comes.
     try std.testing.expect(h.node(.status, "Ctrl+C is Copy's now: Enter gives it to Save.") != null);
     press(&h, .escape, .{});
@@ -3401,7 +3401,7 @@ test "keyboard shortcuts (#583 review): by keys alone: Enter on a row records, a
     press(&h, .k, .{ .ctrl = true });
     h.w.inject(.{ .key = .{ .sym = .k, .code = 0, .mods = .{ .ctrl = true }, .pressed = true, .repeat = true } });
     try h.frame();
-    try std.testing.expectEqualStrings("Ctrl+K", h.node(.text_input, "Keys for Save").?.value);
+    try std.testing.expectEqualStrings("Control+K", h.node(.text_input, "Keys for Save").?.value);
     press(&h, .escape, .{});
     try h.frame();
     try h.frame();

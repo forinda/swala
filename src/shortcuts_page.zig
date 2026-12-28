@@ -214,6 +214,8 @@ pub const State = struct {
     search: std.ArrayList(u8) = .empty,
     sel: usize = 0,
     rec: ?Rec = null,
+    /// Recordings started, for `Rec.key`.
+    recs: u64 = 0,
     /// What the last change did, or why it wasn't made.
     said_buf: [200]u8 = undefined,
     said: []const u8 = "",
@@ -244,8 +246,11 @@ pub const State = struct {
         old_len: usize = 0,
         strokes: [max_strokes]keymap.Stroke = undefined,
         n: usize = 0,
-        /// Not yet given the keys: the next frame does.
+        /// Not yet started: zui's field starts recording next frame.
         fresh: bool = true,
+        /// The field's own key, new each recording: one left recording
+        /// (the page closed, Record Keys pressed meanwhile) isn't reused.
+        key: u64 = 0,
 
         fn action(r: *const Rec) []const u8 {
             return r.action_buf[0..r.action_len];
@@ -295,7 +300,13 @@ pub const State = struct {
         @memcpy(r.action_buf[0..r.action_len], e.action[0..r.action_len]);
         r.old_len = @min(e.keys.len, r.old_buf.len);
         @memcpy(r.old_buf[0..r.old_len], e.keys[0..r.old_len]);
+        st.begin(r);
+    }
+
+    fn begin(st: *State, r: Rec) void {
+        st.recs +%= 1;
         st.rec = r;
+        st.rec.?.key = st.recs;
         st.said = "";
     }
 };
@@ -363,34 +374,6 @@ pub fn build(st: *State, f: *zui.Ui.Frame, ctx: Context, rect: zui.DrawList.Rect
     const lh = ws.controlHeight(f);
     var asked: Asked = .{};
     const all = try listOf(st, ctx.keymap);
-    const rec_id = f.id(@src(), 0);
-    var focus_left = false;
-    // A recording's keys, before any widget sees them (Enter isn't the
-    // list's then).
-    if (st.rec) |*r| {
-        const has = if (f.input) |inp| inp.focused == rec_id else false;
-        if (!r.fresh and !has) {
-            st.rec = null;
-            focus_left = true;
-            st.say("Not changed: the focus left.", .{});
-        } else for (f.events, 0..) |e, ei| {
-            if (st.rec == null) break;
-            if (e != .key or !e.key.pressed or e.key.repeat or ei >= f.targets.len or f.targets[ei] != rec_id) continue;
-            const k = e.key;
-            if (keymap.isModifier(k.sym) or k.sym == .unknown) continue;
-            const plain = !k.mods.ctrl and !k.mods.alt and !k.mods.shift and !k.mods.super;
-            if (plain and k.sym == .escape) {
-                f.escape_taken = true;
-                st.ended(r.action(), r.old());
-                st.say("Not changed.", .{});
-            } else if (plain and (k.sym == .enter or k.sym == .kp_enter)) {
-                try keep(st, a, all, ctx, &asked);
-            } else if (r.n < max_strokes) {
-                r.strokes[r.n] = keymap.Stroke.of(k);
-                r.n += 1;
-            }
-        }
-    }
     var y = rect.y;
     // The search, and recording into it.
     {
@@ -404,9 +387,7 @@ pub fn build(st: *State, f: *zui.Ui.Frame, ctx: Context, rect: zui.DrawList.Rect
         const searching = if (st.rec) |r| r.search else false;
         var on = searching;
         if (try ws.toggleButton(f, @src(), .{ .x = rect.x + rect.w - bw, .y = y, .w = bw, .h = lh }, "Record Keys", &on, .{})) {
-            // A press that took the focus from the recorder already
-            // ended it: pressed again, it doesn't start over.
-            if (!focus_left) st.rec = if (on) .{ .search = true } else null;
+            if (on) st.begin(.{ .search = true }) else st.rec = null;
         }
         y += lh + gap;
     }
@@ -427,10 +408,30 @@ pub fn build(st: *State, f: *zui.Ui.Frame, ctx: Context, rect: zui.DrawList.Rect
     if (st.sel >= shown.items.len) st.sel = if (shown.items.len > 0) shown.items.len - 1 else 0;
     const sel: ?Entry = if (shown.items.len > 0) shown.items[st.sel] else null;
     // The recorder, or the selected row's actions.
-    if (st.rec) |*r| {
-        const keys = try written(a, r.strokes[0..r.n]);
+    if (st.rec) |*r| rec: {
         const what = if (r.search) "the search" else titleOf(r.action());
-        const line = try std.fmt.allocPrint(a, "Press the keys for {s}: {s}. Enter keeps, Escape cancels; at most {d} strokes", .{ what, if (r.n == 0) "…" else keys, max_strokes });
+        // zui's field records (z-ui#1049: started from here, the strokes
+        // so far read back for the warnings).
+        const box: zui.DrawList.Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = lh };
+        var value: ws.ShortcutChord = .{};
+        var pending: ws.ShortcutChord = .{};
+        const got = try ws.shortcutField(f, @src(), box, &value, .{ .label = try std.fmt.allocPrint(a, "Keys for {s}", .{what}), .key = r.key, .max_strokes = max_strokes, .start = r.fresh, .pending = &pending });
+        r.fresh = false;
+        y += lh + gap;
+        switch (got) {
+            .kept => {
+                r.n = strokesOf(&value, &r.strokes);
+                try keep(st, a, all, ctx, &asked);
+                break :rec;
+            },
+            .cancelled => {
+                st.ended(r.action(), r.old());
+                if (f.escape_taken) st.say("Not changed.", .{}) else st.say("Not changed: the focus left.", .{});
+                break :rec;
+            },
+            .none, .started => r.n = strokesOf(&pending, &r.strokes),
+        }
+        const keys = try written(a, r.strokes[0..r.n]);
         // What's wrong with the keys so far, said while recording.
         var warn: std.ArrayList(u8) = .empty;
         if (!r.search and r.n > 0) {
@@ -443,18 +444,6 @@ pub fn build(st: *State, f: *zui.Ui.Frame, ctx: Context, rect: zui.DrawList.Rect
             if (Keymap.desktopTakes(strokes)) |why| try warn.print(a, "The desktop may take it first: {s}. ", .{why});
             if (r.n == max_strokes) try warn.print(a, "No more strokes fit. ", .{});
         }
-        const box: zui.DrawList.Rect = .{ .x = rect.x, .y = y, .w = rect.w, .h = lh };
-        _ = try f.interact(rec_id, box, .{ .click = true, .focus = true });
-        if (r.fresh) {
-            f.focus(rec_id);
-            r.fresh = false;
-        }
-        try f.describe(.{ .id = rec_id, .role = .text_input, .label = try std.fmt.allocPrint(a, "Keys for {s}", .{what}), .value = keys, .bounds = box });
-        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = line;
-        try f.draw(.{ .rect = .{ .bounds = box, .color = f.theme.colors.surface } });
-        try f.draw(.{ .border = .{ .bounds = box, .color = f.theme.colors.accent, .width = @max(1, @round(s)), .radius = .all(f.theme.radii.sm * s) } });
-        try ws.labelDraw(f, .{ .x = box.x + gap, .y = box.y, .w = @max(0, box.w - 2 * gap), .h = box.h }, line, .{});
-        y += lh + gap;
         // The warning its own status, wrapped: read as it changes.
         if (warn.items.len > 0) {
             const text = std.mem.trimEnd(u8, warn.items, " ");
@@ -573,6 +562,13 @@ fn conflictText(a: std.mem.Allocator, c: Keymap.Conflict) error{OutOfMemory}![]c
         .replaces => |other| try std.fmt.allocPrint(a, "Replaces {s}", .{titleOf(other)}),
         .desktop => |why| try std.fmt.allocPrint(a, "The desktop may take it first: {s}", .{why}),
     };
+}
+
+/// A chord zui's field recorded as the keymap's strokes; how many.
+fn strokesOf(c: *const zui.widgets.ShortcutChord, out: *[max_strokes]keymap.Stroke) usize {
+    const got = c.strokes();
+    for (got, 0..) |k, i| out[i] = .{ .key = k.key, .ctrl = k.mods.ctrl, .shift = k.mods.shift, .alt = k.mods.alt, .super = k.mods.super };
+    return got.len;
 }
 
 /// Enter in the recorder: the search takes the keys, or the entry is
