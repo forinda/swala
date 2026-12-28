@@ -148,7 +148,13 @@ pub fn resolve(a: std.mem.Allocator, io: std.Io, map: *Map, argv: []const []cons
         if (std.mem.indexOfScalar(u8, out[0], '/') == null) return error.NotFound;
     } else {
         const found = env_probe.which(&buf, io, map, out[0]);
-        if (found.ptr != out[0].ptr) out[0] = try a.dupe(u8, found);
+        if (found.ptr != out[0].ptr) {
+            out[0] = try a.dupe(u8, found);
+        } else if (std.mem.indexOfScalar(u8, out[0], '/') == null) {
+            // Not on PATH: said now, not by a fork whose exec fails
+            // (std's spawn leaves that child a zombie).
+            return error.NotFound;
+        }
     }
     const n = @min(out[0].len, tool.ran.len);
     @memcpy(tool.ran[0..n], out[0][0..n]);
@@ -232,6 +238,11 @@ test "tool paths: each wins over the next: a path given, PATH, a plugin's own co
     // PATH not looked in, no path, no copy: nothing to run.
     var nothing: Tool = .{ .ignore_system_path = true };
     try testing.expectError(error.NotFound, r.run(&.{"ls"}, &nothing));
+    // A name PATH doesn't have: not found here, so nothing is forked
+    // (std's spawn leaves the child of a failed exec unreaped).
+    try r.map.put("PATH", "/nope");
+    var missing: Tool = .{};
+    try testing.expectError(error.NotFound, r.run(&.{ "vscode-html-language-server", "--stdio" }, &missing));
 }
 
 test "tool paths: its variables over the merged environment, filled in; null unsets" {
