@@ -76,7 +76,15 @@ test "image viewer (#499 review): a damaged file and one too large said, then sh
         try setUp(&h, &p, &buf, name);
         defer p.deinit();
         defer h.view.show(&h.editor, null, null) catch {};
-        try h.frame();
+        // Said once the decode on its thread has failed: a slow runner
+        // (Windows CI) takes a few more frames.
+        var n: usize = 0;
+        while (h.view.notice.text().len == 0) : (n += 1) {
+            if (n > 100) return error.TestNotSaid;
+            iv.wait(&h.view);
+            try h.frame();
+            try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
         const want = if (std.mem.eql(u8, name, "cut.png")) "It's damaged" else "It's too large";
         try std.testing.expectStringStartsWith(h.view.notice.text(), name);
         try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), want) != null);

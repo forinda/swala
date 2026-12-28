@@ -272,6 +272,10 @@ pub const From = struct {
 };
 
 /// A terminal profile (#311): a program a new terminal can run.
+/// A terminal profile's name at most (#593 review): the panel keeps
+/// the one asked for across frames in a buffer this long.
+pub const max_profile_name = 128;
+
 pub const Profile = struct {
     name: []const u8,
     /// The program: absolute, or a name found on the environment's
@@ -907,6 +911,10 @@ pub const Config = struct {
             const name = e.key_ptr.*;
             const pv = e.value_ptr.*;
             if (name.len == 0) continue;
+            if (name.len > max_profile_name) {
+                log.warn("{s}: terminal.profiles: a name past {d} bytes; left out", .{ file, max_profile_name });
+                continue;
+            }
             if (pv == .null) {
                 try out.append(a, .{ .name = name, .path = "" });
                 continue;
@@ -2673,7 +2681,8 @@ test "terminal.profiles and terminal.default_profile (#311): by name across laye
         \\    "fish": { "path": "fish", "args": ["-l"], "env": { "A": "1", "B": null }, "cwd": "/tmp" },
         \\    "zsh": { "path": "/bin/zsh" },
         \\    "nopath": { "args": [] }, "badargs": { "path": "x", "args": [3] }, "notobj": 3,
-        \\    "nulcwd": { "path": "sh", "cwd": "/tmp\u0000/missing" }
+        \\    "nulcwd": { "path": "sh", "cwd": "/tmp\u0000/missing" },
+        \\    "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp1": { "path": "sh" }
         \\  },
         \\  "terminal.default_profile": "fish" }
     , "user");

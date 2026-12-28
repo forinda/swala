@@ -212,7 +212,7 @@ pub const Terminals = struct {
     /// The profile picked, by name (#353 review: a reload may reorder
     /// the list before it opens).
     want_profile: ?[]const u8 = null,
-    want_profile_buf: [128]u8 = undefined,
+    want_profile_buf: [@import("../config.zig").max_profile_name]u8 = undefined,
     /// `failed`'s words when made here.
     failed_buf: [256]u8 = undefined,
     /// A debugger's or an agent's program to run (#327, #516:
@@ -416,6 +416,15 @@ pub const Terminals = struct {
     /// selection by press starts over there.
     pub fn focusSplit(p: *Terminals, i: usize) void {
         if (i >= p.list.items.len or i == p.active) return;
+        // A button the program in the split left still holds: let go
+        // there, not in the one taking the keys (#593 review).
+        // ponytail: at the split's top left cell, where the press was
+        // isn't kept.
+        if (p.mouse_held) |b| if (p.current()) |old| {
+            var buf: [64]u8 = undefined;
+            const out = old.screen.mouse(.release, b, 0, 0, .{}, p.cell.w, p.cell.h, false, &buf);
+            if (out.len > 0) p.sendRaw(old, out);
+        };
         p.active = i;
         p.list_on_tab = false;
         const t = p.list.items[i];
@@ -572,12 +581,11 @@ pub const Terminals = struct {
         // it ran one offered (else the default; never a run's program).
         const split = p.want_split and run == null and p.active < p.list.items.len;
         p.want_split = false;
-        var split_buf: [128]u8 = undefined;
         if (split and picked == null) {
             const t = p.list.items[p.active];
-            if (t.profiled and t.capture == null) for (p.profiles) |x| if (std.mem.eql(u8, x.name, t.shell) and t.shell.len <= split_buf.len) {
-                @memcpy(split_buf[0..t.shell.len], t.shell);
-                picked = split_buf[0..t.shell.len];
+            // The offered profile's own name, however long (#593 review).
+            if (t.profiled and t.capture == null) for (p.profiles) |x| if (std.mem.eql(u8, x.name, t.shell)) {
+                picked = x.name;
                 break;
             };
         }

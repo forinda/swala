@@ -483,3 +483,33 @@ test "split terminal (#593 review): text right after a key bound to focus_previo
     try waitIn(&h, 0, "S593");
     try std.testing.expectEqual(0, h.view.terminals.active);
 }
+
+test "split terminal (#593 review): a button held in a split whose program has the mouse is let go there when the keys move away" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    try openSplit(&h);
+    h.key(.left, .{ .alt = true });
+    // The program in split 1 asks for presses and releases (mode 1000)
+    // and shows what it's sent: a press ends in a space (button 1), a
+    // release in a '#'.
+    h.w.inject(.{ .text = .init("printf 'R\\033[?1000h'; cat -v") });
+    h.key(.enter, .{});
+    try waitIn(&h, 0, "R");
+    for (0..20) |_| try h.frame();
+    var buf: [8]zui.semantics.Node = undefined;
+    const a = splits(&h, &buf)[0].bounds;
+    const at: zui.Event.Point = .{ .x = a.x + a.w / 2, .y = a.y + a.h / 2 };
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = at.x, .y = at.y } });
+    try h.frame();
+    h.key(.right, .{ .alt = true });
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.active);
+    h.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = at.x, .y = at.y } });
+    try h.frame();
+    // Enter to cat, for its line to show.
+    h.key(.left, .{ .alt = true });
+    h.key(.enter, .{});
+    try waitIn(&h, 0, "^[[M#");
+}
