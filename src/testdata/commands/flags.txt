@@ -70,6 +70,8 @@ focus_group_1	fields=true terminal=false edits=false
 focus_group_2	fields=true terminal=false edits=false
 focus_group_3	fields=true terminal=false edits=false
 focus_group_4	fields=true terminal=false edits=false
+focus_next_terminal_split	fields=false terminal=true edits=false
+focus_previous_terminal_split	fields=false terminal=true edits=false
 focus_problems	fields=true terminal=true edits=false
 force_push	fields=true terminal=false edits=false
 format_document	fields=false terminal=false edits=true
@@ -105,6 +107,7 @@ open_find	fields=true terminal=false edits=false
 open_folder	fields=true terminal=false edits=false
 open_folder_in_new_window	fields=true terminal=false edits=false
 open_in_terminal	fields=true terminal=false edits=false
+open_keyboard_shortcuts	fields=true terminal=true edits=false
 open_launch_json	fields=false terminal=false edits=false
 open_palette	fields=true terminal=true edits=false
 open_project_search	fields=true terminal=true edits=false
@@ -147,10 +150,12 @@ show_accessibility_help	fields=true terminal=false edits=false
 show_change	fields=true terminal=false edits=false
 show_hover	fields=false terminal=false edits=true
 show_plugins	fields=true terminal=true edits=false
+show_release_notes	fields=true terminal=false edits=false
 show_stash	fields=true terminal=false edits=false
 show_welcome	fields=true terminal=false edits=false
 skip_operation	fields=true terminal=false edits=false
 split_editor	fields=true terminal=false edits=false
+split_terminal	fields=true terminal=true edits=false
 stage_change	fields=true terminal=false edits=false
 stage_file	fields=true terminal=false edits=false
 start_debugging	fields=false terminal=false edits=false

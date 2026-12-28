@@ -60,7 +60,9 @@ test "markdown preview (#211): Ctrl+Shift+V shows it in the text's place, read b
     try std.testing.expect(h.view.md_preview_shown);
     _ = nodeOf(&h.ui, .document, "Preview") orelse return error.TestNoPreview;
     _ = nodeOf(&h.ui, .tab, "Preview doc.md") orelse return error.TestNoTabName;
-    _ = nodeOf(&h.ui, .group, "Heading 1") orelse return error.TestNoHeading;
+    // A heading named by its text, with its level (zui#1046).
+    const title = nodeOf(&h.ui, .heading, "Title") orelse return error.TestNoHeading;
+    try std.testing.expectEqual(1, title.level);
     _ = nodeOf(&h.ui, .link, "a link") orelse return error.TestNoLink;
     const done = nodeOf(&h.ui, .checkbox, "done") orelse return error.TestNoTask;
     try std.testing.expect(done.state.checked);
@@ -75,7 +77,7 @@ test "markdown preview (#211): Ctrl+Shift+V shows it in the text's place, read b
     try h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
     try h.view.run(.{ .insert = .{ .text = "## Fresh\n\n" } });
     try h.frame();
-    _ = nodeOf(&h.ui, .group, "Heading 2") orelse return error.TestEditNotShown;
+    try std.testing.expectEqual(2, (nodeOf(&h.ui, .heading, "Fresh") orelse return error.TestEditNotShown).level);
     h.key(.v, .{ .ctrl = true, .shift = true });
     try h.frame();
     try std.testing.expect(!h.view.md_preview_shown);

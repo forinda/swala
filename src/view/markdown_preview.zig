@@ -19,8 +19,7 @@
 // ponytail: code blocks are plain monospace, not colored by their fence's
 // language (the highlighter works on a document's tree, not a snippet);
 // strikethrough is drawn muted (zui's rich labels have no line through
-// text); headings are labels described "Heading N" (zui has no heading
-// role). Every block's height is measured each frame the width or text
+// text). Every block's height is measured each frame the width or text
 // changes, not virtualized past that.
 
 const std = @import("std");
@@ -411,8 +410,7 @@ fn drawBlock(v: *View, f: *zui.Ui.Frame, l: Look, blocks: []const md.Block, i: u
     switch (b.kind) {
         .heading => {
             const size = l.headingSize(b.level);
-            var buf: [16]u8 = undefined;
-            try f.beginNode(.{ .role = .group, .label = try f.arena.dupe(u8, std.fmt.bufPrint(&buf, "Heading {d}", .{b.level}) catch "Heading"), .bounds = r });
+            try f.beginNode(.{ .role = .heading, .label = b.body.text, .level = b.level, .bounds = r });
             defer f.endNode();
             if (try label(f, i, .{ .x = x, .y = r.y, .w = tw, .h = r.h }, b.body, size, true)) |a| asked = a;
             if (b.level <= 2) try f.draw(.{ .rect = .{ .bounds = .{ .x = x, .y = r.y + r.h - @round(s), .w = tw, .h = @round(s) }, .color = c.border } });

@@ -561,6 +561,17 @@ pub fn main(init: std.process.Init) !u8 {
     // none, the Welcome tab.
     const restored = try @import("session.zig").restore(view);
     if (args.len < 2 and !restored) try view.showWelcome();
+    // What's New after an update (#586): version.txt in the state folder
+    // remembered every run; the notes shown unless turned off.
+    // Looked at by Startup.init before this run wrote any state; not
+    // as git's editor (`--wait`), which leaves it for a run of its own.
+    if (s.state_dir) |d| if (!waiting) {
+        @import("release_notes.zig").remember(io, d, build_options.version);
+        switch (s.upgrade) {
+            .none => {},
+            .since => |since| if (s.config.options.release_notes_show_on_update) try view.openNotes(since, false, path != null),
+        }
+    };
     if (args.len > 2) {
         const failed = try s.files.openAll(gpa, args[2..]);
         defer gpa.free(failed);
@@ -1324,6 +1335,10 @@ const App = struct {
     fn build(app: *App, f: *zui.Ui.Frame) !void {
         app.lock.lockUncancelable(app.io);
         defer app.lock.unlock(app.io);
+        // Fonts a change replaced (it may run inside a build): let go of
+        // before this frame draws anything, the last one that used them
+        // over (#592 review).
+        if (f.window_id == .main) if (app.startup) |s| if (app.ui) |ui| s.releaseDying(ui);
         if (f.window_id != .main) {
             if (app.settings.id == f.window_id) try app.buildSettings(f, null);
             return;
@@ -1515,8 +1530,16 @@ const App = struct {
             .folder_trusted = app.project.trusted,
             .folder_broken = has_folder and app.config.broken & folder_bit != 0,
             .user_config = if (has_folder) &app.project.user_config.? else null,
+            .keymap = &app.view.keymap,
         };
+        if (app.view.shortcuts_wanted) {
+            app.view.shortcuts_wanted = false;
+            app.settings.showShortcuts();
+        }
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
+        // Keys recorded in the tab aren't the window's (#583).
+        app.view.recording_keys = area != null and app.settings.shortcuts.recording();
+        if (out.keymap_wrote) try app.reloadKeys();
         if (out.move) {
             if (area != null) {
                 // Into a window of its own: the tab closes.
@@ -2884,8 +2907,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // folder, cut, copy, paste, rename and delete of files (#531); the
     // TypeScript version, which picks a program (#537); a new window and
     // a folder in one, which start swala again (#552); the window's nine
-    // pieces, written to the user's config.json (#533).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9, gated);
+    // pieces, written to the user's config.json (#533); a terminal split
+    // and the keys moved between splits (#585).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -3391,6 +3415,9 @@ test {
     _ = @import("text_commands.zig");
     _ = @import("Document.zig");
     _ = @import("keymap.zig");
+    _ = @import("keymap_file.zig");
+    _ = @import("shortcuts_page.zig");
+    _ = @import("release_notes.zig");
     _ = @import("regex/class.zig");
     _ = @import("regex/syntax.zig");
     _ = @import("regex/compile.zig");

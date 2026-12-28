@@ -10,9 +10,6 @@
 
 // ponytail: a process per window: fonts, plugins and language servers
 // are loaded twice; story 3 of #551 opens windows in-process.
-// ponytail: no activation token for the new window: zui can't get one
-// for another process yet (forinda/z-ui#1040); until then the
-// compositor decides whether it comes to the front.
 // ponytail: Linux only (zui opens windows on Wayland and X11 only);
 // elsewhere `std.process.executablePath` and that system's spawn.
 
@@ -50,6 +47,25 @@ pub fn environ(gpa: std.mem.Allocator, process: *const std.process.Environ.Map) 
 }
 
 /// How a window is started: `Spawner`'s, or a test's.
+/// A window asked for, waiting for zui's launch token (z-ui#1040) so it
+/// comes to the front: its arguments and environment in an arena of its
+/// own; started when the token comes, none can be made, or after
+/// `token_ms`.
+pub const Waiting = struct {
+    arena: std.heap.ArenaAllocator,
+    argv: []const []const u8,
+    env: std.process.Environ.Map,
+    /// The token asked for (`Frame.launchToken`), once asked.
+    request: ?u32 = null,
+    asked_ms: i64 = 0,
+};
+
+/// How long a start waits for its token before going without.
+pub const token_ms = 1000;
+
+/// Starts waiting at once; more start without a token.
+pub const max_waiting = 4;
+
 pub const Launcher = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, argv: []const []const u8, env: *const std.process.Environ.Map) Error!void,

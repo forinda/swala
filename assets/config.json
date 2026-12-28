@@ -107,6 +107,8 @@
   // Explorer rows colored and lettered by their Git status (M, A, U, D, C),
   // folders holding changes colored too.
   "explorer.git_status": true,
+  // What's New, the release's notes, opens once after an update.
+  "release_notes.show_on_update": true,
   // The window's pieces, each shown unless false; the View menu's
   // Appearance items and Customize Layout… write them.
   "activity_bar": true,

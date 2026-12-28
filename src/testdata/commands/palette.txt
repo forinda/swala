@@ -42,6 +42,8 @@ focus_group_1	Focus First Editor Group
 focus_group_2	Focus Second Editor Group
 focus_group_3	Focus Third Editor Group
 focus_group_4	Focus Fourth Editor Group
+focus_next_terminal_split	Terminal: Focus Next Split
+focus_previous_terminal_split	Terminal: Focus Previous Split
 focus_problems	Focus Problems
 force_push	Git: Push (Force with Lease)
 format_document	Format Document
@@ -96,6 +98,7 @@ open_file_from_diff	Open File from Changes
 open_folder	Open Folder…
 open_folder_in_new_window	Open Folder in New Window…
 open_in_terminal	Open in Integrated Terminal
+open_keyboard_shortcuts	Preferences: Open Keyboard Shortcuts
 open_launch_json	Open launch.json
 open_settings	Open Settings
 paste_file	Paste File
@@ -144,6 +147,7 @@ show_accessibility_help	Show Accessibility Help
 show_change	Show Change Against HEAD
 show_hover	Show Hover
 show_plugins	View: Show Plugins
+show_release_notes	What's New
 show_stash	Git: Show Latest Stash
 show_welcome	Welcome
 skip_match	Skip to Next Occurrence
@@ -152,6 +156,7 @@ sort_selections	Sort Selections
 split_editor	Split Editor
 split_lines	Split Selections into Lines
 split_selections	Split Selections
+split_terminal	Terminal: Split Terminal
 stage_change	Stage Change
 stage_file	Stage File
 start_debugging	Start Debugging…

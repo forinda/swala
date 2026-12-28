@@ -52,6 +52,8 @@ with its description and a JSON Schema of its arguments.
 | `toggle_output` | The bottom panel on Output (what swala, its language servers and its grammars said), or closed when it shows Output |
 | `toggle_terminal`, `new_terminal` | The terminal dock shown (a terminal opened if none is) or hidden; another terminal |
 | `new_terminal_with_profile` | A terminal profile picked in the palette, then a terminal running it |
+| `split_terminal` | Another terminal beside the shown one in its tab, running its profile (else the default); with none open, the first |
+| `focus_next_terminal_split`, `focus_previous_terminal_split` | The keys to the next or previous terminal of the shown split tab, wrapping (Alt+Right, Alt+Left over a split tab) |
 | `kill_terminal` | The active terminal closed, its shell hung up; the last one closing hides the panel |
 | `open_diff` | The file's changes since HEAD in the text's place, Unified, Split or Guided (Guided: HEAD's lines left and yours right, a band between joining each change to the lines it replaces, with » rolling it back and + staging it; the layout kept as `diff.layout`) (a file chosen in Source Control too, and a change's Open diff): a header with the file's status, its folder and name, its added and removed counts, how much is staged (Not staged, Staged, Partly staged), Roll back file and Stage file (Unstage file once all is staged); each change a card under git's `@@ -a,n +b,m @@` header with its own Roll back and Stage (Shift+click or Shift+arrows select lines in a change: "N lines selected", then Roll back lines and Stage lines act on those alone); a footer counting the changes. Escape closes them; Enter or a double click on a line, or Open File in the header (`open_file_from_diff`), shows the text there; the tab reads "name (Changes)" while they show, and another file shown (a tab, the Explorer) is its text. A file new to the repository shows every line added (Untracked, or Added once staged); a file in no repository or one git ignores says so |
 | `open_file_from_diff` | From the diff view, the file's text at the selected row's line (a change's header: its first line), in view, the keys there (Ctrl+K O; Open File in the diff's header); `open_diff` goes back |
@@ -85,12 +87,14 @@ with its description and a JSON Schema of its arguments.
 | `toggle_maximized_panel` | The bottom panel given the text's room, or giving it back (shown on its last tab when hidden) |
 | `move_panel` | The panel at `position`: `bottom`, `left` or `right` of the editor, written as `panel.position` in your config.json; with none, the palette lists the three (View › Panel Position…; an agent or remote client names one) |
 | `open_settings` | The Settings tab, or its window when it was moved into one |
+| `open_keyboard_shortcuts`, `list_keybindings` | The settings at Keyboard Shortcuts ([Keyboard Shortcuts](keys.md#keyboard-shortcuts)); every binding and every action a key can run as JSON: title, action, keys, source (`built_in`, `shipped`, `machine`, `user`), `removed` (unbound by a keymap.json), conflicts |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
 | `select_font` | The installed monospaced families in the palette ("Preferences: Editor Font"), the one in use highlighted, `monospace` first: Enter writes `font` to the user's config.json, its fallback kept |
 | `select_ui_font` | The installed font families in the palette ("Preferences: Interface Font"), the one in use highlighted, Inter (default) first: Enter writes `ui_font` to the user's config.json |
 | `show_welcome` | The Welcome tab: ways to start, the folders and files opened lately |
 | `show_about` | The About swala tab: swala, its build and the system as `swala --info` prints them, with Copy |
+| `show_release_notes`, `release_notes` | What's New: the release notes built in, this version's and those before it ([What's New](using.md#whats-new)); the same as JSON (each version, its date and items; `since` a version leaves it and older out) |
 | `next_tab`, `previous_tab` | The next or previous open file's tab, wrapping |
 | `close_tab` | Close the file shown (with changes, the window asks first) |
 | `close_other_tabs` | Close every tab of the editor group but the one shown |
@@ -173,5 +177,5 @@ The protocol is JSON-RPC 2.0, one message per line: `list_commands`, and `run_co
 `author` (a number: an agent's edits are its own, undone separately from yours), and `info`: the running swala's rows
 of `swala --info`, each `{"key", "label", "value"}`. Any program can speak it. A few
 commands are only for the person at the window and refused here, whatever author is named: `trust_folder`,
-`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `open_in_terminal`, `toggle_panel` and
+`toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `split_terminal`, `focus_next_terminal_split`, `focus_previous_terminal_split`, `kill_terminal`, `open_in_terminal`, `toggle_panel` and
 `toggle_maximized_panel` (a terminal is a shell taking the keys, and the panel may come back on it).

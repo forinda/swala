@@ -31,6 +31,8 @@ focus_group_1
 focus_group_2
 focus_group_3
 focus_group_4
+focus_next_terminal_split
+focus_previous_terminal_split
 focus_problems
 force_push
 format_document
@@ -66,6 +68,7 @@ open_find
 open_folder
 open_folder_in_new_window
 open_in_terminal
+open_keyboard_shortcuts
 open_launch_json
 open_palette
 open_project_search
@@ -108,10 +111,12 @@ show_accessibility_help
 show_change
 show_hover
 show_plugins
+show_release_notes
 show_stash
 show_welcome
 skip_operation
 split_editor
+split_terminal
 stage_change
 stage_file
 start_debugging

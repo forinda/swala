@@ -181,6 +181,21 @@ pub const Keymap = struct {
     /// out as unreadable; see `config.Config.broken`.
     broken: u16 = 0,
     bindings: std.ArrayList(Binding) = .empty,
+    /// The layer being read (#583): what `bind` records as a binding's
+    /// source; null while the preset's keys are bound.
+    from: ?Source = null,
+    /// The preset under keymap.json's bindings (#583: what the Keyboard
+    /// Shortcuts page compares them with).
+    preset_of: Preset = .vscode,
+    /// Bindings a keymap.json took away with `null` (#583): what they
+    /// were, and whose file did it; listed so they can be reset.
+    removed: std.ArrayList(Binding) = .empty,
+    /// The user's keymap.json couldn't be read (#583): the page edits
+    /// none.
+    user_broken: bool = false,
+    /// Changed by every bind and unbind, unique across keymaps (#583):
+    /// what the page's listing is cached by.
+    generation: u64 = 0,
     /// Strokes of a chord typed so far.
     pending: Strokes = .{},
     /// The last key of the chord that ran last: its repeats are taken
@@ -197,7 +212,175 @@ pub const Keymap = struct {
     pub const Binding = struct {
         strokes: Strokes,
         action: Action,
+        /// The layer whose keymap.json bound it (#583); null: built in
+        /// (the preset's).
+        source: ?Source = null,
+        /// A layer below (or the preset) bound these keys too (#583):
+        /// taking this one out of its file brings that one back.
+        below: bool = false,
     };
+
+    var next_generation = std.atomic.Value(u64).init(1);
+    fn touch(km: *Keymap) void {
+        km.generation = next_generation.fetchAdd(1, .monotonic);
+    }
+
+    /// Whose keymap.json a binding came from (#583).
+    pub const Source = @import("layers.zig").Kind;
+
+    /// Why a binding may not do what it says (#583).
+    pub const Conflict = union(enum) {
+        /// A longer chord starts with it: it waits for that one's next
+        /// stroke and never runs alone.
+        shadowed,
+        /// The preset bound these keys to another action: its name.
+        replaces: []const u8,
+        /// The desktop usually takes these keys first: why.
+        desktop: []const u8,
+    };
+
+    /// One binding as the Keyboard Shortcuts page lists it (#583).
+    pub const Row = struct {
+        /// The action's name ("save", "undo"); a command given arguments
+        /// as its JSON.
+        action: []const u8,
+        /// Its keys as the menus write them ("Ctrl+K Ctrl+S").
+        keys: []const u8,
+        source: ?Source,
+        /// Bound with arguments: removed or reset here, edited in
+        /// keymap.json.
+        args: bool,
+        /// A layer below or the preset binds these keys (to this action
+        /// or another): a binding taken out of keymap.json leaves that.
+        in_preset: bool,
+        /// Taken away by `source`'s keymap.json (`null`): not bound now.
+        removed: bool = false,
+        conflicts: []const Conflict,
+    };
+
+    /// The action `strokes` are bound to, as keymap.json names it; null:
+    /// none (#583).
+    pub fn boundTo(km: *const Keymap, strokes: []const Stroke) ?[]const u8 {
+        for (km.bindings.items) |b| if (sameStrokes(b.strokes.slice(), strokes)) return actionName(b.action);
+        return null;
+    }
+
+    /// A binding that would wait for a chord with `strokes`, or that
+    /// `strokes` would wait for (one is the other's start), as
+    /// keymap.json names its action and its keys written; null: none.
+    pub fn waitsWith(km: *const Keymap, a: std.mem.Allocator, strokes: []const Stroke) error{OutOfMemory}!?struct { []const u8, []const u8 } {
+        for (km.bindings.items) |b| {
+            const bs = b.strokes.slice();
+            if (bs.len == strokes.len) continue;
+            const n = @min(bs.len, strokes.len);
+            if (!sameStrokes(bs[0..n], strokes[0..n])) continue;
+            var w: std.Io.Writer.Allocating = .init(a);
+            for (bs, 0..) |st, i| writeStroke(&w.writer, st, i > 0) catch return error.OutOfMemory;
+            return .{ actionName(b.action), w.written() };
+        }
+        return null;
+    }
+
+    /// Where the binding of `keys` came from; null for built in or none.
+    pub fn sourceOf(km: *const Keymap, keys: []const u8) ?Source {
+        const strokes = parseKeys(keys) catch return null;
+        for (km.bindings.items) |b| if (sameStrokes(b.strokes.slice(), strokes.slice())) return b.source;
+        return null;
+    }
+
+    /// Keys the desktop usually takes before an app sees them (#583):
+    /// GNOME's and KDE's defaults.
+    /// ponytail: a fixed list, not the desktop's own; zui's GlobalShortcuts
+    /// portal could say which are taken.
+    pub const desktop_keys = [_]struct { []const u8, []const u8 }{
+        .{ "ctrl+alt+left", "GNOME switches workspaces" },
+        .{ "ctrl+alt+right", "GNOME switches workspaces" },
+        .{ "ctrl+alt+up", "GNOME switches workspaces" },
+        .{ "ctrl+alt+down", "GNOME switches workspaces" },
+        .{ "ctrl+alt+t", "the desktop opens a terminal" },
+        .{ "ctrl+alt+l", "the desktop locks the screen" },
+        .{ "ctrl+alt+delete", "the desktop logs out" },
+        .{ "ctrl+alt+d", "the desktop shows the desktop" },
+        .{ "alt+tab", "the desktop switches windows" },
+        .{ "alt+shift+tab", "the desktop switches windows" },
+        .{ "alt+f2", "the desktop runs a command" },
+        .{ "alt+f4", "the desktop closes the window" },
+        .{ "alt+f7", "GNOME moves the window" },
+        .{ "alt+f8", "GNOME resizes the window" },
+        .{ "alt+f10", "GNOME maximizes the window" },
+        .{ "alt+space", "the desktop opens the window menu" },
+        .{ "super+l", "the desktop locks the screen" },
+        .{ "super+d", "the desktop shows the desktop" },
+        .{ "super+a", "GNOME shows the apps" },
+        .{ "super+tab", "the desktop switches windows" },
+    };
+
+    /// What the desktop does with `strokes` when it's one of
+    /// `desktop_keys`; null otherwise.
+    pub fn desktopTakes(strokes: []const Stroke) ?[]const u8 {
+        if (strokes.len != 1) return null;
+        for (desktop_keys) |d| {
+            const st = Stroke.parse(d[0]) catch continue;
+            if (std.meta.eql(st, strokes[0])) return d[1];
+        }
+        return null;
+    }
+
+    /// An action's name as keymap.json writes it, for the listing: a
+    /// command's name, `set_option` for an option.
+    fn actionName(act: Action) []const u8 {
+        return switch (act) {
+            .command => |cmd| @tagName(cmd),
+            .option => "set_option",
+            else => @tagName(act),
+        };
+    }
+
+    /// Whether two actions do the same, arguments and all (#593 review:
+    /// `move` to the right isn't the preset's `move` a word left).
+    fn sameAction(a: std.mem.Allocator, x: Action, y: Action) error{OutOfMemory}!bool {
+        if (std.meta.activeTag(x) != std.meta.activeTag(y)) return false;
+        const xs = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(x, .{})});
+        const ys = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(y, .{})});
+        return std.mem.eql(u8, xs, ys);
+    }
+
+    fn hasArgs(act: Action) bool {
+        return switch (act) {
+            .command => |cmd| !withoutArgs(cmd),
+            .option => true,
+            else => false,
+        };
+    }
+
+    /// Every binding, in the order bound, with its conflicts against
+    /// preset `p`'s keys; allocated in `a`.
+    pub fn listing(km: *const Keymap, a: std.mem.Allocator, p: Preset) error{OutOfMemory}![]Row {
+        var base = try Keymap.preset(km.gpa, p);
+        defer base.deinit();
+        const rows = try a.alloc(Row, km.bindings.items.len);
+        for (km.bindings.items, rows) |b, *row| {
+            const strokes = b.strokes.slice();
+            var conflicts: std.ArrayList(Conflict) = .empty;
+            if (km.shadowed(strokes)) try conflicts.append(a, .shadowed);
+            for (base.bindings.items) |o| if (sameStrokes(o.strokes.slice(), strokes)) {
+                const theirs = actionName(o.action);
+                if (b.source != null and !try sameAction(a, o.action, b.action)) try conflicts.append(a, .{ .replaces = theirs });
+                break;
+            };
+            if (desktopTakes(strokes)) |why| try conflicts.append(a, .{ .desktop = why });
+            var w: std.Io.Writer.Allocating = .init(a);
+            for (strokes, 0..) |st, i| writeStroke(&w.writer, st, i > 0) catch return error.OutOfMemory;
+            row.* = .{ .action = actionName(b.action), .keys = w.written(), .source = b.source, .args = hasArgs(b.action), .in_preset = b.below, .conflicts = try conflicts.toOwnedSlice(a) };
+        }
+        var out: std.ArrayList(Row) = .fromOwnedSlice(rows);
+        for (km.removed.items) |b| {
+            var w: std.Io.Writer.Allocating = .init(a);
+            for (b.strokes.slice(), 0..) |st, i| writeStroke(&w.writer, st, i > 0) catch return error.OutOfMemory;
+            try out.append(a, .{ .action = actionName(b.action), .keys = w.written(), .source = b.source, .args = hasArgs(b.action), .in_preset = true, .removed = true, .conflicts = &.{} });
+        }
+        return out.items;
+    }
 
     pub const Result = union(enum) {
         /// Run this.
@@ -214,6 +397,7 @@ pub const Keymap = struct {
 
     pub fn deinit(km: *Keymap) void {
         km.bindings.deinit(km.gpa);
+        km.removed.deinit(km.gpa);
         km.arena.deinit();
         km.* = undefined;
     }
@@ -239,13 +423,19 @@ pub const Keymap = struct {
                 else => {
                     log.warn("{s}: {t}; this file left out", .{ name, e });
                     km.broken |= bit;
+                    if (l.kind == .user) km.user_broken = true;
                     continue;
                 },
             };
             defer gpa.free(text);
             km.usable = true;
+            km.from = l.kind;
+            defer km.from = null;
             _ = try km.apply(text, name);
-            if (!km.usable) km.broken |= bit;
+            if (!km.usable) {
+                km.broken |= bit;
+                if (l.kind == .user) km.user_broken = true;
+            }
         }
         km.usable = km.broken == 0;
         return km;
@@ -370,18 +560,32 @@ pub const Keymap = struct {
     /// is not copied: it must outlive the keymap.
     pub fn bind(km: *Keymap, keys: []const u8, action: Action) (error{InvalidBinding} || std.mem.Allocator.Error)!void {
         const strokes = try parseKeys(keys);
+        km.touch();
+        // A key unbound earlier and bound again is still a lower layer's
+        // or the preset's (#593 review).
+        var below = false;
+        for (km.removed.items, 0..) |b, i| if (sameStrokes(b.strokes.slice(), strokes.slice())) {
+            below = km.removed.orderedRemove(i).below;
+            break;
+        };
         for (km.bindings.items) |*b| if (sameStrokes(b.strokes.slice(), strokes.slice())) {
             b.action = action;
+            b.below = true;
+            b.source = km.from;
             return;
         };
-        try km.bindings.append(km.gpa, .{ .strokes = strokes, .action = action });
+        try km.bindings.append(km.gpa, .{ .strokes = strokes, .action = action, .source = km.from, .below = below });
     }
 
     /// Removes the binding of `keys`, if any.
     pub fn unbind(km: *Keymap, keys: []const u8) error{InvalidBinding}!void {
         const strokes = try parseKeys(keys);
+        km.touch();
         for (km.bindings.items, 0..) |b, i| if (sameStrokes(b.strokes.slice(), strokes.slice())) {
-            _ = km.bindings.orderedRemove(i);
+            const gone = km.bindings.orderedRemove(i);
+            // Kept to be listed and reset (#583); out of memory, not.
+            // `below`: a lower layer or the preset had it.
+            if (km.from) |from| km.removed.append(km.gpa, .{ .strokes = gone.strokes, .action = gone.action, .source = from, .below = gone.below or gone.source != from }) catch {};
             return;
         };
     }
@@ -574,6 +778,7 @@ pub const Keymap = struct {
     pub fn preset(gpa: std.mem.Allocator, p: Preset) error{OutOfMemory}!Keymap {
         var km: Keymap = try .default(gpa);
         errdefer km.deinit();
+        km.preset_of = p;
         // Null unbinds: the key means something else there.
         const Change = struct { []const u8, ?Action };
         const changes: []const Change = switch (p) {
@@ -658,7 +863,7 @@ const Strokes = struct {
     }
 };
 
-fn parseKeys(keys: []const u8) error{InvalidBinding}!Strokes {
+pub fn parseKeys(keys: []const u8) error{InvalidBinding}!Strokes {
     var out: Strokes = .{};
     var it = std.mem.tokenizeScalar(u8, keys, ' ');
     while (it.next()) |part| out.append(try Stroke.parse(part)) catch return error.InvalidBinding;
@@ -666,13 +871,13 @@ fn parseKeys(keys: []const u8) error{InvalidBinding}!Strokes {
     return out;
 }
 
-fn sameStrokes(a: []const Stroke, b: []const Stroke) bool {
+pub fn sameStrokes(a: []const Stroke, b: []const Stroke) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| if (!std.meta.eql(x, y)) return false;
     return true;
 }
 
-fn isModifier(k: zui.Key) bool {
+pub fn isModifier(k: zui.Key) bool {
     return switch (k) {
         .shift_left, .shift_right, .control_left, .control_right, .alt_left, .alt_right, .super_left, .super_right => true,
         .caps_lock, .num_lock, .scroll_lock => true,
@@ -952,7 +1157,7 @@ test "a plain Ctrl+K binding works again once the default Ctrl+K chords are unbo
         \\{ "ctrl+k ctrl+i": null, "ctrl+k p": null, "ctrl+k s": null, "ctrl+k shift+s": null, "ctrl+k k": null,
         \\  "ctrl+k shift+k": null, "ctrl+k r": null, "ctrl+k u": null, "ctrl+k l": null,
         \\  "ctrl+k t": null, "ctrl+k ctrl+o": null, "ctrl+k ctrl+t": null, "ctrl+k ctrl+w": null, "ctrl+k v": null, "ctrl+k ctrl+f": null, "ctrl+k ctrl+h": null, "ctrl+k alt+a": null, "ctrl+k alt+shift+a": null, "ctrl+k ctrl+d": null,
-        \\  "ctrl+k n": null, "ctrl+k shift+n": null, "ctrl+k c": null, "ctrl+k i": null, "ctrl+k b": null, "ctrl+k o": null, "ctrl+k enter": null, "ctrl+k shift+enter": null, "ctrl+k": "save" }
+        \\  "ctrl+k n": null, "ctrl+k shift+n": null, "ctrl+k c": null, "ctrl+k i": null, "ctrl+k b": null, "ctrl+k o": null, "ctrl+k enter": null, "ctrl+k shift+enter": null, "ctrl+k ctrl+s": null, "ctrl+k": "save" }
     ;
     try testing.expectEqual(0, try km.apply(json, "keymap.json"));
     try testing.expectEqual(Keymap.Result{ .action = .save }, km.press(stroke(.k, .{ .ctrl = true })));
@@ -1041,4 +1246,92 @@ test "keymap presets (#143): keymap.json's bindings go on top of the preset" {
     var buf: [64]u8 = undefined;
     try testing.expectEqual(null, km.shortcut(&buf, "open_palette")); // its JetBrains key now saves
     try testing.expectEqualStrings("Ctrl+B", km.shortcut(&buf, "go_to_definition").?);
+}
+
+test "keyboard shortcuts (#583): each binding knows where it came from" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "machine");
+    try tmp.dir.createDirPath(testing.io, "user");
+    var dirs: [2]std.Io.Dir = .{ try tmp.dir.openDir(testing.io, "machine", .{}), try tmp.dir.openDir(testing.io, "user", .{}) };
+    defer for (&dirs) |*d| d.close(testing.io);
+    try dirs[0].writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+u\": \"save\", \"ctrl+j\": \"save\" }" });
+    try dirs[1].writeFile(testing.io, .{ .sub_path = Keymap.file_name, .data = "{ \"ctrl+j\": \"copy\" }" });
+    const layers = [_]Keymap.Layer{ .{ .dir = dirs[0], .path = "machine", .kind = .machine }, .{ .dir = dirs[1], .path = "user", .kind = .user } };
+    var km = try Keymap.load(testing.allocator, testing.io, &layers, .vscode);
+    defer km.deinit();
+    try testing.expectEqual(@as(?Keymap.Source, .machine), km.sourceOf("ctrl+u"));
+    try testing.expectEqual(@as(?Keymap.Source, .user), km.sourceOf("ctrl+j"));
+    try testing.expectEqual(@as(?Keymap.Source, null), km.sourceOf("ctrl+s")); // built in
+}
+
+test "keyboard shortcuts (#583): the listing marks a key shadowed by a chord, one replacing the preset's, one the desktop takes" {
+    testing.log_level = .err; // keymap.json's warnings are expected (#62)
+    defer testing.log_level = .warn;
+    var km = try Keymap.preset(testing.allocator, .vscode);
+    defer km.deinit();
+    km.from = .user; // as load reads the user's file
+    _ = try km.apply("{ \"ctrl+s\": \"copy\", \"ctrl+alt+left\": \"save\", \"ctrl+q\": \"save\", \"ctrl+q ctrl+w\": \"copy\" }", "keymap.json");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try km.listing(arena.allocator(), .vscode);
+    const Want = struct { []const u8, std.meta.Tag(Keymap.Conflict) };
+    for ([_]Want{ .{ "Ctrl+S", .replaces }, .{ "Ctrl+Alt+Left", .desktop }, .{ "Ctrl+Q", .shadowed } }) |w| {
+        const row = for (rows) |r| {
+            if (std.mem.eql(u8, r.keys, w[0])) break r;
+        } else return error.TestNoRow;
+        const has = for (row.conflicts) |c| {
+            if (c == w[1]) break true;
+        } else false;
+        try testing.expect(has);
+    }
+    const replaced = for (rows) |r| {
+        if (std.mem.eql(u8, r.keys, "Ctrl+S")) break r.conflicts[0].replaces;
+    } else unreachable;
+    try testing.expectEqualStrings("save", replaced);
+    // A built-in binding with no conflict has none.
+    for (rows) |r| if (std.mem.eql(u8, r.keys, "Ctrl+Z")) try testing.expectEqual(0, r.conflicts.len);
+    // The preset binds Ctrl+S, not Ctrl+Q.
+    for (rows) |r| {
+        if (std.mem.eql(u8, r.keys, "Ctrl+S")) try testing.expect(r.in_preset);
+        if (std.mem.eql(u8, r.keys, "Ctrl+Q")) try testing.expect(!r.in_preset);
+    }
+}
+
+test "keymap (#593 review): a binding of the same command with other arguments replaces the preset's; unbound then bound again, the key is still the preset's" {
+    var km = try Keymap.preset(testing.allocator, .vscode);
+    defer km.deinit();
+    km.from = .user;
+    _ = try km.apply("{ \"ctrl+left\": {\"move\": {\"motion\": \"right\"}}, \"ctrl+s\": null, \"Ctrl+S\": \"copy\" }", "keymap.json");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try km.listing(arena.allocator(), .vscode);
+    const left = for (rows) |r| {
+        if (std.mem.eql(u8, r.keys, "Ctrl+Left")) break r;
+    } else return error.TestNoRow;
+    try testing.expectEqual(1, left.conflicts.len);
+    try testing.expectEqualStrings("move", left.conflicts[0].replaces);
+    const s = for (rows) |r| {
+        if (std.mem.eql(u8, r.keys, "Ctrl+S") and !r.removed) break r;
+    } else return error.TestNoRow;
+    try testing.expect(s.in_preset);
+}
+
+test "keymap (#583 review): a chord sharing a start with a binding is found both ways" {
+    var km = try Keymap.default(testing.allocator);
+    defer km.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ctrl_s = try parseKeys("ctrl+s ctrl+a");
+    const w = (try km.waitsWith(arena.allocator(), ctrl_s.slice())).?;
+    try testing.expectEqualStrings("save", w[0]);
+    try testing.expectEqualStrings("Ctrl+S", w[1]);
+    const ctrl_k = try parseKeys("ctrl+k");
+    try testing.expect(try km.waitsWith(arena.allocator(), ctrl_k.slice()) != null);
+    const f13 = try parseKeys("ctrl+alt+shift+f12");
+    try testing.expectEqual(null, try km.waitsWith(arena.allocator(), f13.slice()));
+    // Every bind and unbind a new generation.
+    const g = km.generation;
+    try km.bind("ctrl+alt+shift+f12", .save);
+    try testing.expect(km.generation != g);
 }

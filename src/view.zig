@@ -101,6 +101,11 @@ pub const View = struct {
     /// `open_settings` ran: the app lists the themes anew and, when the
     /// settings live in their window, opens it (main.zig).
     settings_asked: bool = false,
+    /// `open_keyboard_shortcuts` ran (#583): the app shows that page.
+    shortcuts_wanted: bool = false,
+    /// The Keyboard Shortcuts page records keys in the Settings tab
+    /// (#583, set by the app each frame): the keymap gives them up.
+    recording_keys: bool = false,
     /// The Settings tab is open (#123): after Welcome in the strip.
     settings_tab: bool = false,
     /// It's the tab shown: the app draws its rows in `settings_area`.
@@ -220,6 +225,12 @@ pub const View = struct {
     about_stale: bool = true,
     /// Its title: "swala" and the version.
     about_title: []const u8 = "swala " ++ @import("build_options").version,
+    /// What the About tab shows (#586): swala's info, or What's New
+    /// (`notes`).
+    about_page: enum { info, notes } = .info,
+    notes: ?@import("view/release_notes_page.zig").Notes = null,
+    /// What's New's page given the keys when next drawn (#586 review).
+    notes_focus: bool = false,
     /// The Plugins view shows in the side bar (#348), in the explorer's
     /// place; the app draws it in `plugins_area` after the view.
     plugins_shown: bool = false,
@@ -317,6 +328,8 @@ pub const View = struct {
     open_wanted: ?OpenKind = null,
     /// How a new window is started (#552), set by main; none: refused.
     window_launcher: ?@import("new_window.zig").Launcher = null,
+    /// Windows waiting for their launch token (`input.pumpWindows`).
+    window_waits: std.ArrayList(*@import("new_window.zig").Waiting) = .empty,
     /// What the open dialog up is for.
     open_kind: OpenKind = .files,
     /// The project's folder when Open Folder chose it (owned;
@@ -1106,6 +1119,7 @@ pub const View = struct {
     /// The About swala tab, opened and shown (Help › About swala, #317),
     /// its rows made afresh.
     pub fn showAbout(v: *View) Editor.Error!void {
+        v.about_page = .info;
         v.about = true;
         v.about_shown = true;
         v.about_stale = true;
@@ -1173,6 +1187,45 @@ pub const View = struct {
         return v.plugin_tab_name_buf[0..v.plugin_tab_name_len];
     }
 
+    /// What's New (#586: Help › What's New, `show_release_notes`): every
+    /// section up to this version, in the About tab's place.
+    pub fn showReleaseNotes(v: *View) Editor.Error!void {
+        try v.openNotes(null, true, false);
+    }
+
+    /// What's New after an update from `since` (main.zig's check).
+    /// `behind`: its tab opened, the file shown kept (one named on the
+    /// command line, #586 review).
+    pub fn openNotes(v: *View, since: ?@import("release_notes.zig").Version, every: bool, behind: bool) error{OutOfMemory}!void {
+        const fresh = try @import("view/release_notes_page.zig").make(v.editor.gpa, since, every);
+        if (v.notes) |*n| n.deinit();
+        v.notes = fresh;
+        v.about_page = .notes;
+        v.about = true;
+        if (behind) return;
+        v.notes_focus = true;
+        v.about_shown = true;
+        v.welcome_shown = false;
+        v.settings_shown = false;
+        v.plugin_tab_shown = false;
+    }
+
+    /// The About tab's slot shown as it is (About or What's New), its
+    /// tab chosen.
+    pub fn revealAbout(v: *View) void {
+        v.about_shown = true;
+        if (v.about_page == .info) v.about_stale = true;
+        v.welcome_shown = false;
+        v.settings_shown = false;
+        v.plugin_tab_shown = false;
+    }
+
+    /// The About tab's title: "About swala", or What's New's.
+    pub fn aboutLabel(v: *const View) []const u8 {
+        if (v.about_page == .notes) if (v.notes) |n| return n.title;
+        return "About swala";
+    }
+
     /// Closes the About tab; the file behind it shows.
     pub fn closeAbout(v: *View) void {
         v.about = false;
@@ -1182,6 +1235,7 @@ pub const View = struct {
     /// The About page in `page`; Copy puts `--info`'s plain text on the
     /// clipboard.
     fn buildAbout(v: *View, f: *zui.Ui.Frame, page: zui.DrawList.Rect) !void {
+        if (v.about_page == .notes) if (v.notes) |*n| return @import("view/release_notes_page.zig").build(f, page, n, v.faces, &v.notes_focus);
         const info = @import("info.zig");
         var palette: ?[16]zui.Color = null;
         if (v.terminals.colors) |c| palette = c.ansi;
@@ -1376,8 +1430,8 @@ pub const View = struct {
     /// Whether the About tab shows in any group (#317): its rows are
     /// refreshed while it does.
     pub fn aboutShownAnywhere(v: *const View) bool {
-        if (v.about_shown) return true;
-        for (v.groups.items) |g| if (g.saved) |s| if (s.about_shown) return true;
+        if (v.about_shown and v.about_page == .info) return true;
+        for (v.groups.items) |g| if (g.saved) |s| if (s.about_shown and s.about_page == .info) return true;
         return false;
     }
 
@@ -1500,6 +1554,22 @@ pub const View = struct {
         dock.sync(v);
     }
 
+    /// `split_terminal` (#585): another terminal beside the shown one.
+    pub fn splitTerminal(v: *View) Editor.Error!void {
+        v.terminals.openSplit();
+        dock.sync(v);
+    }
+
+    /// `focus_next_terminal_split` (#585).
+    pub fn focusNextTerminalSplit(v: *View) Editor.Error!void {
+        if (v.terminals.stepSplit(false)) v.terminals.focus_grid = true;
+    }
+
+    /// `focus_previous_terminal_split` (#585).
+    pub fn focusPreviousTerminalSplit(v: *View) Editor.Error!void {
+        if (v.terminals.stepSplit(true)) v.terminals.focus_grid = true;
+    }
+
     /// `new_terminal_with_profile` (#311): the profiles in the palette;
     /// the one picked opens in a new terminal.
     pub fn newTerminalWithProfile(v: *View) Editor.Error!void {
@@ -1596,7 +1666,19 @@ pub const View = struct {
         if (!v.settings_window) v.showSettings();
     }
 
+    /// The settings at Keyboard Shortcuts (#583).
+    pub fn openKeyboardShortcuts(v: *View) Editor.Error!void {
+        v.shortcuts_wanted = true;
+        try v.openSettings();
+    }
+
     pub fn deinit(v: *View) void {
+        for (v.window_waits.items) |w| {
+            w.env.deinit();
+            w.arena.deinit();
+            v.editor.gpa.destroy(w);
+        }
+        v.window_waits.deinit(v.editor.gpa);
         v.breakpoints.deinit();
         @import("view/debugging.zig").deinit(v);
         @import("view/composer.zig").deinit(v);
@@ -1610,6 +1692,7 @@ pub const View = struct {
         }
         v.backups.deinit(v.editor.gpa);
         if (v.about_arena) |*a| a.deinit();
+        if (v.notes) |*n| n.deinit();
         if (v.formatting) |r| if (r.job) |j| j.deinit();
         v.linting.deinit(v.editor.gpa);
         v.server_download.deinit();
@@ -2242,6 +2325,7 @@ test {
     _ = @import("view/tests/text_test.zig");
     _ = @import("view/tests/plugin_panel_test.zig");
     _ = @import("view/tests/terminal_test.zig");
+    _ = @import("view/tests/terminal_split_test.zig");
     _ = @import("view/tests/context_menu_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");
@@ -2330,6 +2414,9 @@ test {
     _ = @import("view/tests/open_folder_test.zig");
     _ = @import("view/tests/new_window_test.zig");
     _ = @import("view/tests/layout_test.zig");
+    _ = @import("view/tests/shortcuts_test.zig");
+    _ = @import("view/release_notes_page.zig");
+    _ = @import("view/tests/release_notes_test.zig");
 }
 
 test "#55: in high contrast every syntax color reads at 7:1, a theme file's own too; back again, the theme's" {

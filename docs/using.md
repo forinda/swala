@@ -104,6 +104,18 @@ swala --info --json           # the same facts as JSON, for scripts and bug temp
 The rows go below the art when the terminal is too narrow for both, and a row longer than the room it has (twenty plugins) ends in "…" there; `--json` has it whole. Help › About swala (`show_about`) shows the same
 in the window, with the window's size (Display) too, and a **Copy** button that puts the plain text on the clipboard.
 
+## What's New
+
+After an update, swala opens **What's New in swala X.Y.Z** beside Welcome once: the release notes built into it,
+each version since the one you ran last (newest first), breaking changes first under their own heading, links to
+the pull requests and the full release notes on GitHub. No network: the notes come with the build. A first install
+shows Welcome instead, and a development build shows nothing. swala remembers the last version run in
+`version.txt` in its state folder (`~/.local/state/swala`). Help › What's New (`show_release_notes`) shows them
+any time; `release_notes.show_on_update` set to `false` in config.json (or the settings' **Show What's New after an
+update**) stops it opening by itself. With a file named on the command line its tab opens behind that file. The page
+has the keys when it opens: the arrows, Page Up/Down, Space, Home and End scroll it, and Tab goes from link to link. It
+shares the About tab's place: one or the other shows.
+
 ## Editing
 
 - **Multiple cursors:** Ctrl+Alt+Up and Ctrl+Alt+Down add a cursor above or below, Alt+click adds one where you click,
@@ -187,7 +199,7 @@ restart of swala needed. An untrusted folder can't choose (its `language_servers
 **The bottom panel** holds Problems (its tab counting them, "Problems (3)"), References while there are some,
 Output, Terminal, the Debug Console once a session has started and each plugin's panel:
 a tab each along its top, one showing at a time. The shown panel's own buttons sit at the strip's end (Output's
-channel, Copy All and Clear; the terminal's New Terminal, New Terminal with Profile… and Kill Terminal), then Maximize
+channel, Copy All and Clear; the terminal's New Terminal with Profile dropdown, New Terminal, Split Terminal and Kill Terminal), then Maximize
 Panel Size and Hide Panel. Ctrl+J (`toggle_panel`, View › Panel) hides it and brings it back on the tab shown last, the
 terminal included; each panel's own key (Ctrl+Shift+M, Ctrl+K Ctrl+H, Ctrl+\`, Ctrl+Shift+Y) shows
 it there. Ctrl+PageDown and Ctrl+PageUp with the panel's keys go through its tabs (over a terminal, through the
@@ -295,7 +307,20 @@ shell, a container's), and `terminal.default_profile` the one Ctrl+\` and Ctrl+S
 `/etc/shells` lists that are installed are offered (never written into config.json). Terminal: Create New Terminal
 (With Profile)… (`new_terminal_with_profile`) picks one in the palette; its tab shows the profile's name beside the
 title the program sets. A profile whose program isn't there is said, and nothing runs in its place. A folder's own
-profiles (`.swala/config.json`) apply once the folder is trusted, as language servers do. It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
+profiles (`.swala/config.json`) apply once the folder is trusted, as language servers do.
+
+**Split terminals:** Ctrl+Shift+5 (`split_terminal`, the strip's Split Terminal, or the terminal's menu) opens another
+terminal beside the one shown, in the same tab: its own shell (the one beside it ran, if that was a profile; else the
+default), its own screen, a divider between them that you drag or move with the arrow keys. The one with the keys is
+outlined; Alt+Left and Alt+Right move the keys between a split tab's terminals (`focus_previous_terminal_split`,
+`focus_next_terminal_split`; over a tab that isn't split those keys stay the shell's), and so do F6 and a click. Each
+reads to a screen reader as "Terminal 2, split 2 of 2: bash", its number as in the terminals' list. A split you close (Kill, or Enter once its shell has exited and
+it says so) gives its room and the keys to the one beside it; closed from the terminals' list, the keys stay in the
+list. The last one closes the tab. In the terminals' list a split tab is one row ("1: bash (2 splits)") with its
+splits under it; closing that row closes them all. Ctrl+PageUp/Down go by tab. Find (Ctrl+F), selection, copy and
+paste act on the split with the keys. Splits are side by side only, and a folder's session doesn't keep them (it
+doesn't keep terminals). The strip's New Terminal with Profile dropdown lists the profiles, the default marked;
+choosing one opens a new terminal tab running it (in a narrow panel it's left out; the palette's command stays). It's drawn in the editor's font and the theme's terminal colors (see [themes](themes.md)), bold and
 italic text drawn heavier and slanted from that font. The cursor takes the shape the program sets (block, bar or
 underline) and blinks when it asks, at your desktop's caret blink pace (not at all when blinking is off).
 

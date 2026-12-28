@@ -454,19 +454,39 @@ fn ownWidth(v: *const View, f: *const zui.Ui.Frame, ch: f32) f32 {
     return if (!v.dock.open) 0 else switch (v.dock.tab) {
         .output => @round(240 * s) + 2 * @round(96 * s) + @round(8 * s),
         .debug_console => 2 * @round(96 * s) + @round(8 * s),
-        .terminal => 3 * ch + @round(8 * s),
+        .terminal => (if (v.terminals.profiles.len > 0) profile_w * s else 0) + 3 * ch + @round(8 * s),
         else => 0,
     };
 }
 
-/// The terminal's: New, New with Profile…, Kill, right-aligned in `r`.
+/// The profile dropdown's width, logical pixels.
+const profile_w = 140;
+
+/// The terminal's: a dropdown opening a terminal with a profile (#585:
+/// VS Code's launch profile, its value "Profile…" until one is chosen),
+/// New, Split, Kill, right-aligned in `r`; the dropdown left out first
+/// where there's no room.
 fn terminalActions(v: *View, f: *zui.Ui.Frame, r: zui.DrawList.Rect) !void {
     const ch = r.h;
+    const p = &v.terminals;
+    const pw = @round(profile_w * f.scale);
     if (r.w < 3 * ch) return;
-    var x = r.x + r.w - 3 * ch;
-    if (try w.iconButton(f, @src(), .{ .x = x, .y = r.y, .w = ch, .h = ch }, lucide.plus, "New Terminal", .{ .variant = .flat })) v.terminals.openNew();
+    const with_profiles = p.profiles.len > 0 and r.w >= pw + 3 * ch;
+    var x = r.x + r.w - 3 * ch - if (with_profiles) pw else 0;
+    if (with_profiles) {
+        var names: std.ArrayList([]const u8) = .empty;
+        try names.append(f.arena, "Profile…");
+        for (p.profiles) |pr| {
+            const def = if (p.default_profile) |d| std.mem.eql(u8, d, pr.name) else false;
+            try names.append(f.arena, if (def) try std.fmt.allocPrint(f.arena, "{s} (default)", .{pr.name}) else pr.name);
+        }
+        var sel: usize = 0;
+        if (try w.dropdown(f, @src(), .{ .x = x, .y = r.y, .w = pw - @round(4 * f.scale), .h = ch }, names.items, &sel, .{ .label = "New Terminal with Profile" }) and sel > 0) p.openProfile(sel - 1);
+        x += pw;
+    }
+    if (try w.iconButton(f, @src(), .{ .x = x, .y = r.y, .w = ch, .h = ch }, lucide.plus, "New Terminal", .{ .variant = .flat })) p.openNew();
     x += ch;
-    if (try w.iconButton(f, @src(), .{ .x = x, .y = r.y, .w = ch, .h = ch }, lucide.chevron_down, "New Terminal with Profile…", .{ .variant = .flat })) v.newTerminalWithProfile() catch {};
+    if (try w.iconButton(f, @src(), .{ .x = x, .y = r.y, .w = ch, .h = ch }, lucide.columns_2, "Split Terminal", .{ .variant = .flat })) p.openSplit();
     x += ch;
     if (try w.iconButton(f, @src(), .{ .x = x, .y = r.y, .w = ch, .h = ch }, lucide.trash_2, "Kill Terminal", .{ .variant = .flat })) killTerminal(v);
 }

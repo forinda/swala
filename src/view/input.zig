@@ -33,6 +33,7 @@ const log = std.log.scoped(.swala);
 /// run, text typed, a press on the text placed; true when the
 /// text or its selections changed.
 pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
+    try pumpWindows(v, f);
     var moved = false;
     // Modifiers as they were when the left button went down, in event
     // order (Alt can be released in the same frame as the click).
@@ -48,7 +49,8 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
     // The "Save Changes?" dialog, open since last frame, is modal: its
     // keys are its own (zui's widgets and its Escape), none for the
     // text, the bar or the panels behind it.
-    const dialog_keys = v.close_dialog;
+    // Keys recorded on the Keyboard Shortcuts page (#583) are its own too.
+    const dialog_keys = v.close_dialog or (v.recording_keys and v.settings_shown);
     // A Ctrl+hover card's word and files go once Ctrl isn't held, the
     // pointer anywhere (#484 review).
     defer if (!v.ctrl_down and (v.preview_word != null or v.def_preview != null)) @import("hover.zig").endPreview(v);
@@ -119,6 +121,17 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             }
         }
         if (e == .pointer_button and !e.pointer_button.pressed and e.pointer_button.button == .left and v.terminals.drag != null) try v.terminals.release(f);
+        // An event for another split of the shown tab (#585): that split
+        // takes the keys first, so it's the grid from here on.
+        // The wheel over one scrolls it and leaves the keys where they are.
+        // ponytail: a program there that took the mouse doesn't get it.
+        if (v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] != v.terminals.grid_id) if (v.terminals.splitOf(f.targets[ei])) |i| {
+            if (e == .scroll) {
+                v.terminals.list.items[i].screen.scroll(@intFromFloat(@round(e.scroll.steps_y * 3)));
+                continue;
+            }
+            v.terminals.focusSplit(i);
+        };
         // Right presses go to the grid's context region (`right_id`).
         const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and (f.targets[ei] == v.terminals.grid_id or (v.terminals.right_id != .none and f.targets[ei] == v.terminals.right_id));
         // A clipboard read answered goes to what asked, wherever the
@@ -160,6 +173,19 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     took = true;
                     continue;
                 }
+                // Alt+Left/Right move between a split tab's terminals
+                // (#585), as VS Code; elsewhere they're the shell's.
+                // ponytail: not rebindable until the keymap has a
+                // terminal context (a when clause).
+                if (k.mods.alt and !k.mods.ctrl and !k.mods.shift and !k.mods.super and (k.sym == .left or k.sym == .right) and v.keymap.pending.len == 0) {
+                    if (v.terminals.stepSplit(k.sym == .left)) {
+                        // What comes after this key this frame is the
+                        // new split's too.
+                        f.focusAfter(v.terminals.current().?.id, ei);
+                        took = true;
+                        continue;
+                    }
+                }
                 // Strokes held for a chord before this key: the shell's
                 // if it comes to nothing of swala's.
                 const held = v.keymap.pending;
@@ -184,7 +210,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         // (one alone: the panel's, #369).
                         if (a == .next_tab or a == .previous_tab) {
                             v.keymap.reset();
-                            if (v.terminals.list.items.len > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
+                            if (v.terminals.tabCount() > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
                             continue;
                         }
                         // The terminal's own zoom (#398), not the text's.
@@ -545,6 +571,15 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
     // (#369), not the editor's.
     if ((a == .next_tab or a == .previous_tab) and @import("dock.zig").holdsKeys(v, f, ei)) {
         @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
+        return true;
+    }
+    // A split's keys moved by a binding: what comes after it this frame
+    // is the new split's too, as Alt+Left's (#593 review).
+    if (a == .focus_next_terminal_split or a == .focus_previous_terminal_split) {
+        if (v.terminals.stepSplit(a == .focus_previous_terminal_split)) {
+            v.terminals.focus_grid = true;
+            f.focusAfter(v.terminals.current().?.id, ei);
+        }
         return true;
     }
     switch (a) {
@@ -1241,14 +1276,77 @@ pub fn newWindowFor(v: *View, folder: ?[]const u8) error{OutOfMemory}!?[]const u
         if (@import("file_menu.zig").realRootOf(v)) |mine| if (std.mem.eql(u8, mine, real.?)) return "that folder is open in this window";
     }
     var none: std.process.Environ.Map = .init(a);
-    var env = try nw.environ(a, if (fs.env) |e| &e.process else &none);
-    defer env.deinit();
-    launcher.start(try nw.argv(a, env.get("APPIMAGE"), real), &env) catch |e| return switch (e) {
+    const from = if (fs.env) |e| &e.process else &none;
+    // Past `max_waiting`, at once, without a token.
+    if (v.window_waits.items.len >= nw.max_waiting) {
+        var env = try nw.environ(a, from);
+        defer env.deinit();
+        return startWith(launcher, try nw.argv(a, env.get("APPIMAGE"), real), &env);
+    }
+    // Else started in a frame once zui has a launch token for it
+    // (z-ui#1040), so its window comes to the front. The wait's own
+    // arena holds what it starts with.
+    const gpa = v.editor.gpa;
+    try v.window_waits.ensureUnusedCapacity(gpa, 1);
+    const w = try gpa.create(nw.Waiting);
+    w.arena = .init(gpa);
+    errdefer {
+        w.arena.deinit();
+        gpa.destroy(w);
+    }
+    const wa = w.arena.allocator();
+    w.env = try nw.environ(wa, from);
+    w.argv = try nw.argv(wa, w.env.get("APPIMAGE"), if (real) |r| try wa.dupe(u8, r) else null);
+    w.request = null;
+    w.asked_ms = 0;
+    v.window_waits.appendAssumeCapacity(w);
+    return null;
+}
+
+fn startWith(launcher: @import("../new_window.zig").Launcher, args: []const []const u8, env: *const std.process.Environ.Map) error{OutOfMemory}!?[]const u8 {
+    launcher.start(args, env) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Unsupported => cant,
         error.SpawnFailed => "swala couldn't be started again",
     };
     return null;
+}
+
+/// Each frame: windows waiting for their launch token (z-ui#1040)
+/// asked for one, started with it once it comes, without it when none
+/// can be made or after `token_ms`; a failure said.
+pub fn pumpWindows(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
+    const nw = @import("../new_window.zig");
+    var i: usize = 0;
+    while (i < v.window_waits.items.len) {
+        const w = v.window_waits.items[i];
+        var go = false;
+        if (w.request == null) {
+            if (f.launchToken()) |r| {
+                w.request = r;
+                w.asked_ms = f.time_ms;
+            } else go = true;
+        } else {
+            for (f.launch_tokens) |ans| if (ans.request == w.request.?) {
+                go = true;
+                if (ans.token) |t| try w.env.put(t.kind.env(), t.text());
+            };
+            if (!go and f.time_ms - w.asked_ms >= nw.token_ms) go = true;
+        }
+        if (!go) {
+            f.redrawIn(nw.token_ms);
+            i += 1;
+            continue;
+        }
+        _ = v.window_waits.orderedRemove(i);
+        defer {
+            w.env.deinit();
+            w.arena.deinit();
+            v.editor.gpa.destroy(w);
+        }
+        const why = if (v.window_launcher) |l| try startWith(l, w.argv, &w.env) else cant;
+        if (why) |y| sayNoWindow(v, y);
+    }
 }
 
 /// Makes the folder `path` (absolute) the project: project search
@@ -1542,7 +1640,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try @import("layout_menu.zig").build(v, f);
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown, .keys = !(v.recording_keys and v.settings_shown) })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1643,6 +1741,9 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             .terminal => {},
         }
         if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
+        // The menu's Split Terminal shows its bound keys.
+        var sb: [64]u8 = undefined;
+        v.terminals.split_keys = try f.arena.dupe(u8, v.keymap.shortcut(&sb, "split_terminal") orelse "");
         try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
         if (v.terminals.menu_paste) {
             v.terminals.menu_paste = false;
@@ -1740,7 +1841,7 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [16]zui.Id = undefined;
+    var ids: [32]zui.Id = undefined;
     var n: usize = 0;
     // The panel on the left (#495) comes before the editor, as drawn.
     const dock_first = v.dock.position == .left;
@@ -1810,10 +1911,11 @@ fn dockIds(v: *View, ids: []zui.Id, start: usize) usize {
         ids[n] = v.problems.list_id;
         n += 1;
     }
-    if (v.terminals.grid_id != .none) {
-        ids[n] = v.terminals.grid_id;
+    // Each split of the shown tab (#585), left to right.
+    if (v.terminals.grid_id != .none) for (v.terminals.list.items) |t| if (t.id != .none and n < ids.len) {
+        ids[n] = t.id;
         n += 1;
-    }
+    };
     return n;
 }
 
