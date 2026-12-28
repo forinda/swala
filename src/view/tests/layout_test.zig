@@ -199,6 +199,30 @@ test "layout: the primary side bar's button brings back the side view hidden las
     try std.testing.expect(h.view.project.open);
     try std.testing.expect(!h.view.explorer.shown);
     try std.testing.expect(nodeOf(&h.ui, .toggle_button, "Toggle Primary Side Bar").?.state.pressed);
+    // Source Control and Plugins the same, with the panel docked on
+    // the left beside them too.
+    h.view.movePanel(.left);
+    if (!h.view.dock.open) h.clickNode(.toggle_button, "Toggle Panel");
+    try frames(&h, 2);
+    try std.testing.expect(h.view.dock.open);
+    inline for (.{ .{ "Source Control", "scm" }, .{ "Plugins", "plugins_shown" } }) |c| {
+        h.clickNode(.toggle_button, c[0]);
+        try frames(&h, 2);
+        const on = struct {
+            fn get(v: *const @import("../../view.zig").View) bool {
+                return if (comptime std.mem.eql(u8, c[1], "scm")) v.scm.shown else v.plugins_shown;
+            }
+        }.get;
+        try std.testing.expect(on(&h.view));
+        h.clickNode(.toggle_button, "Toggle Primary Side Bar");
+        try frames(&h, 2);
+        try std.testing.expect(!on(&h.view) and !h.view.explorer.shown);
+        h.clickNode(.toggle_button, "Toggle Primary Side Bar");
+        try frames(&h, 2);
+        try std.testing.expect(on(&h.view));
+        try std.testing.expect(!h.view.explorer.shown and !h.view.project.open);
+        try std.testing.expect(h.view.dock.open); // the panel left alone
+    }
 }
 
 test "layout: with no folder open the primary side bar opens on the explorer's Open Folder page" {
