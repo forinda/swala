@@ -30,6 +30,7 @@ pub const Item = enum {
     new_folder,
     reveal,
     terminal,
+    new_window,
     find_in_folder,
     open_changes,
     mention,
@@ -48,6 +49,7 @@ pub const Item = enum {
             .new_folder => "new_folder_in_explorer",
             .reveal => "reveal_in_file_manager",
             .terminal => "open_in_terminal",
+            .new_window => "open_folder_in_new_window",
             .find_in_folder => "find_in_folder",
             .open_changes => "open_changes",
             .mention => "mention_in_composer",
@@ -67,6 +69,7 @@ pub const Item = enum {
             .new_folder => "New Folder…",
             .reveal => "Reveal in File Manager",
             .terminal => "Open in Integrated Terminal",
+            .new_window => "Open in New Window",
             .find_in_folder => "Find in Folder…",
             .open_changes => "Open Changes",
             .mention => "Mention in Composer",
@@ -82,7 +85,7 @@ pub const Item = enum {
 };
 
 /// The menu's rows: items, null a separator.
-pub const layout = [_]?Item{ .new_file, .new_folder, null, .reveal, .terminal, .find_in_folder, null, .open_changes, .mention, null, .cut, .copy, .paste, null, .copy_path, .copy_relative_path, null, .rename, .delete };
+pub const layout = [_]?Item{ .new_file, .new_folder, null, .reveal, .terminal, .new_window, .find_in_folder, null, .open_changes, .mention, null, .cut, .copy, .paste, null, .copy_path, .copy_relative_path, null, .rename, .delete };
 
 /// Where a menu was opened: what's off there.
 pub const Where = enum { explorer, tab };
@@ -263,6 +266,7 @@ pub fn offWhy(v: *View, item: Item, t: Target, where: Where) ?[]const u8 {
         .paste => if (v.file_menu.clip == null) "nothing cut or copied" else if (where != .explorer) "only in the explorer" else null,
         .copy_relative_path => if (root) "the folder open itself" else null,
         .terminal => if (@import("builtin").os.tag != .linux) "no terminal here" else null,
+        .new_window => if (!t.folder) "only a folder" else if (root) "the folder open itself" else if (!v.canStartWindows()) @import("input.zig").cant else null,
         else => null,
     };
 }
@@ -388,7 +392,7 @@ pub fn run(v: *View, item: Item, t: Target) !?[]const u8 {
         return why;
     }
     switch (item) {
-        .new_file, .new_folder => unreachable, // their own commands
+        .new_file, .new_folder, .new_window => unreachable, // their own commands
         .reveal => v.file_menu.setPending(gpa, .{ .reveal = try abs(v, gpa, t.rel) }),
         .terminal => {
             const dir = try abs(v, gpa, folderOf(t));

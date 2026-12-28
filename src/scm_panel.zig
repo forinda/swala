@@ -34,6 +34,8 @@ const log = std.log.scoped(.swala);
 pub const SourceControl = struct {
     /// In the side bar (the explorer hidden meanwhile).
     shown: bool = false,
+    /// Rows count lines added and removed (`scm.counts`, #533).
+    counts: bool = true,
     /// To be read again: `poll` starts a read.
     stale: bool = true,
     /// The last press on a row, for a double click (#489).
@@ -770,7 +772,7 @@ pub const SourceControl = struct {
                 }
             };
             // "+12 −3", both or neither, while the name keeps its room.
-            if (r.added != null and r.removed != null) {
+            if (s.counts and r.added != null and r.removed != null) {
                 const parts = [_]struct { n: u32, sign: []const u8, color: zui.Color }{
                     .{ .n = r.removed.?, .sign = "\u{2212}", .color = diff_colors.removed },
                     .{ .n = r.added.?, .sign = "+", .color = diff_colors.added },

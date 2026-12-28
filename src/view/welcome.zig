@@ -31,6 +31,8 @@ pub const Choice = union(enum) {
     action: keymap.Action,
     /// An entry of `View.recent`, by index.
     recent: usize,
+    /// A recent folder (by index) to open in a new window (#552).
+    recent_window: usize,
     /// swala's repository, to open in the browser.
     website,
 };
@@ -44,7 +46,7 @@ pub const logo_svg = @embedFile("logo");
 /// page are: the logo, name and version over one column of entries,
 /// each a link on the left and its keys (or folder) on the right. The
 /// first entry followed this frame, if any.
-pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap, recent: *const Recent) !?Choice {
+pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap, recent: *const Recent, windows: bool) !?Choice {
     try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.background } });
     if (f.faces.len == 0) return null;
     try f.draw(.{ .push_clip = rect });
@@ -106,7 +108,17 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
             if (e.kind != kind) continue;
             const path = e.path();
             const dir = std.fs.path.dirname(path) orelse "";
-            if (try entry(f, .{ .x = x, .y = y, .w = w, .h = line }, std.fs.path.basename(path), dir, start.len + i) and choice == null) choice = .{ .recent = i };
+            // A folder's "Open in New Window" button at the row's end.
+            const btn = if (windows and kind == .folder) line else 0;
+            const name = std.fs.path.basename(path);
+            if (try entry(f, .{ .x = x, .y = y, .w = w - btn, .h = line }, name, dir, start.len + i) and choice == null) choice = .{ .recent = i };
+            if (btn > 0) {
+                // Named with its folder too: two `src`s read apart.
+                const said = try std.fmt.allocPrint(f.arena, "Open {s} ({s}) in New Window", .{ name, dir });
+                const r: zui.DrawList.Rect = .{ .x = x + w - btn, .y = y, .w = btn, .h = line };
+                if (try zui.widgets.iconButton(f, @src(), r, zui.icons.lucide.app_window_plus, said, .{ .key = start.len + i, .variant = .flat }) and choice == null) choice = .{ .recent_window = i };
+                try zui.widgets.tooltip(f, @src(), r, "Open in New Window", .{ .key = start.len + i });
+            }
             y += line;
         }
     }

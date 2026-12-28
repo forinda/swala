@@ -132,6 +132,30 @@ pub const system: ?[]const u8 = if (builtin.os.tag != .linux) null else switch (
     else => null,
 };
 
+/// The C library this system's programs are built for (#580): a glibc
+/// build can't start where glibc's loader isn't (Alpine without its
+/// compatibility layer). Set once by main (`detectLibc`) before plugins
+/// are read; glibc until then.
+pub const Libc = enum { glibc, musl };
+pub var libc: Libc = .glibc;
+
+/// musl where `system` has no glibc loader under `root` ("" the real
+/// one); glibc elsewhere, and where swala downloads nothing.
+pub fn detectLibc(io: std.Io, root: []const u8) Libc {
+    const sys = system orelse return .glibc;
+    return if (@import("runtime.zig").nodeRunsUnder(io, root, sys)) .glibc else .musl;
+}
+
+/// The key a manifest's `download` has for this system now: `system`,
+/// with `-musl` on a musl system (only a musl build is offered there).
+pub fn key(buf: *[32]u8) ?[]const u8 {
+    const sys = system orelse return null;
+    return switch (libc) {
+        .glibc => sys,
+        .musl => std.fmt.bufPrint(buf, "{s}-musl", .{sys}) catch unreachable,
+    };
+}
+
 pub const Error = archive.Error || error{
     /// The program isn't in the archive.
     NotInArchive,
@@ -682,4 +706,24 @@ test "download (#359): ${download:<name>} in a server's settings is its package'
     try std.testing.expectEqualStrings("${download:nope}", ts.get("args").?.array.items[1].string);
     try std.testing.expectEqualStrings("${env:HOME}", ts.get("args").?.array.items[2].string);
     try std.testing.expectEqual(1, v.object.get("n").?.integer);
+}
+
+test "the download key (#580): the system's on glibc, with -musl where glibc's loader is missing" {
+    const sys = system orelse return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try testing.expectEqual(Libc.musl, detectLibc(testing.io, root));
+    const loader = if (std.mem.eql(u8, sys, "linux-x86_64")) "lib64/ld-linux-x86-64.so.2" else "lib/ld-linux-aarch64.so.1";
+    try tmp.dir.createDirPath(testing.io, std.fs.path.dirname(loader).?);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = loader, .data = "" });
+    try testing.expectEqual(Libc.glibc, detectLibc(testing.io, root));
+    const was = libc;
+    defer libc = was;
+    var k: [32]u8 = undefined;
+    libc = .glibc;
+    try testing.expectEqualStrings(sys, key(&k).?);
+    libc = .musl;
+    try testing.expect(std.mem.endsWith(u8, key(&k).?, "-musl"));
 }

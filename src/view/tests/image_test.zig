@@ -78,7 +78,7 @@ test "image viewer (#499 review): a damaged file and one too large said, then sh
         defer h.view.show(&h.editor, null, null) catch {};
         try h.frame();
         const want = if (std.mem.eql(u8, name, "cut.png")) "It's damaged" else "It's too large";
-        try std.testing.expect(std.mem.startsWith(u8, h.view.notice.text(), name));
+        try std.testing.expectStringStartsWith(h.view.notice.text(), name);
         try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), want) != null);
         try std.testing.expect(harness.nodeOf(&h.ui, .image, "") == null);
         try std.testing.expect(nodeWith(&h.ui, .region, "binary file") != null);

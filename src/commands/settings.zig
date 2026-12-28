@@ -108,11 +108,29 @@ pub const commands = [_]Spec{
         .description = "Set an option while swala runs, as config.json would.",
         .args = std.fmt.comptimePrint(
             \\{{"type":"object","properties":{{"name":{{"enum":{s}}},"value":{{}}}},"required":["name","value"],"additionalProperties":false}}
-        , .{spec.enumList(std.meta.fieldNames(@import("../config.zig").Options))}),
+        , .{spec.enumList(&optionNames())}),
         .run = setOption,
         .action = false,
     },
 };
+
+/// The options `set_option` names: `Options`' fields, its `chrome`
+/// switches each by field (#533) in that struct's place.
+fn optionNames() [std.meta.fieldNames(Options).len - 1 + Options.chrome_keys.len][]const u8 {
+    var out: [std.meta.fieldNames(Options).len - 1 + Options.chrome_keys.len][]const u8 = undefined;
+    var n: usize = 0;
+    for (std.meta.fieldNames(Options)) |f| if (!std.mem.eql(u8, f, "chrome")) {
+        out[n] = f;
+        n += 1;
+    };
+    for (Options.chrome_keys) |k| {
+        out[n] = k[0];
+        n += 1;
+    }
+    return out;
+}
+
+const Options = @import("../config.zig").Options;
 
 fn setOption(v: *View, c: Call) Error!?[]const u8 {
     const o = c.args;

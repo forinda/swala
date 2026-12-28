@@ -194,6 +194,15 @@ isn't JSON is left out whole, and the layers below it still apply.
   "panel.position": "bottom",          // the panel's place: bottom, left or right of the editor (move_panel writes it)
   "git.autofetch": false,              // true: fetch every remote every 3 minutes while a trusted repository folder is open
   "explorer.git_status": true,         // explorer rows colored and lettered by their Git status, folders holding changes colored
+  "activity_bar": true,                // the window's pieces, each shown unless false (Customize Layout… writes them):
+  "status_bar": true,
+  "menu_bar": true,                    // hidden, the Command Palette has its items
+  "tabs": true,                        // hidden, the title names the file shown
+  "layout.title_buttons": true,        // the title row's side bar, panel and secondary side bar buttons
+  "layout.customize_button": true,     // and its Customize Layout button
+  "editor.title_actions": true,        // Previous Change, Next Change, Open Changes, Split Editor at the tab strip's end
+  "explorer.header_tools": true,       // New File, New Folder, Refresh, Collapse All over the explorer
+  "scm.counts": true,                  // Source Control's lines added and removed
   "languages": { "markdown": { "tab_width": 2, "line_height": 1.6 } },
   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
   "language_servers": {                // by LSP language id

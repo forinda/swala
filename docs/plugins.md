@@ -96,7 +96,9 @@ most 1,024 rules and 4,096 entries in each map; the rest are left out, warned. `
 the editor does: config.json's `file_types` first (`"Zonfile": "zig"` gets the set's `zig` icon), then its name.
 
 A language server is found on `PATH` first, then as `bin/<name>` in the plugin's folder. With a `download` for this
-system (`linux-x86_64`, `linux-aarch64`), a bar over the editor offers it the first time a file of its language opens:
+system (`linux-x86_64`, `linux-aarch64`; on a musl system, such as Alpine without glibc, `linux-x86_64-musl` and
+`linux-aarch64-musl` only, since a glibc build can't start there: with no such entry nothing is offered and the
+server's `install_hint` is said), a bar over the editor offers it the first time a file of its language opens:
 "rust-analyzer isn't installed. Download it (18.0 MB)?". The download is checked against its `sha256` and is never
 larger than `size`. The program is taken out of it by `format` and put in the plugin's `bin/`, then the server starts:
 

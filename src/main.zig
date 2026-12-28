@@ -210,9 +210,12 @@ pub const usage =
     \\  swala -- <file>...        files whose names start with -
     \\  swala --wait <file>...    open them, return once they're closed
     \\                            (git's editor: core.editor "swala --wait")
+    \\  swala -n [<folder>]       a new window: the folder, or the Welcome tab
+    \\                            (the last folder isn't reopened)
     \\
     \\options:
     \\  -h, --help                this text
+    \\  -n, --new-window          a window of its own, nothing reopened
     \\  --version                 swala's version
     \\  --info [--json] [--color always|never|auto]
     \\                            the build, the system and a running swala's state
@@ -241,6 +244,10 @@ const Arg = union(enum) {
     /// `--wait` (#427): files to open, returning once they're closed
     /// (`--` left out).
     wait: []const [*:0]const u8,
+    /// `-n`, `--new-window` (#552): a window of its own, given what to
+    /// open (`--` left out) or nothing: the Welcome tab, the last folder
+    /// not restored.
+    new_window: []const [*:0]const u8,
 };
 
 /// Reads `args` (the program's name left out): only the first can be an
@@ -253,6 +260,10 @@ fn firstArg(args: []const [*:0]const u8) Arg {
     if (std.mem.eql(u8, first, "--wait")) {
         const rest = args[1..];
         return .{ .wait = if (rest.len > 0 and std.mem.eql(u8, std.mem.span(rest[0]), "--")) rest[1..] else rest };
+    }
+    if (std.mem.eql(u8, first, "--new-window") or std.mem.eql(u8, first, "-n")) {
+        const rest = args[1..];
+        return .{ .new_window = if (rest.len > 0 and std.mem.eql(u8, std.mem.span(rest[0]), "--")) rest[1..] else rest };
     }
     if (first.len > 1 and first[0] == '-') return .{ .unknown = first };
     return .{ .files = args };
@@ -356,6 +367,8 @@ pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const env = init.environ_map;
     const argv = init.minimal.args.vector;
+    // #580: glibc or musl, before any plugin is read (their downloads).
+    @import("lsp/download.zig").libc = @import("lsp/download.zig").detectLibc(io, "");
     if (argv.len >= 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--remote")) {
         std.process.exit(remoteMain(gpa, io, env, argv[2..]));
     }
@@ -400,6 +413,8 @@ pub fn main(init: std.process.Init) !u8 {
     // `swala --wait` (#427) with no swala running: this one's window
     // closes once its files are closed.
     var waiting = false;
+    // `--new-window` (#552): what's named, or nothing reopened.
+    var fresh = false;
     const args: []const [*:0]const u8 = switch (firstArg(args_all[1..])) {
         .help => {
             try std.Io.File.stdout().writeStreamingAll(io, usage);
@@ -416,6 +431,10 @@ pub fn main(init: std.process.Init) !u8 {
             }
             if (try waitMain(gpa, io, env, names)) |code| return code;
             waiting = true;
+            break :blk try withProgram(gpa, args_all[0], names);
+        },
+        .new_window => |names| blk: {
+            fresh = true;
             break :blk try withProgram(gpa, args_all[0], names);
         },
         // The program's name kept in front, as below reads it.
@@ -481,7 +500,7 @@ pub fn main(init: std.process.Init) !u8 {
     // build file) would be better.
     const cwd_root = if (std.Io.Dir.cwd().realPathFile(io, if (path) |p| std.fs.path.dirname(p) orelse "." else ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
     // No arguments: the last folder opened, if it's still there (#138).
-    const last: ?[]const u8 = if (args.len < 2) for (view.recent.items()) |*e| {
+    const last: ?[]const u8 = if (args.len < 2 and !fresh) for (view.recent.items()) |*e| {
         if (e.kind != .folder) continue;
         std.Io.Dir.cwd().access(io, e.path(), .{}) catch continue;
         break try gpa.dupe(u8, e.path());
@@ -644,7 +663,11 @@ pub fn main(init: std.process.Init) !u8 {
         std.log.info("debug server listening on {s}", .{p});
     }
     defer if (build_options.debug_server) debug.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env), .env = env };
+    // New windows (#552): swala started again, each reaped once it ends.
+    var windows: @import("new_window.zig").Spawner = .{ .io = io, .gpa = gpa };
+    defer windows.deinit();
+    view.window_launcher = windows.launcher();
+    var app: App = .{ .windows = &windows, .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env), .env = env };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
     // Its watch stopped before the Ui it wakes goes (#483).
@@ -773,6 +796,8 @@ const App = struct {
     snippets_checked_ms: i64 = 0,
     /// The folder, trust and plugin files the snippet set was read for.
     snippets_key: u64 = 0,
+    /// New windows started (#552), reaped each frame.
+    windows: ?*@import("new_window.zig").Spawner = null,
     /// Plugins changed while config.json didn't read (#298 review): the
     /// settings and servers refreshed once it does.
     plugins_pending: bool = false,
@@ -1623,6 +1648,7 @@ const App = struct {
     }
 
     fn buildView(app: *App, f: *zui.Ui.Frame) !void {
+        if (app.windows) |w| w.reap();
         try app.followSnippets();
         if (app.watch) |w| if (w.take()) try app.reload();
         _ = try app.followFolderConfig();
@@ -1636,6 +1662,42 @@ const App = struct {
         try app.view.build(f);
         app.saveDiffLayout();
         app.savePanelPosition();
+        app.saveChrome();
+    }
+
+    /// The window's pieces toggled (#533): each written to the user's
+    /// config.json. One a folder sets for itself is written for other
+    /// folders and goes back to the folder's, said.
+    fn saveChrome(app: *App) void {
+        const Options = configMod.Options;
+        const toggled = app.view.chrome_toggled;
+        if (toggled == 0) return;
+        app.view.chrome_toggled = 0;
+        for (Options.chrome_keys, 0..) |k, i| if (toggled & (@as(u32, 1) << @intCast(i)) != 0) {
+            const on = app.view.chrome_wanted & (@as(u32, 1) << @intCast(i)) != 0;
+            const folders = layoutAbove(app.config.from.chrome[i]);
+            @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, k[1], if (on) "true" else "false") catch |e| {
+                std.log.scoped(.swala).warn("{s} not written: {t}", .{ k[1], e });
+                if (folders) {
+                    // The folder's own value stays in force (#588 review).
+                    app.view.options.setChrome(i, app.config.options.chromeAt(i));
+                    app.view.say(.warning, "{s} not saved: config.json couldn't be written ({t}).", .{ k[1], e });
+                } else {
+                    // Kept for this run (another file shown copies the config's in).
+                    app.config.options.setChrome(i, on);
+                    app.view.options.setChrome(i, on);
+                    app.view.say(.warning, "{s} changed until swala closes: config.json couldn't be written ({t}).", .{ k[1], e });
+                }
+                continue;
+            };
+            if (folders) {
+                app.view.options.setChrome(i, app.config.options.chromeAt(i));
+                app.view.say(.info, "This folder sets its own {s}: written for other folders.", .{k[1]});
+            } else {
+                app.config.options.setChrome(i, on);
+                app.view.options.setChrome(i, on);
+            }
+        };
     }
 
     /// `move_panel` moved the panel (#495): kept as `panel.position` in
@@ -2302,6 +2364,10 @@ test "the command line (#388): --help and -h; an unknown option refused; -- ends
     try std.testing.expectEqualStrings("-x", firstArg(&.{ "-x", "a.zig" }).unknown);
     // A lone `-` is a name, as other tools read it.
     try std.testing.expectEqual(1, firstArg(&.{"-"}).files.len);
+    // #552: --new-window / -n, names after an optional --.
+    try std.testing.expectEqual(0, firstArg(&.{"--new-window"}).new_window.len);
+    try std.testing.expectEqualStrings("-x", std.mem.span(firstArg(&.{ "-n", "--", "-x" }).new_window[0]));
+    try std.testing.expectEqualStrings("dir", std.mem.span(firstArg(&.{ "--new-window", "dir" }).new_window[0]));
     try std.testing.expectEqual(0, firstArg(&.{}).files.len);
     const two = firstArg(&.{ "a.zig", "-b.md" }).files; // only the first can be an option
     try std.testing.expectEqual(2, two.len);
@@ -2333,6 +2399,81 @@ test "the app applies config.json's options for the document's language" {
     app.language = null;
     try app.apply();
     try std.testing.expectEqual(8, view.options.tab_width);
+}
+
+test "a piece of the window toggled (#533) is written to the user's config.json and in force; one a folder sets goes back, said" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    const i = configMod.Options.chromeIndex("layout.title_buttons").?;
+    view.toggleChrome(i);
+    app.saveChrome();
+    try std.testing.expect(!view.options.chrome.title_buttons);
+    try std.testing.expect(!config.options.chrome.title_buttons);
+    try std.testing.expectEqual(0, view.chrome_toggled);
+    var buf: [256]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"layout.title_buttons\": false") != null);
+    // A folder's own value wins: written for other folders, said.
+    config.from.chrome[i] = .project;
+    view.toggleChrome(i);
+    app.saveChrome();
+    try std.testing.expect(!view.options.chrome.title_buttons);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "written for other folders") != null);
+}
+
+test "a piece of the window toggled (#588 review) is written as asked though another file shown in the same frame put the config's back" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    const i = configMod.Options.chromeIndex("tabs").?;
+    view.toggleChrome(i);
+    try app.apply(); // Next Tab: `shown` copies the config's options in
+    app.saveChrome();
+    try std.testing.expect(!view.options.chrome.tabs);
+    try std.testing.expect(!config.options.chrome.tabs);
+    var buf: [256]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"tabs\": false") != null);
+}
+
+test "a piece of the window a folder sets, toggled when config.json can't be written (#588 review), goes back to the folder's, said not saved" {
+    const gpa = std.testing.allocator;
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{}", "config.json");
+    defer config.deinit();
+    // No home for the user's config.json: the write fails.
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = null, .language = null };
+    const i = configMod.Options.chromeIndex("status_bar").?;
+    config.from.chrome[i] = .project;
+    const level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = level;
+    view.toggleChrome(i);
+    app.saveChrome();
+    try std.testing.expect(view.options.chrome.status_bar);
+    try std.testing.expect(std.mem.indexOf(u8, view.notice.text(), "not saved") != null);
 }
 
 test "the diff layout picked is in force at once, before config.json is read again (#469)" {
@@ -2741,8 +2882,10 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // terminal); the composer's new session, send, answer, mode (#514), undo of
     // its write (#515), reopening a session (#517); a terminal in a
     // folder, cut, copy, paste, rename and delete of files (#531); the
-    // TypeScript version, which picks a program (#537).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1, gated);
+    // TypeScript version, which picks a program (#537); a new window and
+    // a folder in one, which start swala again (#552); the window's nine
+    // pieces, written to the user's config.json (#533).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -3158,6 +3301,7 @@ test {
     _ = @import("commands.zig");
     _ = @import("readme.zig");
     _ = @import("remote.zig");
+    _ = @import("new_window.zig");
     _ = @import("files.zig");
     _ = @import("bench/stats.zig");
     _ = @import("bench/suite.zig");

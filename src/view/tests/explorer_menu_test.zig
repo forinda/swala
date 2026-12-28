@@ -26,7 +26,7 @@ fn setUp(h: *Harness, p: *ProjectFixture, path_buf: []u8) !void {
     try p.tmp.dir.createDirPath(std.testing.io, "src");
     try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/b.zig", .data = "b" });
     try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(path_buf, "{s}/a.txt", .{h.view.project.root})));
-    try h.w.resize(800, 500, 1);
+    try h.w.resize(800, 640, 1);
     try h.frame();
     h.key(.b, .{ .ctrl = true });
     try h.frame();
@@ -248,7 +248,7 @@ test "explorer menu (#556 review): Delete answered after the file was edited kee
     try frames(&h, 1);
     // a.txt moved alone into a second group, the first active again:
     // deleted, its tab there closes too.
-    try h.w.resize(900, 500, 1);
+    try h.w.resize(900, 640, 1);
     try harness.runJsonForTest(&h.view, "{\"move_to_group\": {\"group\": 0}}");
     try frames(&h, 2);
     const groups = @import("../groups.zig");

@@ -203,6 +203,9 @@ pub fn build(b: *std.Build) void {
             .{ &.{ "--wait", "missing.txt" }, 1, "swala: cannot read missing.txt" },
             .{ &.{ "--wait", "src" }, 2, "swala: --wait opens files, and src is a folder" },
             .{ &.{ "--wait", "--", "build.zig" }, 1, "swala: XDG_RUNTIME_DIR is not set" },
+            // #552: `--new-window` is an option, as far as its window.
+            .{ &.{"--new-window"}, 1, "swala: XDG_RUNTIME_DIR is not set" },
+            .{ &.{ "-n", "--", "src" }, 1, "swala: XDG_RUNTIME_DIR is not set" },
         }) |c| {
             const wait_run = b.addRunArtifact(swala);
             wait_run.setCwd(b.path("."));

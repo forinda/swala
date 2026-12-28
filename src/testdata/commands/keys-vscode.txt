@@ -89,6 +89,7 @@ Ctrl+Shift+L	{"select_all_matches":{}}
 Ctrl+Shift+Left	{"move":{"motion":"word_left","extend":true}}
 Ctrl+Shift+M	focus_problems
 Ctrl+Shift+Minus	window_zoom_out
+Ctrl+Shift+N	new_window
 Ctrl+Shift+O	go_to_symbol
 Ctrl+Shift+P	open_palette
 Ctrl+Shift+Right	{"move":{"motion":"word_right","extend":true}}
@@ -188,6 +189,7 @@ shortcut markdown_preview	Ctrl+K V
 shortcut markdown_preview_toggle	Ctrl+Shift+V
 shortcut new_file	Ctrl+N
 shortcut new_terminal	Ctrl+Shift+Grave
+shortcut new_window	Ctrl+Shift+N
 shortcut next_change	Alt+F5
 shortcut next_conflict	Ctrl+K N
 shortcut next_problem	F8

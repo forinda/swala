@@ -1193,6 +1193,64 @@ pub fn openFolder(v: *View) Editor.Error!void {
     v.open_wanted = .folder;
 }
 
+/// Asks the folder dialog for a folder to open in a new window (#552).
+pub fn openFolderInNewWindow(v: *View) Editor.Error!void {
+    v.open_wanted = .folder_window;
+}
+
+/// Whether a new window can start here: Linux, and main set a launcher.
+pub fn canStartWindows(v: *const View) bool {
+    return @import("../new_window.zig").supported and v.window_launcher != null;
+}
+
+/// Another swala window with nothing open, its failure said.
+pub fn newWindow(v: *View) Editor.Error!void {
+    if (try newWindowFor(v, null)) |why| sayNoWindow(v, why);
+}
+
+/// A new window's failure, said the same way from every path.
+pub fn sayNoWindow(v: *View, why: []const u8) void {
+    v.say(.warning, "Couldn't open a new window: {s}.", .{why});
+}
+
+/// Starts a new window on `folder` (absolute, or inside the folder open;
+/// null: the Welcome tab). Returns why not: no launcher, not a folder,
+/// the folder this window has open, swala not started.
+// ponytail: only this window's folder is refused; another swala with
+// the same folder shares its session and hot-exit backups (one's sweep
+// can delete the other's) until #551's story 2 focuses that window.
+/// Why no window can start at all.
+pub const cant = "this system can't open new swala windows yet";
+
+pub fn newWindowFor(v: *View, folder: ?[]const u8) error{OutOfMemory}!?[]const u8 {
+    const nw = @import("../new_window.zig");
+    const launcher = v.window_launcher orelse return cant;
+    if (!nw.supported) return cant;
+    const fs = v.files orelse return "swala isn't set up to start it here";
+    var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var real: ?[]const u8 = null;
+    if (folder) |f0| {
+        const f = if (std.fs.path.isAbsolute(f0) or v.project.root.len == 0) f0 else try std.fs.path.join(a, &.{ v.project.root, f0 });
+        var dir = std.Io.Dir.cwd().openDir(fs.io, f, .{}) catch return "that isn't a folder swala can open";
+        defer dir.close(fs.io);
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const n = dir.realPathFile(fs.io, ".", &buf) catch return "that isn't a folder swala can open";
+        real = try a.dupe(u8, buf[0..n]);
+        if (@import("file_menu.zig").realRootOf(v)) |mine| if (std.mem.eql(u8, mine, real.?)) return "that folder is open in this window";
+    }
+    var none: std.process.Environ.Map = .init(a);
+    var env = try nw.environ(a, if (fs.env) |e| &e.process else &none);
+    defer env.deinit();
+    launcher.start(try nw.argv(a, env.get("APPIMAGE"), real), &env) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Unsupported => cant,
+        error.SpawnFailed => "swala couldn't be started again",
+    };
+    return null;
+}
+
 /// Makes the folder `path` (absolute) the project: project search
 /// stops, quick open lists it next time, the explorer (shown) reads it,
 /// the language servers start again in it. Its caller closes the tabs first (`switchFolder`).
@@ -1259,9 +1317,11 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
 pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
     if (v.open_dialog) |asked| for (f.chosen) |c| if (c.id == asked) {
         v.open_dialog = null;
-        const folder = v.open_kind == .folder;
+        const folder = v.open_kind != .files;
         switch (c.result) {
-            .chosen => if (folder) {
+            .chosen => if (v.open_kind == .folder_window) {
+                if (c.paths.len > 0) if (try newWindowFor(v, c.paths[0])) |why| sayNoWindow(v, why);
+            } else if (folder) {
                 if (c.paths.len > 0) try v.switchFolder(f, c.paths[0]);
             } else for (c.paths) |path| {
                 _ = try v.openFile(path);
@@ -1278,8 +1338,8 @@ pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
         return;
     }
     v.open_wanted = null;
-    const folder = kind == .folder;
-    const id = (if (folder) f.chooseFile(.folder, .{ .title = "Open Folder" }) else f.chooseFile(.open, .{ .title = "Open", .multiple = true })) catch |e| switch (e) {
+    const folder = kind != .files;
+    const id = (if (folder) f.chooseFile(.folder, .{ .title = if (kind == .folder_window) "Open Folder in New Window" else "Open Folder" }) else f.chooseFile(.open, .{ .title = "Open", .multiple = true })) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoPortal => {
             v.say(.warning, "{s}: this desktop has no file dialog (xdg-desktop-portal). Pass {s} to swala on its command line instead.", .{ nothing(folder), if (folder) "the folder" else "files" });
@@ -1478,9 +1538,11 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         v.menu_action = null;
         if (try v.act(f, a, .{ .code = 0, .pressed = true }, f.events.len)) moved = true;
     }
+    // Customize Layout's menu, over everything (#533).
+    try @import("layout_menu.zig").build(v, f);
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1721,7 +1783,7 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
         ids[n] = v.secondary.close_id;
         n += 1;
     }
-    if (v.status_bar_shown and v.status_id != .none) {
+    if (v.status_bar_shown and v.options.chrome.status_bar and v.status_id != .none) {
         ids[n] = v.status_id;
         n += 1;
     }

@@ -43,8 +43,10 @@ const Menu = struct { title: []const u8, items: []const Item };
 pub const menus = [_]Menu{
     .{ .title = "&File", .items = &.{
         act("New", .new_file),
+        act("New Window", .new_window),
         act("Open…", .open_file),
         act("Open Folder…", .open_folder),
+        act("Open Folder in New Window…", .open_folder_in_new_window),
         sep,
         act("Save", .save),
         act("Close Tab", .close_tab),
@@ -106,6 +108,8 @@ pub const menus = [_]Menu{
         act("Output", .toggle_output),
         act("Debug Console", .toggle_debug_console),
         act("Terminal", .toggle_terminal),
+        sep,
+        act("Customize Layout…", .customize_layout),
         sep,
         act("Color Theme…", .select_theme),
     } },
@@ -172,6 +176,8 @@ pub const State = struct {
     secondary_shown: bool = false,
     /// The desktop has a file dialog (File › Open… enabled).
     can_open: bool = true,
+    /// New windows can start (#552: Linux, a launcher set).
+    can_windows: bool = true,
     /// The text has the keys (Edit's text items act on it; else on the
     /// field with them, `editOp`).
     text_keys: bool = true,
@@ -296,6 +302,8 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (e.action == .toggle_panel) out.checked = state.panel_shown;
                 if (e.action == .toggle_secondary_side_bar) out.checked = state.secondary_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
+                if (e.action == .new_window) out.disabled = !state.can_windows;
+                if (e.action == .open_folder_in_new_window) out.disabled = !(state.can_open and state.can_windows);
                 switch (e.action) {
                     .find_references => out.disabled = !state.references,
                     .rename_symbol => out.disabled = !state.rename,

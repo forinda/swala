@@ -795,6 +795,23 @@ test "tabs (#411, review of #413): a file opened beside the empty group's stand-
     try std.testing.expectEqual(@as(usize, 1), t.files().list.items.len);
 }
 
+test "tabs (#588 review): with the strip hidden, a file opened without being shown (Replace all) still joins the tabs" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    h.view.options.chrome.tabs = false;
+    try h.frame();
+    try std.testing.expectEqual(3, h.view.tabs.items.len);
+    try t.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "d.txt", .data = "d" });
+    var buf: [256]u8 = undefined;
+    _ = try t.files().open(try std.fmt.bufPrint(&buf, "{s}/d.txt", .{h.view.project.root}));
+    try h.frame();
+    try std.testing.expectEqual(4, h.view.tabs.items.len);
+}
+
 fn labelsNow(h: *Harness, buf: []u8) ![]const u8 {
     var w: std.Io.Writer = .fixed(buf);
     for (h.ui.semantics) |node| if (node.role == .tab) try w.print("{s}{s} ", .{ node.label, if (std.mem.eql(u8, node.description, "Pinned")) "*" else "" });

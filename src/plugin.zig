@@ -1409,7 +1409,10 @@ fn composerOf(a: std.mem.Allocator, path: []const u8, source: Source, i: usize, 
 /// systems' entries are passed over; a bad one is warned of and left out
 /// (the server stays, as found on `PATH` or in `bin/`).
 fn downloadOf(a: std.mem.Allocator, path: []const u8, name: []const u8, v: std.json.Value) error{OutOfMemory}!?Download {
-    const sys = @import("lsp/download.zig").system orelse return null;
+    // This system's key now (#580): a musl system takes only a `-musl`
+    // entry; none there, no download, and the install hint is said.
+    var key_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&key_buf) orelse return null;
     if (v != .object) {
         warn("{s}/plugin.json: language_servers.{s}.download: not an object; left out", .{ path, name });
         return null;
@@ -3781,4 +3784,31 @@ test "composers (#513): a full one read; off by default; default only for a dist
     const m = (try parseTest(a, many.written(), "many")).?;
     try testing.expectEqual(max_composers, m.composers.len);
     try testing.expect(!m.off_by_default);
+}
+
+test "a server's download on musl (#580): only a -musl entry offered; none, no download" {
+    const sys = @import("lsp/download.zig").system orelse return error.SkipZigTest;
+    const dl = @import("lsp/download.zig");
+    const was = dl.libc;
+    defer dl.libc = was;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "abababababababababababababababababababababababababababababababab";
+    const both = try std.fmt.allocPrint(a,
+        \\{{ "schema": 1, "id": "md", "name": "Md", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "mk", "language": "markdown", "command": ["marksman", "server"],
+        \\    "download": {{ "{s}": {{ "url": "https://example.org/glibc", "sha256": "{s}", "size": 10, "format": "none" }},
+        \\                  "{s}-musl": {{ "url": "https://example.org/musl", "sha256": "{s}", "size": 10, "format": "none" }} }} }} ] }} }}
+    , .{ sys, hash, sys, hash });
+    const glibc_only = try std.fmt.allocPrint(a,
+        \\{{ "schema": 1, "id": "md", "name": "Md", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "mk", "language": "markdown", "command": ["marksman", "server"],
+        \\    "download": {{ "{s}": {{ "url": "https://example.org/glibc", "sha256": "{s}", "size": 10, "format": "none" }} }} }} ] }} }}
+    , .{ sys, hash });
+    dl.libc = .glibc;
+    try testing.expectEqualStrings("https://example.org/glibc", (try parseTest(a, both, "md")).?.language_servers[0].download.?.url);
+    dl.libc = .musl;
+    try testing.expectEqualStrings("https://example.org/musl", (try parseTest(a, both, "md")).?.language_servers[0].download.?.url);
+    try testing.expectEqual(null, (try parseTest(a, glibc_only, "md")).?.language_servers[0].download);
 }

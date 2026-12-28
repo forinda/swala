@@ -551,7 +551,9 @@ fn pluginSub(a: std.mem.Allocator, ctx: Context, st: *const plugin.Setting, gate
 
 /// Where `key`'s value comes from, by its field in `config.From`.
 fn fromOf(from: config.From, key: []const u8) ?layers.Kind {
+    if (config.Options.chromeIndex(key)) |i| return from.chrome[i];
     inline for (@typeInfo(config.From).@"struct".field_names) |n| {
+        if (comptime std.mem.eql(u8, n, "chrome")) continue;
         if (n.len == key.len) {
             var same = true;
             for (n, key) |x, y| if (x != (if (y == '.') '_' else y)) {
@@ -574,13 +576,22 @@ const RowName = struct { title: []const u8, key: []const u8 };
 /// The General page's sections (#344), in order, with their rows.
 const Section = struct { title: []const u8, rows: []const RowName };
 
+/// The window's pieces (#533), each a switch under Appearance.
+const chrome_rows = blk: {
+    const keys = config.Options.chrome_keys;
+    var out: [keys.len]RowName = undefined;
+    const titles = [_][]const u8{ "Activity bar", "Status bar", "Menu bar", "Tabs", "Layout buttons", "Customize layout button", "Editor title actions", "Explorer header tools", "Source control counts" };
+    for (keys, titles, 0..) |k, t, i| out[i] = .{ .title = t, .key = k[1] };
+    break :blk out;
+};
+
 /// A line height as written: to a tenth, within its bounds (#502).
 fn tenths(x: f64) f64 {
     return std.math.clamp(@round(x * 10) / 10, 1, config.Options.max_line_height);
 }
 const sections = [_]Section{
     .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" } } },
-    .{ .title = "Appearance", .rows = &.{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } },
+    .{ .title = "Appearance", .rows = &([_]RowName{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } ++ chrome_rows) },
     .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" }, .{ .title = "Line height", .key = "line_height" } } },
     .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Terminal line height", .key = "terminal.line_height" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
 };
@@ -1281,6 +1292,15 @@ pub const Window = struct {
                 out.wrote = w.write(ctx, "ui_font", null) or out.wrote;
             if (c.from.ui_font_size == ctx.kind and !locked and hit(q, "Interface font size", "ui_font_size") and try look.buttonRow(@src(), "Reset interface font size", .{}))
                 out.wrote = w.write(ctx, "ui_font_size", null) or out.wrote;
+            // The window's pieces (#533).
+            for (chrome_rows, 0..) |row, i| {
+                if (!hit(q, row.title, row.key)) continue;
+                var on = c.options.chromeAt(i);
+                if (try look.switchRow(@src(), row.title, &on, .{ .key = i, .subtitle = try keyed(a, ctx, row.key), .disabled = locked }))
+                    out.wrote = w.write(ctx, row.key, if (on) "true" else "false") or out.wrote;
+                if (c.from.chrome[i] == ctx.kind and !locked and try look.buttonRow(@src(), try std.fmt.allocPrint(a, "Reset {c}{s}", .{ std.ascii.toLower(row.title[0]), row.title[1..] }), .{ .key = i }))
+                    out.wrote = w.write(ctx, row.key, null) or out.wrote;
+            }
             y += try look.end() + gap;
         }
 

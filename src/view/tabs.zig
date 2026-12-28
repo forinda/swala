@@ -46,7 +46,8 @@ fn conflictsIn(v: *View, o: *Files.Open) usize {
 }
 
 pub fn height(v: *const View, f: *const zui.Ui.Frame) f32 {
-    if (v.files == null or f.faces.len == 0) return 0;
+    // Hidden (`tabs`, #533): the title names the file shown.
+    if (v.files == null or f.faces.len == 0 or !v.options.chrome.tabs) return 0;
     return zui.widgets.controlHeight(f);
 }
 
@@ -70,8 +71,9 @@ pub fn adopt(v: *View) error{OutOfMemory}!void {
 
 /// The strip across `rect`; true when the text shown changed.
 pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
-    if (rect.h == 0) return false;
     if (v.files == null) return false;
+    // Kept whether the strip shows or not (#588 review): hidden, the
+    // tabs still list every file for Ctrl+PageDown.
     try adopt(v);
     // Pinned tabs first (#532), in their order: a drag or a tab opened
     // beside a pinned one put back after them.
@@ -86,6 +88,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         v.welcome_shown, v.about_shown, v.settings_shown, v.plugin_tab_shown = .{ w, a, st, pl };
         changed_here = true;
     };
+    if (rect.h == 0) return changed_here;
     // zui's strip paints only tabs lit (hovered, chosen): the row is
     // the app's, else it shows through.
     try f.draw(.{ .rect = .{ .bounds = rect, .color = f.theme.colors.surface } });
