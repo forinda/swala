@@ -10,6 +10,54 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+### Added
+
+- **terminal:** split terminals side by side and a New Terminal with Profile dropdown ([#591](https://github.com/forinda/swala/pull/591))
+- **notes:** What's New after an update, from the changelog built in ([#590](https://github.com/forinda/swala/pull/590))
+- **settings:** Keyboard Shortcuts page, recording and editing keymap.json ([#589](https://github.com/forinda/swala/pull/589))
+- **view:** layout buttons, Customize Layout and a switch for each piece of the window ([#584](https://github.com/forinda/swala/pull/584))
+- **files:** New Window and Open Folder in New Window ([#582](https://github.com/forinda/swala/pull/582))
+- **plugins:** musl systems get a download's musl build, or none, not glibc's ([#581](https://github.com/forinda/swala/pull/581))
+- **edit:** snippets with tab stops, from your snippet files and plugins
+- **edit:** toggle line and block comments
+- **settings:** watch the folder's .swala/config.json
+- **view:** a secondary side bar right of the editor ([#555](https://github.com/forinda/swala/pull/555))
+- **view:** the panel on the left or right of the editor ([#554](https://github.com/forinda/swala/pull/554))
+- **view:** the palette as one box: > commands, : go to line, @​ and # symbols, ? the prefixes ([#553](https://github.com/forinda/swala/pull/553))
+- **lsp:** JSON schemas: a built-in json plugin, remote $schema fetched by swala in trusted folders, schemas for swala's own files ([#550](https://github.com/forinda/swala/pull/550))
+- **view:** image viewer: images open as pictures, zoom and pan ([#549](https://github.com/forinda/swala/pull/549))
+- **lsp:** choose a folder's TypeScript version; TypeScript 7's own server ([#548](https://github.com/forinda/swala/pull/548))
+- **explorer:** drag and drop files and folders into, around and out of swala ([#546](https://github.com/forinda/swala/pull/546))
+- **explorer:** a file and folder menu: reveal, terminal, find in folder, cut, copy, paste, rename, delete to the trash ([#544](https://github.com/forinda/swala/pull/544))
+- **tabs:** a tab's menu: close saved, keep open, pin, split right, move to group, reveal in explorer, copy breadcrumbs path, and the file's own items ([#545](https://github.com/forinda/swala/pull/545))
+- **explorer:** files and folders colored by their git status ([#538](https://github.com/forinda/swala/pull/538))
+- **editor:** line_height, a multiple of the font's height, per language and for the terminal ([#541](https://github.com/forinda/swala/pull/541))
+- **emmet:** Emmet in SVG and XML files, colored as XML ([#534](https://github.com/forinda/swala/pull/534))
+
+### Fixed
+
+- review of the v0.10 batch, second round: a held button let go in its split, long profile names, the image test on slow runners ([#595](https://github.com/forinda/swala/pull/595))
+- review of the v0.10 batch: shortcuts, keymap.json edits, split terminals, What's New ([#594](https://github.com/forinda/swala/pull/594))
+- **view:** the #588 review: chrome toggles written as asked, Welcome's buttons in any group, no file actions on a plugin page, tabs kept while hidden, layout buttons clear of start-side window buttons
+- **view:** the notice card above the bottom dock, left of a panel on the right ([#560](https://github.com/forinda/swala/pull/560))
+- PR #568 second review round
+- PR #568 review findings
+- **rope:** files under 4 MiB are read into memory, so another program rewriting one can't scramble its colors and hints
+- **edit:** snippets bound the work as well as the output, and a stop's crossed ends read as empty
+- **edit:** snippet review findings: output budget, stop bias, $0 kept, clipboard wait, Escape keeps selections
+- **edit:** only the comment toggles' refusals are toasted by View.run
+- **edit:** comment toggles refuse in words from keys and Vim; block toggle joins carets and keeps its selection
+- **typescript:** fail closed on an untrusted overlay's unfilled package
+- **typescript:** an untrusted folder runs swala's tsserver, not the project's
+- **explorer:** the name field losing the focus cancels it empty, else makes it
+- **settings:** moved between a tab and its own window, the page keeps its scroll ([#543](https://github.com/forinda/swala/pull/543))
+- PR #556 review findings
+- **info:** a long row cut to the terminal's width, the art kept beside ([#539](https://github.com/forinda/swala/pull/539))
+- **diff:** a change's Roll back and Stage outlined, read as buttons ([#540](https://github.com/forinda/swala/pull/540))
+- **composer:** the install hint names its program and wraps ([#535](https://github.com/forinda/swala/pull/535))
+
 ## [0.9.0] - 2026-12-25
 
 ### Added
@@ -432,7 +480,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/forinda/swala/releases/tag/v0.10.0
 [0.9.0]: https://github.com/forinda/swala/releases/tag/v0.9.0
 [0.8.0]: https://github.com/forinda/swala/releases/tag/v0.8.0
 [0.7.0]: https://github.com/forinda/swala/releases/tag/v0.7.0
