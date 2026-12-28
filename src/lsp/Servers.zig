@@ -72,6 +72,11 @@ notice_buf: [512]u8 = undefined,
 jump: ?Jump = null,
 /// The built-in zls was looked for and isn't there: said once.
 zls_missing: bool = false,
+/// Programs said not installed this run, by a hash of their name: a
+/// restart (a plugin turned on or off, settings changed) doesn't say
+/// them again. ponytail: at most 32; past that, said again.
+missing_said: [32]u64 = @splat(0),
+missing_said_len: u8 = 0,
 /// Where swala's own runtimes go (#259): `<data>/swala/runtimes`; none
 /// in tests that don't say.
 runtimes: ?[]const u8 = null,
@@ -1552,7 +1557,15 @@ fn start(s: *Servers, sv: *Server) void {
             sv.gave_up = true;
             return;
         } else if (sv.install_hint.len > 0) {
-            // A plugin's server not installed (#212): how to, said once.
+            // A plugin's server not installed (#212): how to, said once
+            // a run.
+            const said = std.hash.Wyhash.hash(0, std.fs.path.basename(sv.argv[0]));
+            sv.gave_up = true;
+            if (std.mem.indexOfScalar(u64, s.missing_said[0..s.missing_said_len], said) != null) return;
+            if (s.missing_said_len < s.missing_said.len) {
+                s.missing_said[s.missing_said_len] = said;
+                s.missing_said_len += 1;
+            }
             s.notice = .{ .severity = .info, .text = std.fmt.bufPrint(&s.notice_buf, "{s} isn't installed, so {s} files have no language server. To install it: {s}", .{ std.fs.path.basename(sv.argv[0]), sv.language, sv.install_hint }) catch "A language server isn't installed; its plugin says how to install it." };
             log.info("{s}: not found; to install it: {s}", .{ sv.argv[0], sv.install_hint });
             sv.gave_up = true;
@@ -3018,6 +3031,12 @@ test "a plugin's server not installed (#212): its install hint said once, not tr
     try m.frame(60_000);
     try testing.expectEqual(null, m.s.notice);
     try testing.expectEqual(0, m.s.servers.items[0].deaths_len);
+    // Servers restarted for another's change (a plugin turned on or
+    // off): not said again in that run.
+    try m.s.restart(null);
+    try m.frame(61_000);
+    try m.frame(62_000);
+    try testing.expectEqual(null, m.s.notice);
 }
 
 test "restart (#182): servers started under settings no longer in force stop, and start again only as the settings now say" {
