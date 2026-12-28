@@ -47,14 +47,29 @@ pub fn edited(gpa: std.mem.Allocator, text: []const u8, keys: []const u8, change
             error.SyntaxError => return error.Broken,
         };
         if (root != .object) return error.Broken;
-        // Every spelling of the same strokes taken out.
+        // Every spelling of the same strokes taken out but the last,
+        // which a change rewrites in place, its comments kept (#593
+        // review).
+        var last: ?[]const u8 = null;
+        for (root.object.keys()) |k| {
+            const strokes = keymap.parseKeys(k) catch continue;
+            if (keymap.sameStrokes(strokes.slice(), want.slice())) last = k;
+        }
         for (root.object.keys()) |k| {
             const strokes = keymap.parseKeys(k) catch continue;
             if (!keymap.sameStrokes(strokes.slice(), want.slice())) continue;
+            if (change != .reset and std.mem.eql(u8, k, last.?)) continue;
             const next = try fileOp(jsonc.removeKey(gpa, out, k));
             gpa.free(out);
             out = next;
         }
+        if (change != .reset) if (last) |k| {
+            const value = if (change == .bind) change.bind else "null";
+            if (try fileOpMaybe(jsonc.replaceMember(gpa, out, k, keys, value))) |next| {
+                gpa.free(out);
+                return next;
+            }
+        };
     }
     const value = switch (change) {
         .bind => |v| v,
@@ -64,6 +79,14 @@ pub fn edited(gpa: std.mem.Allocator, text: []const u8, keys: []const u8, change
     const next = try fileOp(jsonc.setKey(gpa, out, keys, value));
     gpa.free(out);
     return next;
+}
+
+/// `fileOp` for an edit that may find nothing to change.
+fn fileOpMaybe(r: jsonc.Error!?[]u8) Error!?[]u8 {
+    return r catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.SyntaxError => error.Broken,
+    };
 }
 
 /// A jsonc edit's result, its syntax error the file's being broken.
@@ -115,6 +138,23 @@ test "keymap.json edited (#583): a binding spelled another way is the one change
     try testing.expect(std.mem.indexOf(u8, out, "\"ctrl+y\": null") != null);
     try testing.expect(std.mem.indexOf(u8, out, "Ctrl+S") == null);
     try testing.expect(std.mem.indexOf(u8, out, "\"ctrl+s\": \"save\"") != null);
+}
+
+test "keymap.json edited (#593 review): a key spelled with escapes is found; a changed binding keeps its comment" {
+    const reset = try edited(testing.allocator, "{\"ctrl+\\u0073\": \"copy\"}", "ctrl+s", .reset);
+    defer testing.allocator.free(reset);
+    try testing.expect(std.mem.indexOf(u8, reset, "copy") == null);
+    const text =
+        \\{
+        \\  "ctrl+s": "copy" // keep this explanation
+        \\}
+    ;
+    const out = try edited(testing.allocator, text, "ctrl+s", .{ .bind = "\"save\"" });
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.indexOf(u8, out, "\"ctrl+s\": \"save\" // keep this explanation") != null);
+    const un = try edited(testing.allocator, text, "Ctrl+S", .unbind);
+    defer testing.allocator.free(un);
+    try testing.expect(std.mem.indexOf(u8, un, "\"Ctrl+S\": null // keep this explanation") != null);
 }
 
 test "keymap.json edited (#583): unbind writes null, reset takes it out; an empty file is a new object" {

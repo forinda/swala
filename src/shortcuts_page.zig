@@ -94,14 +94,21 @@ pub fn entries(a: std.mem.Allocator, km: *const Keymap, p: keymap.Preset) error{
         .conflicts = r.conflicts,
         .value = if (r.args) null else try valueOf(a, r.action),
     });
-    var names: std.ArrayList([]const u8) = .empty;
-    for (builtin_titles) |b| try names.append(a, b[0]);
-    for (commands.palette) |c| try names.append(a, c.name);
-    outer: for (names.items) |n| {
+    // Every action keymap.json can name (#593 review: those needing
+    // arguments too, listed to browse, their keys set in the file).
+    const action_names = comptime blk: {
+        var list: []const []const u8 = &.{};
+        for (std.meta.fieldNames(keymap.Action)) |n| {
+            if (std.mem.eql(u8, n, "command")) continue;
+            list = list ++ .{if (std.mem.eql(u8, n, "option")) "set_option" else n};
+        }
+        break :blk list ++ std.meta.fieldNames(Editor.Command);
+    };
+    outer: for (action_names) |n| {
         for (rows) |r| if (std.mem.eql(u8, r.action, n)) continue :outer;
         for (out.items[rows.len..]) |e| if (std.mem.eql(u8, e.action, n)) continue :outer;
-        const v = try valueOf(a, n) orelse continue;
-        try out.append(a, .{ .title = titleOf(n), .action = n, .value = v });
+        const v = try valueOf(a, n);
+        try out.append(a, .{ .title = titleOf(n), .action = n, .value = v, .args = v == null });
     }
     std.mem.sort(Entry, out.items, {}, struct {
         fn lt(_: void, x: Entry, y: Entry) bool {
@@ -264,6 +271,15 @@ pub const State = struct {
         st.search.deinit(gpa);
         st.cache.deinit();
         st.* = undefined;
+    }
+
+    /// A recording ended unseen (its page left): nothing changed, the
+    /// focus left where it went.
+    pub fn cancel(st: *State) void {
+        const r = st.rec orelse return;
+        st.ended(r.action(), r.old());
+        st.refocus = false;
+        st.say("Not changed: the page was left.", .{});
     }
 
     /// Keys are being recorded: the window's keymap gives them up.
@@ -514,9 +530,13 @@ pub fn build(st: *State, f: *zui.Ui.Frame, ctx: Context, rect: zui.DrawList.Rect
         const e = shown.items[i];
         if (noRecord(e, ctx)) |why| st.say("{s}.", .{why}) else try act(st, a, e, 0, &asked);
     };
-    if (st.rec == null and sel != null) for (f.events, 0..) |e, ei| {
-        if (e != .key or !e.key.pressed or e.key.sym != .delete or ei >= f.targets.len or f.targets[ei] != list_id) continue;
-        if (noRemove(sel.?, ctx)) |why| st.say("{s}.", .{why}) else try act(st, a, sel.?, 1, &asked);
+    // The row as the list left it (a Down in the same frame), and one
+    // removal a frame however many Deletes came (#593 review).
+    if (st.rec == null and st.sel < shown.items.len) for (f.events, 0..) |e, ei| {
+        if (e != .key or !e.key.pressed or e.key.repeat or e.key.sym != .delete or ei >= f.targets.len or f.targets[ei] != list_id) continue;
+        const now = shown.items[st.sel];
+        if (noRemove(now, ctx)) |why| st.say("{s}.", .{why}) else try act(st, a, now, 1, &asked);
+        break;
     };
     return asked;
 }
@@ -526,8 +546,10 @@ fn act(st: *State, a: std.mem.Allocator, e: Entry, which: u8, asked: *Asked) !vo
     switch (which) {
         0 => st.startFor(e),
         1 => {
-            asked.add(try removal(a, e));
-            st.say("{s}: {s} removed; Reset brings it back.", .{ e.title, e.keys });
+            const w = try removal(a, e);
+            asked.add(w);
+            // Only an unbinding leaves a row to Reset (#593 review).
+            if (w.change == .reset) st.say("{s}: {s} removed.", .{ e.title, e.keys }) else st.say("{s}: {s} removed; Reset brings it back.", .{ e.title, e.keys });
         },
         else => {
             asked.add(.{ .keys = try fileKeys(a, e.keys), .change = .reset });
@@ -592,6 +614,11 @@ fn keep(st: *State, a: std.mem.Allocator, all: []const Entry, ctx: Context, aske
         st.say("Not changed: that binding is gone.", .{});
         return;
     };
+    // keymap.json read again while recording may have changed it.
+    if (noRecord(e, ctx)) |why| {
+        st.say("Not changed: {s}.", .{why});
+        return;
+    }
     if (e.keys.len > 0 and !e.removed and sameKeys(e.keys, keys)) {
         st.say("{s}: already {s}.", .{ e.title, keys });
         return;
@@ -602,6 +629,21 @@ fn keep(st: *State, a: std.mem.Allocator, all: []const Entry, ctx: Context, aske
 }
 
 const testing = std.testing;
+
+test "keyboard shortcuts page (#593 review): actions needing arguments are listed too, to be set in keymap.json" {
+    var km = try Keymap.preset(testing.allocator, .vscode);
+    defer km.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const list = try entries(arena.allocator(), &km, .vscode);
+    for ([_][]const u8{ "set_option", "select" }) |want| {
+        const e = for (list) |e| {
+            if (std.mem.eql(u8, e.action, want)) break e;
+        } else return error.TestMissing;
+        try testing.expectEqual(null, e.value);
+        try testing.expect(noRecord(e, .{ .gpa = testing.allocator, .keymap = &km }) != null);
+    }
+}
 
 test "keyboard shortcuts page (#583): every action a key can name is listed once per binding, titled; unbound ones too" {
     var km = try Keymap.preset(testing.allocator, .vscode);

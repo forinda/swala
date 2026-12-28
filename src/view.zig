@@ -1210,6 +1210,16 @@ pub const View = struct {
         v.plugin_tab_shown = false;
     }
 
+    /// The About tab's slot shown as it is (About or What's New), its
+    /// tab chosen.
+    pub fn revealAbout(v: *View) void {
+        v.about_shown = true;
+        if (v.about_page == .info) v.about_stale = true;
+        v.welcome_shown = false;
+        v.settings_shown = false;
+        v.plugin_tab_shown = false;
+    }
+
     /// The About tab's title: "About swala", or What's New's.
     pub fn aboutLabel(v: *const View) []const u8 {
         if (v.about_page == .notes) if (v.notes) |n| return n.title;

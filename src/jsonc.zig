@@ -206,6 +206,39 @@ fn valueEnd(t: []const u8, i: usize) ?usize {
     }
 }
 
+/// Whether a member's name as written (`raw`, escapes and all) is `key`
+/// (#593 review: `"ctrl+\u0073"` is `ctrl+s`). A name that doesn't
+/// decode, or past 256 bytes decoded, is compared as written.
+fn nameIs(raw: []const u8, key: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, raw, '\\') == null) return std.mem.eql(u8, raw, key);
+    var buf: [1024]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    const quoted = std.fmt.allocPrint(fba.allocator(), "\"{s}\"", .{raw}) catch return std.mem.eql(u8, raw, key);
+    const name = std.json.parseFromSliceLeaky([]const u8, fba.allocator(), quoted, .{}) catch return std.mem.eql(u8, raw, key);
+    return std.mem.eql(u8, name, key);
+}
+
+/// `text` (JSONC, an object) with its last top-level member named `key`
+/// written anew in place as `new_key`: `value`: its name and value
+/// replaced, the comments around it kept. Null when there's none.
+/// `error.SyntaxError` when it isn't an object. Owned by `gpa`.
+pub fn replaceMember(gpa: std.mem.Allocator, text: []const u8, key: []const u8, new_key: []const u8, value: []const u8) Error!?[]u8 {
+    if (skipSpace(text, 0) == text.len) return null;
+    const plain = try blank(gpa, text);
+    defer gpa.free(plain);
+    const obj = (try members(gpa, plain)) orelse return error.SyntaxError;
+    defer gpa.free(obj.list);
+    var i = obj.list.len;
+    while (i > 0) {
+        i -= 1;
+        const m = obj.list[i];
+        if (!nameIs(m.key, key)) continue;
+        const key_end = m.key_start + m.key.len + 2;
+        return try std.fmt.allocPrint(gpa, "{s}\"{s}\"{s}{s}{s}", .{ text[0..m.key_start], new_key, text[key_end..m.value_start], value, text[m.value_end..] });
+    }
+    return null;
+}
+
 /// `text` (JSONC, an object) with its top-level `key` set to `value`
 /// (JSON text): the last one given replaced in place, else added after
 /// the last member in its indent; comments and the rest left as they
@@ -221,7 +254,7 @@ pub fn setKey(gpa: std.mem.Allocator, text: []const u8, key: []const u8, value: 
     while (i > 0) {
         i -= 1;
         const m = obj.list[i];
-        if (std.mem.eql(u8, m.key, key)) return std.mem.concat(gpa, u8, &.{ text[0..m.value_start], value, text[m.value_end..] });
+        if (nameIs(m.key, key)) return std.mem.concat(gpa, u8, &.{ text[0..m.value_start], value, text[m.value_end..] });
     }
     if (obj.list.len == 0) return std.fmt.allocPrint(gpa, "{s}\n  \"{s}\": {s}\n{s}", .{ text[0 .. obj.open + 1], key, value, text[obj.close..] });
     const last = obj.list[obj.list.len - 1];
@@ -243,7 +276,7 @@ pub fn valueSpan(gpa: std.mem.Allocator, text: []const u8, key: []const u8) Erro
     while (i > 0) {
         i -= 1;
         const m = obj.list[i];
-        if (std.mem.eql(u8, m.key, key)) return .{ m.value_start, m.value_end };
+        if (nameIs(m.key, key)) return .{ m.value_start, m.value_end };
     }
     return null;
 }
@@ -261,7 +294,7 @@ pub fn removeKey(gpa: std.mem.Allocator, text: []const u8, key: []const u8) Erro
         const obj = (try members(gpa, plain)) orelse return error.SyntaxError;
         defer gpa.free(obj.list);
         const at = for (obj.list, 0..) |m, n| {
-            if (std.mem.eql(u8, m.key, key)) break n;
+            if (nameIs(m.key, key)) break n;
         } else return out;
         const m = obj.list[at];
         var start = m.key_start;

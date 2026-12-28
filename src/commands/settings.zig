@@ -205,7 +205,7 @@ fn listKeybindings(v: *View, c: Call) Error!?[]const u8 {
             .user => "user",
             .project => "folder",
         } else "built_in";
-        js.write(.{ .title = e.title, .action = e.action, .keys = e.keys, .source = source, .conflicts = conflicts.items }) catch return error.OutOfMemory;
+        js.write(.{ .title = e.title, .action = e.action, .keys = e.keys, .source = source, .removed = e.removed, .conflicts = conflicts.items }) catch return error.OutOfMemory;
     }
     js.endArray() catch return error.OutOfMemory;
     return w.written();

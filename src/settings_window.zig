@@ -1117,6 +1117,9 @@ pub const Window = struct {
             try w.shortcutsPage(f, ctx, km, view, x, width, locked, &out);
             return out;
         };
+        // Off the page: a recording there ends, the keymap's keys back
+        // (#593 review).
+        w.shortcuts.cancel();
         if (q.len == 0 and w.page == 2) if (ctx.plugins) |pp| {
             for (pp.installed) |*p| if (std.mem.eql(u8, p.id, w.settings_of_buf[0..w.settings_of_len])) {
                 try w.pluginSettingsPage(f, ctx, p, view, x, width, locked, &out);
@@ -3414,6 +3417,63 @@ test "keyboard shortcuts (#583 review): by keys alone: Enter on a row records, a
     var buf: [512]u8 = undefined;
     const got = try h.tmp.dir.readFile(testing.io, "user/keymap.json", &buf);
     try std.testing.expect(std.mem.indexOf(u8, got, "\"ctrl+s\": null") != null);
+}
+
+test "keyboard shortcuts (#593 review): leaving the page while recording ends it, the keymap's keys back" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try openShortcuts(&h);
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "\"Ctrl+S\"");
+    try h.click(.list_item, shortcutRow(&h, "Save: Ctrl+S").?.label);
+    try h.click(.button, "Change Keys…");
+    try h.frame();
+    try std.testing.expect(h.win.shortcuts.recording());
+    try h.click(.treeitem, "Editor");
+    try h.frame();
+    try std.testing.expect(!h.win.shortcuts.recording());
+}
+
+test "keyboard shortcuts (#593 review): a binding given arguments while its keys are recorded isn't changed" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try openShortcuts(&h);
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "\"Backspace\"");
+    try h.click(.list_item, shortcutRow(&h, "Delete Left: Backspace").?.label);
+    try h.click(.button, "Change Keys…");
+    try h.frame();
+    press(&h, .b, .{ .ctrl = true, .alt = true });
+    try h.frame();
+    // keymap.json read again meanwhile: Backspace bound with arguments.
+    const layer = [_]keymap.Keymap.Layer{.{ .dir = h.dirs[2], .path = "user", .kind = .user }};
+    try h.tmp.dir.writeFile(testing.io, .{ .sub_path = "user/keymap.json", .data = "{ \"backspace\": {\"delete\": {\"forward\": true}} }" });
+    h.keys.?.deinit();
+    h.keys = try keymap.Keymap.load(testing.allocator, testing.io, &layer, .vscode);
+    press(&h, .enter, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.out.keymap_wrote);
+}
+
+test "keyboard shortcuts (#593 review): Deletes come in one frame: one removal, of the row a Down before them moved to" {
+    var h: Harness = undefined;
+    try h.init("{}", null);
+    defer h.deinit();
+    try openShortcuts(&h);
+    try h.click(.search_input, "Search keyboard shortcuts");
+    try typeIn(&h, "save");
+    // Close Saved Tabs (no keys) first, Save after it.
+    try h.click(.list_item, shortcutRow(&h, "Close Saved Tabs:").?.label);
+    press(&h, .down, .{});
+    for (0..3) |_| press(&h, .delete, .{});
+    try h.frame();
+    try h.frame();
+    var buf: [512]u8 = undefined;
+    const text = try h.tmp.dir.readFile(testing.io, "user/keymap.json", &buf);
+    try std.testing.expectEqual(1, std.mem.count(u8, text, "\"ctrl+s\": null"));
 }
 
 test "keyboard shortcuts (#583 review): an unreadable keymap.json of yours makes the page read only, saying why" {

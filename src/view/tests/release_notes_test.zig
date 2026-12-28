@@ -189,3 +189,28 @@ test "release notes (#586 review): release_notes refuses an argument it doesn't 
     try args.put(a, "sinse", .{ .string = "0.8.0" });
     try std.testing.expectError(error.BadArguments, commands.run(&h.view, a, Buffer.local, "release_notes", .{ .object = args }));
 }
+
+test "release notes (#593 review): another tab chosen, then What's New's again: still What's New" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    try p.withFiles(&h);
+    defer {
+        h.view.show(&h.editor, null, null) catch {};
+        p.deinit();
+    }
+    try h.w.resize(900, 600, 1);
+    try harness.runJsonForTest(&h.view, "{\"show_release_notes\": {}}");
+    try h.frame();
+    const title = "What's New in swala " ++ version;
+    try h.view.showWelcome();
+    try h.frame();
+    try std.testing.expectEqual(null, harness.nodeOf(&h.ui, .document, title));
+    const tab = harness.nodeOf(&h.ui, .tab, title) orelse return error.TestNoTab;
+    h.click(.{ .x = tab.bounds.x + tab.bounds.w / 2, .y = tab.bounds.y + tab.bounds.h / 2 });
+    try h.frame();
+    try h.frame();
+    _ = harness.nodeOf(&h.ui, .document, title) orelse return error.TestNotNotes;
+}

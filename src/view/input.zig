@@ -573,6 +573,15 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
         return true;
     }
+    // A split's keys moved by a binding: what comes after it this frame
+    // is the new split's too, as Alt+Left's (#593 review).
+    if (a == .focus_next_terminal_split or a == .focus_previous_terminal_split) {
+        if (v.terminals.stepSplit(a == .focus_previous_terminal_split)) {
+            v.terminals.focus_grid = true;
+            f.focusAfter(v.terminals.current().?.id, ei);
+        }
+        return true;
+    }
     switch (a) {
         .command => |bound| {
             // A line break bound to a key is the document's (#17).
