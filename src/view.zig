@@ -1603,7 +1603,7 @@ pub const View = struct {
             const flagged = set.flags != null and set.isCrashed(l);
             const probed: ?@import("syntax/probe.zig").Verdict = if (l.library) |b| b.probed else null;
             const text = if (flagged)
-                clipped(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib })
+                clipped(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until Reload Plugins tries it again (its flag: {s}/crashed-{s}-*). Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib })
             else if (probed) |pv| switch (pv) {
                 .works => continue,
                 .refused => |why| clipped(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, why }),
@@ -1628,7 +1628,7 @@ pub const View = struct {
         if (n > 1)
             v.say(.warning, "{d} grammars can't be used, {s}'s among them, so their files are colored without them.", .{ n, name })
         else if (first_flag)
-            v.say(.warning, "{s}'s grammar crashed swala last time, so its files are colored without it.", .{name})
+            v.say(.warning, "{s}'s grammar crashed swala last time, so its files are colored without it. Reload Plugins tries it again.", .{name})
         else switch (l.library.?.probed.?) {
             .crashed => v.say(.warning, "{s}'s grammar crashed its check, so its files are colored without it.", .{name}),
             .timed_out => v.say(.warning, "{s}'s grammar didn't finish its check in time, so its files are colored without it.", .{name}),

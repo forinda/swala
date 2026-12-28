@@ -33,9 +33,15 @@ pub fn actions(v: *View, f: *zui.Ui.Frame, r: zui.DrawList.Rect) !void {
     const row_y = r.y + @round(2 * s);
     const bh = r.h - @round(4 * s);
     var x = r.x + r.w - 2 * bw - gap;
-    if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) _ = try f.copy(text);
+    if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) {
+        _ = try f.copy(text);
+        _ = v.toasts.show(try @import("../problems_panel.zig").ProblemsPanel.copiedText(f.arena, text, "the Debug Console"), .{});
+    }
     x += bw + gap;
-    if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) d.console.clear(Session.console_channel);
+    if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) {
+        d.console.clear(Session.console_channel);
+        _ = v.toasts.show("Cleared the Debug Console", .{});
+    }
 }
 
 /// The console in `rect` (the dock's body): the transcript, the field

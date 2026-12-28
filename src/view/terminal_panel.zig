@@ -248,6 +248,8 @@ pub const Terminals = struct {
     /// Paste chosen from the menu (#487): the clipboard read by the view,
     /// which waits for it (`View.terminal_paste`).
     menu_paste: bool = false,
+    /// What the menu's Copy or Clear did, for the view's toast.
+    menu_said: ?[]const u8 = null,
     /// The menu opened by Shift+right click while the program has the
     /// mouse (#487): where, and whether it's up.
     shift_menu: bool = false,
@@ -1296,10 +1298,13 @@ pub const Terminals = struct {
             if (p.shift_menu) pick = try zui.widgets.popupMenu(f, p.grid_id, p.shift_menu_at, &p.shift_menu, &items, .{ .label = "Terminal" });
         }
         if (pick) |got| switch (got.item) {
-            0 => _ = try p.copy(f),
+            0 => p.menu_said = if (try p.copy(f)) "Copied the selection" else "Nothing selected to copy",
             1 => p.menu_paste = true,
             2 => t.screen.selectAll(),
-            3 => t.screen.clear(),
+            3 => {
+                t.screen.clear();
+                p.menu_said = "Terminal cleared";
+            },
             5 => p.openNew(),
             6 => p.openSplit(),
             7 => p.kill_number = t.number, // as the strip's Kill, next frame

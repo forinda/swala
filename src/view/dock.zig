@@ -435,7 +435,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, problems: usiz
     else
         .{ .x = x - own_w, .y = rect.y, .w = @max(0, own_w - pad / 2), .h = ch };
     if (own_w > 0 and v.dock.open) switch (v.dock.tab) {
-        .output => try v.problems.outputActions(f, own, v.output),
+        .output => if (try v.problems.outputActions(f, own, v.output)) |said| {
+            _ = v.toasts.show(said, .{});
+        },
         .debug_console => try @import("debug_console.zig").actions(v, f, own),
         .terminal => try terminalActions(v, f, own),
         else => {},

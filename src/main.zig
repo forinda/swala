@@ -2210,6 +2210,13 @@ const App = struct {
     fn takePluginReload(app: *App) !void {
         if (!app.view.plugins_reload) return;
         app.view.plugins_reload = false;
+        // Grammars a crash flag turned off tried again too: a reload
+        // starts afresh (a flag can be left by a swala killed hard).
+        if (app.files) |fs| {
+            var back: [16]*const @import("syntax/languages.zig").Language = undefined;
+            const n = try fs.retryGrammars(&back);
+            for (back[0..n]) |l| if (app.view.crashes_said.fetchRemove(l.names[0])) |kv| app.gpa.free(kv.key);
+        }
         _ = try app.followPlugins(true);
     }
 
@@ -3847,7 +3854,7 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     var s: Startup = undefined;
     try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s };
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .files = &s.files, .user_path = s.layers.user_path, .startup = &s };
     const said = struct {
         fn text(v: *const View) []const u8 {
             return v.notice.buf[0..v.notice.len];
@@ -3938,6 +3945,17 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     try std.testing.expect(!s.view.plugins_reload);
     try std.testing.expectEqual(before + 1, s.old_plugins.items.len);
     try std.testing.expectEqualStrings("Plugins reloaded.", said.text(&s.view));
+    // A grammar a crash flag turned off (a gone swala's): tried again.
+    if (@import("syntax/crash.zig").Flags.supported) if (app.files) |fs| if (fs.set.flags) |fl| if (fl.dir) |d| {
+        try d.writeFile(io, .{ .sub_path = "crashed-json-3277871", .data = "" });
+        fs.set.crashed = @splat(null);
+        const json = @import("syntax/languages.zig").byName("json").?;
+        try std.testing.expect(fs.set.isCrashed(json));
+        try @import("view/test_harness.zig").runJsonForTest(&s.view, "{\"reload_plugins\": {}}");
+        try app.takePluginReload();
+        try std.testing.expect(!fs.set.isCrashed(json));
+        try std.testing.expectError(error.FileNotFound, d.access(io, "crashed-json-3277871", .{}));
+    };
 }
 
 test "plugins installed or removed while swala runs (#100): scanned again, with their servers and languages" {

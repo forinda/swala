@@ -1745,6 +1745,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
         var sb: [64]u8 = undefined;
         v.terminals.split_keys = try f.arena.dupe(u8, v.keymap.shortcut(&sb, "split_terminal") orelse "");
         try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
+        if (v.terminals.menu_said) |said| {
+            v.terminals.menu_said = null;
+            _ = v.toasts.show(said, .{});
+        }
         if (v.terminals.menu_paste) {
             v.terminals.menu_paste = false;
             if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = if (v.terminals.current()) |t| t.number else null;

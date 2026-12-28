@@ -579,12 +579,30 @@ pub const Set = struct {
         return l.tsLanguage();
     }
 
+    /// Reload Plugins: gone swalas' crash flags deleted and every
+    /// language asked again (`isCrashed`); fills `out` with the
+    /// languages that were off for it. Returns how many.
+    pub fn retryCrashed(set: *Set, out: []*const languages.Language) usize {
+        var n: usize = 0;
+        for ([2][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
+            if (set.crashed[index(l)] orelse false) {
+                if (n < out.len) {
+                    out[n] = l;
+                    n += 1;
+                }
+            }
+        };
+        if (set.flags) |f| _ = f.forget();
+        set.crashed = @splat(null);
+        return n;
+    }
+
     /// Whether `l`'s grammar crashed swala last time it ran (asked once).
     pub fn isCrashed(set: *Set, l: *const languages.Language) bool {
         const slot = &set.crashed[index(l)];
         if (slot.* == null) {
             slot.* = if (set.flags) |f| f.crashed(l.names[0]) else false;
-            if (slot.*.?) log.warn("{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted", .{ l.names[0], set.flags.?.path, l.names[0] });
+            if (slot.*.?) log.warn("{s}: its grammar crashed swala last time; colored by a lexer until Reload Plugins tries it again", .{l.names[0]});
         }
         return slot.*.?;
     }

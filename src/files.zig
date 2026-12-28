@@ -232,6 +232,22 @@ pub const Files = struct {
         return o;
     }
 
+    /// Reload Plugins: grammars turned off by a crash flag tried again;
+    /// open files of those languages colored afresh and parsed (they
+    /// were on the lexer). Returns the languages turned back on.
+    pub fn retryGrammars(fs: *Files, out: []*const languages.Language) !usize {
+        const n = fs.set.retryCrashed(out);
+        for (fs.list.items) |o| {
+            const l = o.language orelse continue;
+            if (std.mem.indexOfScalar(*const languages.Language, out[0..n], l) == null) continue;
+            if (o.background != null) continue;
+            if (o.highlights) |*h| h.deinit();
+            o.highlights = .init(fs.gpa, fs.set, l);
+            if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer() else try fs.parse(o);
+        }
+        return n;
+    }
+
     /// Starts `o`'s parse on a worker thread, if it has a language and
     /// none runs: done when a file is shown, not when it's opened (a
     /// replace across files opens many). Without threads, the lexer.

@@ -101,13 +101,22 @@ pub const ProblemsPanel = struct {
         p.want_len = 0;
     }
 
+    /// "Copied 3 lines of swala" ("Nothing to copy" for none).
+    pub fn copiedText(gpa: std.mem.Allocator, text: []const u8, what: []const u8) ![]const u8 {
+        if (text.len == 0) return "Nothing to copy";
+        var lines = std.mem.count(u8, text, "\n");
+        if (text[text.len - 1] != '\n') lines += 1;
+        return std.fmt.allocPrint(gpa, "Copied {d} line{s} of {s}", .{ lines, if (lines == 1) "" else "s", what });
+    }
+
     /// Output's actions in the dock's strip (#369), right-aligned in
-    /// `rect`: the channel, Copy All, Clear.
-    pub fn outputActions(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out: ?*output.Output) !void {
+    /// `rect`: the channel, Copy All, Clear. Returns what a button did,
+    /// in words, for a toast (in `f.arena`).
+    pub fn outputActions(p: *ProblemsPanel, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, out: ?*output.Output) !?[]const u8 {
         const s = f.scale;
         const names = if (out) |o| try o.names(f.arena) else &.{};
         p.pickWanted(names);
-        if (names.len == 0) return;
+        if (names.len == 0) return null;
         if (p.out_channel >= names.len) p.out_channel = 0;
         const gap = @round(4 * s);
         const row_y = rect.y + @round(2 * s);
@@ -120,12 +129,19 @@ pub const ProblemsPanel = struct {
         if (p.out_channel != before) p.out_follow = true;
         x += dw + gap;
         const name = names[p.out_channel];
-        const got = (try out.?.read(f.arena, name)) orelse return;
+        const got = (try out.?.read(f.arena, name)) orelse return null;
         if (bw > 0) {
-            if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) _ = try f.copy(got.text);
+            if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) {
+                _ = try f.copy(got.text);
+                return try copiedText(f.arena, got.text, name);
+            }
             x += bw + gap;
-            if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) out.?.clear(name);
+            if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) {
+                out.?.clear(name);
+                return try std.fmt.allocPrint(f.arena, "Cleared {s}", .{name});
+            }
         }
+        return null;
     }
 
     /// A row chosen: a problem's place, or a reference (`ref`, its
