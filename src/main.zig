@@ -1515,8 +1515,16 @@ const App = struct {
             .folder_trusted = app.project.trusted,
             .folder_broken = has_folder and app.config.broken & folder_bit != 0,
             .user_config = if (has_folder) &app.project.user_config.? else null,
+            .keymap = &app.view.keymap,
         };
+        if (app.view.shortcuts_wanted) {
+            app.view.shortcuts_wanted = false;
+            app.settings.showShortcuts();
+        }
         const out = if (area) |r| try app.settings.build(f, r, ctx, .tab) else try app.settings.buildWindow(f, ctx);
+        // Keys recorded in the tab aren't the window's (#583).
+        app.view.recording_keys = area != null and app.settings.shortcuts.recording();
+        if (out.keymap_wrote) try app.reloadKeys();
         if (out.move) {
             if (area != null) {
                 // Into a window of its own: the tab closes.
@@ -3391,6 +3399,8 @@ test {
     _ = @import("text_commands.zig");
     _ = @import("Document.zig");
     _ = @import("keymap.zig");
+    _ = @import("keymap_file.zig");
+    _ = @import("shortcuts_page.zig");
     _ = @import("regex/class.zig");
     _ = @import("regex/syntax.zig");
     _ = @import("regex/compile.zig");

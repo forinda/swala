@@ -38,6 +38,7 @@ Ctrl+K Ctrl+F	format_selection
 Ctrl+K Ctrl+H	toggle_output
 Ctrl+K Ctrl+I	show_hover
 Ctrl+K Ctrl+O	open_folder
+Ctrl+K Ctrl+S	open_keyboard_shortcuts
 Ctrl+K Ctrl+T	select_theme
 Ctrl+K Ctrl+W	close_all_tabs
 Ctrl+K Enter	keep_open
@@ -195,6 +196,7 @@ shortcut open_file	Ctrl+O
 shortcut open_file_from_diff	Ctrl+K O
 shortcut open_find	Ctrl+F
 shortcut open_folder	Ctrl+K Ctrl+O
+shortcut open_keyboard_shortcuts	Ctrl+K Ctrl+S
 shortcut open_palette	Ctrl+Shift+P
 shortcut open_project_search	Ctrl+Shift+F
 shortcut open_replace	Ctrl+H

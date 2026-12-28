@@ -63,6 +63,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Grave` (Ctrl+\`) | Show the terminal and give it the keys, a terminal opened if none is; again, hide it (`toggle_terminal`) |
 | `Ctrl+Shift+Grave` | Open another terminal (`new_terminal`) |
 | `Ctrl+Comma` | The Settings tab (`open_settings`) |
+| `Ctrl+K Ctrl+S` | The settings at Keyboard Shortcuts (`open_keyboard_shortcuts`) |
 | `Ctrl+Tab` | The file used before the one shown; held, each Tab one further back (`switch_tab`) |
 | `Ctrl+Shift+Tab` | The same from the other end: the file used longest ago (`switch_tab_back`) |
 | `Ctrl+PageDown`, `Ctrl+PageUp` | The next or previous tab in the strip (`next_tab`, `previous_tab`) |
@@ -189,7 +190,7 @@ registers other than `+`, visual block.
 one from below. A key is strokes
 joined by `+` (`ctrl`, `shift`, `alt`, `super`), a chord strokes separated by a space. The value is a command with
 its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace`, `open_palette`,
-`open_project_search`, `go_to_definition`, `peek_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_line`, `pipe_selections`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel`, `toggle_maximized_panel`, `move_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `open_file_from_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `insert_snippet`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `select_theme`, `select_font`, `select_ui_font`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `close_saved_tabs`, `keep_open`, `toggle_pin_tab`, `reveal_in_explorer`, `copy_breadcrumbs_path`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `new_window`, `open_folder_in_new_window`, `toggle_explorer`, `toggle_secondary_side_bar`, `toggle_activity_bar`, `toggle_status_bar`, `toggle_menu_bar`, `toggle_tabs`, `toggle_title_buttons`, `toggle_customize_button`, `toggle_editor_title_actions`, `toggle_explorer_tools`, `toggle_scm_counts`, `customize_layout`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `reveal_in_file_manager`, `open_in_terminal`, `find_in_folder`, `open_changes`, `mention_in_composer`, `cut_file`, `copy_file`, `paste_file`, `copy_path`, `copy_relative_path`, `rename_file`, `delete_file`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
+`open_project_search`, `go_to_definition`, `peek_definition`, `show_hover`, `find_references`, `rename_symbol`, `code_actions`, `trigger_signature_help`, `go_to_line`, `pipe_selections`, `go_to_symbol`, `go_to_workspace_symbol`, `toggle_outline`, `format_document`, `format_selection`, `toggle_problems`, `toggle_output`, `toggle_terminal`, `new_terminal`, `new_terminal_with_profile`, `kill_terminal`, `toggle_panel`, `toggle_maximized_panel`, `move_panel`, `focus_problems`, `focus_explorer`, `zoom_in`, `zoom_out`, `zoom_reset`, `window_zoom_in`, `window_zoom_out`, `window_zoom_reset`, `next_change`, `previous_change`, `show_change`, `open_diff`, `open_file_from_diff`, `revert_change`, `revert_file`, `review_changes`, `stage_change`, `unstage_change`, `stage_file`, `unstage_file`, `split_editor`, `markdown_preview`, `markdown_preview_toggle`, `rebase_list_toggle`, `rebase_onto`, `trigger_completion`, `insert_snippet`, `focus_group_1`, `focus_group_2`, `focus_group_3`, `focus_group_4`, `toggle_tab_moves_focus`, `toggle_conceal`, `show_accessibility_help`, `open_settings`, `open_keyboard_shortcuts`, `select_theme`, `select_font`, `select_ui_font`, `reload_plugins`, `next_tab`, `previous_tab`, `close_tab`, `close_other_tabs`, `close_tabs_to_right`, `close_all_tabs`, `close_saved_tabs`, `keep_open`, `toggle_pin_tab`, `reveal_in_explorer`, `copy_breadcrumbs_path`, `switch_tab`, `switch_tab_back`, `reopen_closed_tab`, `quick_open`, `new_file`, `open_file`, `open_folder`, `new_window`, `open_folder_in_new_window`, `toggle_explorer`, `toggle_secondary_side_bar`, `toggle_activity_bar`, `toggle_status_bar`, `toggle_menu_bar`, `toggle_tabs`, `toggle_title_buttons`, `toggle_customize_button`, `toggle_editor_title_actions`, `toggle_explorer_tools`, `toggle_scm_counts`, `customize_layout`, `new_file_in_explorer`, `new_folder_in_explorer`, `refresh_explorer`, `collapse_explorer`, `reveal_in_file_manager`, `open_in_terminal`, `find_in_folder`, `open_changes`, `mention_in_composer`, `cut_file`, `copy_file`, `paste_file`, `copy_path`, `copy_relative_path`, `rename_file`, `delete_file`, `toggle_source_control`, `show_plugins`, `trust_folder`, `restrict_folder`, `show_welcome`, `show_about`, or `null` to unbind:
 
 ```jsonc
 {
@@ -202,5 +203,29 @@ its arguments, one of `save`, `copy`, `cut`, `paste`, `open_find`, `open_replace
 
 Bad keys, unknown commands and wrong arguments are reported in the log and left out; so is a binding that can never
 run (`ctrl+k` alone with `ctrl+k ctrl+c` bound).
+
+### Keyboard Shortcuts
+
+The settings' Keyboard Shortcuts page (`Ctrl+K Ctrl+S`, `open_keyboard_shortcuts`) lists every action a key can
+run, with its keys and where they come from ("built in", "from your keymap.json", "set for this machine"), and edits
+your `keymap.json` for you, its comments and other bindings kept:
+
+- **Search** by name or keys (`ctrl+s`), or press **Record Keys** and the keys themselves: they're put in quotes
+  (`"Ctrl+S"`), which finds those keys exactly and chords starting with them. `@conflicts` shows only bindings that
+  may not do what they say, `@source:user` (or `machine`, `shipped`, `builtin`) those from one place.
+- **Add Keys…** or **Change Keys…** (Enter or a double click on a row) records up to four strokes: Enter keeps
+  them, Escape cancels. A key already bound, keys sharing a start with another binding (the shorter would wait for
+  the longer), or one the desktop usually takes (GNOME's and KDE's own) is said while you record. The old keys go:
+  taken out of your file when only you bound them, else set to `null`.
+- **Remove** (or Delete on a row) takes the keys away the same way; the row stays, "removed in your keymap.json",
+  and **Reset** brings them back. Reset takes your binding out, so what's below it (the preset's, a machine's)
+  applies again.
+- Nothing can be changed there on the Folder tab, without a folder for your settings, or while your keymap.json
+  can't be read: the page says which.
+- A row marked "Waits for a longer chord" never runs alone (`ctrl+k` with `ctrl+k ctrl+c` bound); "Replaces …" names
+  the preset's action it took the keys from.
+
+Enter, Escape and Tab can't be recorded there (they keep, cancel and move the focus): bind them in `keymap.json`.
+Bindings with arguments (`{ "insert": … }`, `set_option`) are removed or reset there and changed in the file.
 
 There's no EditorConfig support yet.
