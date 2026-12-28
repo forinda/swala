@@ -10,6 +10,14 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-28
+
+### Fixed
+
+- **lsp:** each missing server's install notice shown in turn, and two programs of one name told apart ([#602](https://github.com/forinda/swala/pull/602))
+- **lsp:** a server that isn't installed is said once a run, not again each time a plugin is turned on or off ([#600](https://github.com/forinda/swala/pull/600))
+- **lsp:** a language server that isn't installed is said without forking: no zombie left per try ([#597](https://github.com/forinda/swala/pull/597))
+
 ## [0.10.0] - 2026-12-28
 
 ### Added
@@ -480,7 +488,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/forinda/swala/releases/tag/v0.10.1
 [0.10.0]: https://github.com/forinda/swala/releases/tag/v0.10.0
 [0.9.0]: https://github.com/forinda/swala/releases/tag/v0.9.0
 [0.8.0]: https://github.com/forinda/swala/releases/tag/v0.8.0
