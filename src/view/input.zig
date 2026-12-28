@@ -736,7 +736,7 @@ pub fn openProjectFile(v: *View, f: *zui.Ui.Frame, rel: []const u8) !bool {
 /// View › Explorer (the `toggle_explorer` command): the side bar shown,
 /// the tree read again, or hidden.
 pub fn toggleExplorer(v: *View) Editor.Error!void {
-    if (!v.explorer.shown and !v.hasProject()) return;
+    // No folder: shown on its Open Folder page (`explorer_empty`).
     // The Source Control view in its place: the explorer instead.
     if (v.scm.shown) {
         v.scm.shown = false;

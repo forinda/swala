@@ -36,3 +36,22 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
     }
     return choice;
 }
+
+/// The explorer with no folder open: what it's for and Open Folder (as
+/// VS Code's). Returns whether Open Folder was pressed.
+pub fn explorer(f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
+    const c = f.theme.colors;
+    const s = f.scale;
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = c.surface } });
+    try f.beginNode(.{ .role = .region, .label = "Explorer", .bounds = rect });
+    defer f.endNode();
+    const pad = @round(12 * s);
+    const line = @round(24 * s);
+    const w = @max(0, rect.w - 2 * pad);
+    var y = rect.y + pad;
+    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = y, .w = w, .h = line }, "No folder open", .{});
+    y += line;
+    try zui.widgets.label(f, .{ .x = rect.x + pad, .y = y, .w = w, .h = line }, "Open one to see its files here.", .{ .color = c.text_muted });
+    y += line + @round(8 * s);
+    return zui.widgets.button(f, @src(), .{ .x = rect.x + pad, .y = y, .w = @min(w, @round(160 * s)), .h = @round(28 * s) }, "Open Folder", .{});
+}

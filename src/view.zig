@@ -315,6 +315,9 @@ pub const View = struct {
     backups: @import("hot_exit.zig").Backups = .{},
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
+    /// The side view the title row's Toggle Primary Side Bar hid last,
+    /// shown again by it (as VS Code's side bar toggle).
+    side_last: keymap.Action = .toggle_explorer,
     /// A menu showed in the last frame (the menu bar's, a context
     /// menu): Escape is its, not the bars' and panels' behind it.
     menu_up: bool = false,
@@ -1955,23 +1958,30 @@ pub const View = struct {
                 if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
             };
         } else if (side) |r| {
-            if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
-                if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
-            }
-            if (v.explorer.shown) {
-                const fm = @import("view/file_menu.zig");
-                try fm.explorer(v, f, r);
-                try @import("view/dropping.zig").explorer(v, f, r);
-                // Rename's field submitted (#531): done, or why not under it.
-                if (v.explorer.rename_wanted) |w| {
-                    v.explorer.rename_wanted = null;
-                    if (try fm.renamed(v, w.from, w.name)) |why| {
-                        if (v.explorer.naming) |*n| n.why = why;
-                    } else {
-                        v.explorer.cancelNew(v.editor.gpa);
-                        // Enter's: the tree again; the focus gone elsewhere
-                        // stays there (#568 review).
-                        if (!w.left) v.explorer.focus_list = true;
+            if (v.project.root.len == 0) {
+                if (try @import("view/empty_page.zig").explorer(f, r)) {
+                    v.menu_action = .open_folder;
+                    f.redrawIn(0);
+                }
+            } else {
+                if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
+                    if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
+                }
+                if (v.explorer.shown) {
+                    const fm = @import("view/file_menu.zig");
+                    try fm.explorer(v, f, r);
+                    try @import("view/dropping.zig").explorer(v, f, r);
+                    // Rename's field submitted (#531): done, or why not under it.
+                    if (v.explorer.rename_wanted) |w| {
+                        v.explorer.rename_wanted = null;
+                        if (try fm.renamed(v, w.from, w.name)) |why| {
+                            if (v.explorer.naming) |*n| n.why = why;
+                        } else {
+                            v.explorer.cancelNew(v.editor.gpa);
+                            // Enter's: the tree again; the focus gone elsewhere
+                            // stays there (#568 review).
+                            if (!w.left) v.explorer.focus_list = true;
+                        }
                     }
                 }
             }
