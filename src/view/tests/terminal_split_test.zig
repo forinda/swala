@@ -496,8 +496,14 @@ test "split terminal (#593 review): a button held in a split whose program has t
     // release in a '#'.
     h.w.inject(.{ .text = .init("printf 'R\\033[?1000h'; cat -v") });
     h.key(.enter, .{});
-    try waitIn(&h, 0, "R");
-    for (0..20) |_| try h.frame();
+    // Until the program has asked for the mouse ("R" alone is in the
+    // echoed command too).
+    var waited: usize = 0;
+    while (!h.view.terminals.list.items[0].screen.mouseWanted()) : (waited += 5) {
+        if (waited > 5000) return error.TestNoMouseMode;
+        try h.frame();
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
     var buf: [8]zui.semantics.Node = undefined;
     const a = splits(&h, &buf)[0].bounds;
     const at: zui.Event.Point = .{ .x = a.x + a.w / 2, .y = a.y + a.h / 2 };
