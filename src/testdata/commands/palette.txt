@@ -42,6 +42,8 @@ focus_group_1	Focus First Editor Group
 focus_group_2	Focus Second Editor Group
 focus_group_3	Focus Third Editor Group
 focus_group_4	Focus Fourth Editor Group
+focus_next_terminal_split	Terminal: Focus Next Split
+focus_previous_terminal_split	Terminal: Focus Previous Split
 focus_problems	Focus Problems
 force_push	Git: Push (Force with Lease)
 format_document	Format Document
@@ -154,6 +156,7 @@ sort_selections	Sort Selections
 split_editor	Split Editor
 split_lines	Split Selections into Lines
 split_selections	Split Selections
+split_terminal	Terminal: Split Terminal
 stage_change	Stage Change
 stage_file	Stage File
 start_debugging	Start Debugging…

@@ -120,6 +120,17 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
             }
         }
         if (e == .pointer_button and !e.pointer_button.pressed and e.pointer_button.button == .left and v.terminals.drag != null) try v.terminals.release(f);
+        // An event for another split of the shown tab (#585): that split
+        // takes the keys first, so it's the grid from here on.
+        // The wheel over one scrolls it and leaves the keys where they are.
+        // ponytail: a program there that took the mouse doesn't get it.
+        if (v.terminals.grid_id != .none and f.targets.len == f.events.len and f.targets[ei] != v.terminals.grid_id) if (v.terminals.splitOf(f.targets[ei])) |i| {
+            if (e == .scroll) {
+                v.terminals.list.items[i].screen.scroll(@intFromFloat(@round(e.scroll.steps_y * 3)));
+                continue;
+            }
+            v.terminals.focusSplit(i);
+        };
         // Right presses go to the grid's context region (`right_id`).
         const on_term = v.terminals.grid_id != .none and f.targets.len == f.events.len and (f.targets[ei] == v.terminals.grid_id or (v.terminals.right_id != .none and f.targets[ei] == v.terminals.right_id));
         // A clipboard read answered goes to what asked, wherever the
@@ -161,6 +172,19 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     took = true;
                     continue;
                 }
+                // Alt+Left/Right move between a split tab's terminals
+                // (#585), as VS Code; elsewhere they're the shell's.
+                // ponytail: not rebindable until the keymap has a
+                // terminal context (a when clause).
+                if (k.mods.alt and !k.mods.ctrl and !k.mods.shift and !k.mods.super and (k.sym == .left or k.sym == .right) and v.keymap.pending.len == 0) {
+                    if (v.terminals.stepSplit(k.sym == .left)) {
+                        // What comes after this key this frame is the
+                        // new split's too.
+                        f.focusAfter(v.terminals.current().?.id, ei);
+                        took = true;
+                        continue;
+                    }
+                }
                 // Strokes held for a chord before this key: the shell's
                 // if it comes to nothing of swala's.
                 const held = v.keymap.pending;
@@ -185,7 +209,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                         // (one alone: the panel's, #369).
                         if (a == .next_tab or a == .previous_tab) {
                             v.keymap.reset();
-                            if (v.terminals.list.items.len > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
+                            if (v.terminals.tabCount() > 1) v.terminals.cycle(a == .previous_tab) else @import("dock.zig").cycleFrom(v, f, a == .previous_tab, ei);
                             continue;
                         }
                         // The terminal's own zoom (#398), not the text's.
@@ -1644,6 +1668,9 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
             .terminal => {},
         }
         if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
+        // The menu's Split Terminal shows its bound keys.
+        var sb: [64]u8 = undefined;
+        v.terminals.split_keys = try f.arena.dupe(u8, v.keymap.shortcut(&sb, "split_terminal") orelse "");
         try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
         if (v.terminals.menu_paste) {
             v.terminals.menu_paste = false;
@@ -1741,7 +1768,7 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
 /// order: side bar, editor, panel, status bar; null with only one.
 // ponytail: a region gets its main control, not the one focused last in it.
 pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id, back: bool) ?zui.Id {
-    var ids: [16]zui.Id = undefined;
+    var ids: [32]zui.Id = undefined;
     var n: usize = 0;
     // The panel on the left (#495) comes before the editor, as drawn.
     const dock_first = v.dock.position == .left;
@@ -1811,10 +1838,11 @@ fn dockIds(v: *View, ids: []zui.Id, start: usize) usize {
         ids[n] = v.problems.list_id;
         n += 1;
     }
-    if (v.terminals.grid_id != .none) {
-        ids[n] = v.terminals.grid_id;
+    // Each split of the shown tab (#585), left to right.
+    if (v.terminals.grid_id != .none) for (v.terminals.list.items) |t| if (t.id != .none and n < ids.len) {
+        ids[n] = t.id;
         n += 1;
-    }
+    };
     return n;
 }
 

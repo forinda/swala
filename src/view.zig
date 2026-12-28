@@ -1542,6 +1542,22 @@ pub const View = struct {
         dock.sync(v);
     }
 
+    /// `split_terminal` (#585): another terminal beside the shown one.
+    pub fn splitTerminal(v: *View) Editor.Error!void {
+        v.terminals.openSplit();
+        dock.sync(v);
+    }
+
+    /// `focus_next_terminal_split` (#585).
+    pub fn focusNextTerminalSplit(v: *View) Editor.Error!void {
+        if (v.terminals.stepSplit(false)) v.terminals.focus_grid = true;
+    }
+
+    /// `focus_previous_terminal_split` (#585).
+    pub fn focusPreviousTerminalSplit(v: *View) Editor.Error!void {
+        if (v.terminals.stepSplit(true)) v.terminals.focus_grid = true;
+    }
+
     /// `new_terminal_with_profile` (#311): the profiles in the palette;
     /// the one picked opens in a new terminal.
     pub fn newTerminalWithProfile(v: *View) Editor.Error!void {
@@ -2291,6 +2307,7 @@ test {
     _ = @import("view/tests/text_test.zig");
     _ = @import("view/tests/plugin_panel_test.zig");
     _ = @import("view/tests/terminal_test.zig");
+    _ = @import("view/tests/terminal_split_test.zig");
     _ = @import("view/tests/context_menu_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");

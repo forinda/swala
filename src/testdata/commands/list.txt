@@ -57,6 +57,8 @@
 {"name":"focus_group_2","description":"The keys to the second editor group, if there is one.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"focus_group_3","description":"The keys to the third editor group, if there is one.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"focus_group_4","description":"The keys to the fourth editor group, if there is one.","args":{"type":"object","properties":{},"additionalProperties":false}}
+{"name":"focus_next_terminal_split","description":"Give the keys to the next terminal of the shown split tab, wrapping (Alt+Right over a split tab).","args":{"type":"object","properties":{},"additionalProperties":false}}
+{"name":"focus_previous_terminal_split","description":"Give the keys to the previous terminal of the shown split tab, wrapping (Alt+Left over a split tab).","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"focus_problems","description":"Show the problems panel and give it the keys.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"force_push","description":"Push the branch checked out over the remote's branch, but only if that is still where it was last fetched (as git push --force-with-lease): work pushed by others since is never overwritten.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"format_document","description":"Ask the file's language server to format the file, and apply its edits in one undo step.","args":{"type":"object","properties":{},"additionalProperties":false}}
@@ -199,6 +201,7 @@
 {"name":"split_editor","description":"The shown file in a new editor group right of the active one, which gets the keys; each group has its own tabs, and closing its last tab closes it. At most 4 groups.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"split_lines","description":"One selection per line of each selection, line breaks left out.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"split_selections","description":"Split each selection on the matches of `pattern` (empty: the find query): the pieces between them, empty ones dropped.","args":{"type":"object","properties":{"pattern":{"type":"string"}},"additionalProperties":false}}
+{"name":"split_terminal","description":"Open another terminal beside the shown one in its tab of the dock, running its profile; with none open, the first.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"stage_change","description":"Stage the change at the caret (in Review Changes, the selected row's): the saved file's lines put in git's index.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"stage_file","description":"Stage the whole file (in Review Changes, the selected row's) as it is saved.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"start_debugging","description":"Start a launch configuration by `name`: the folder's .swala/launch.json (a trusted folder only), or a plugin's default for the shown file's language. None: the only one, else a list to pick from, the one started last first. The person's alone: it runs programs.","args":{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}}
