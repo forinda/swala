@@ -1488,7 +1488,16 @@ fn downloadOf(a: std.mem.Allocator, path: []const u8, name: []const u8, v: std.j
         }
         with = list;
     }
-    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program, .whole = whole, .with = with };
+    // #603: the version it pins, leading its install folder's name.
+    var version: []const u8 = "";
+    if (o.get("version")) |vv| {
+        if (vv != .string or !@import("lsp/installs.zig").validVersion(vv.string)) {
+            warn(bad, .{ path, name, sys, "version isn't 1 to 40 of A-Z, a-z, 0-9, ., _, +, - (not starting with .)" });
+            return null;
+        }
+        version = vv.string;
+    }
+    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program, .whole = whole, .with = with, .version = version };
 }
 
 /// One of a download's `with` (#359), checked; null when it isn't one.
@@ -2029,7 +2038,7 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
             };
             var p = try parse(a, text, id, path, source, swala_version) orelse continue;
             p.grammars = try readQueries(a, io, p.grammars);
-            if (source == .distribution) p.language_servers = try ownDownloads(a, p, places);
+            p.language_servers = try ownHomes(a, io, p, places);
             try seen.put(a, id, {});
             try found.append(a, p);
         }
@@ -2150,19 +2159,52 @@ pub fn roots(a: std.mem.Allocator, places: layers.Places) error{OutOfMemory}![]c
     return list.items;
 }
 
-/// A distribution's plugin (#105) lives where the user can't write: its
-/// servers' downloads go in the user's `swala/servers/<id>/bin/` beside
-/// the plugins folder instead of its own `bin/`.
-fn ownDownloads(a: std.mem.Allocator, p: Plugin, places: layers.Places) error{OutOfMemory}![]const Server {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const user = userRoot(&buf, places) orelse return p.language_servers;
-    const data = std.fs.path.dirname(user) orelse return p.language_servers;
+/// Where each server's download lives (#603): not in the plugin's folder
+/// (a distribution's is the user's to read, not write; an update replaces
+/// a user's) but `<data>/swala/servers/<id>/<program>/<version>/`, the
+/// version `current` names, else the one its pins name (where a download
+/// goes; a catalog's: under `.none`, none yet). Today's `bin/` moved there
+/// once (`installs.migrate`). With no data folder, or a program named
+/// `bin` or starting with `.`, the download is left out.
+fn ownHomes(a: std.mem.Allocator, io: Io, p: Plugin, places: layers.Places) error{OutOfMemory}![]const Server {
+    const installs = @import("lsp/installs.zig");
     const own = try std.fmt.allocPrint(a, "{s}/bin/", .{p.path});
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const data: ?[]const u8 = if (userRoot(&buf, places)) |u| std.fs.path.dirname(u) else null;
     const out = try a.dupe(Server, p.language_servers);
     for (out) |*s| {
-        if (s.download == null or !std.mem.startsWith(u8, s.command[0], own)) continue;
+        const d = s.download orelse continue;
+        if (!std.mem.startsWith(u8, s.command[0], own)) continue;
+        const n = s.command[0][own.len..];
+        const root = data orelse {
+            s.download = null; // nowhere to put it: its install hint said
+            continue;
+        };
+        if (std.mem.eql(u8, n, "bin") or n[0] == '.') {
+            warn("{s}: server {s}: a program named {s} can't be downloaded; left out", .{ p.path, s.name, n });
+            s.download = null;
+            continue;
+        }
+        // ponytail: keyed by plugin id alone, so a plugin replacing
+        // another of the same id (a user's over a distribution's, another
+        // index's) finds its `current` and runs it until it updates to its
+        // own pin; key by source and index once plugins say where they're
+        // from (#611).
+        var hb: [std.fs.max_path_bytes]u8 = undefined;
+        const home = std.fmt.bufPrint(&hb, "{s}/servers/{s}/{s}", .{ root, p.id, n }) catch continue;
+        var vb: [installs.max_name]u8 = undefined;
+        const want: ?[]const u8 = if (d.catalog != null) null else installs.versionName(&vb, d);
+        var lb: [std.fs.max_path_bytes]u8 = undefined;
+        const legacy = (if (p.source == .distribution) std.fmt.bufPrint(&lb, "{s}/servers/{s}/bin", .{ root, p.id }) else std.fmt.bufPrint(&lb, "{s}/bin", .{p.path})) catch continue;
+        installs.migrate(io, legacy, home, n, want orelse "migrated");
+        if (Io.Dir.cwd().openDir(io, home, .{ .iterate = true })) |dir_| {
+            var dir = dir_;
+            defer dir.close(io);
+            installs.tidyHome(io, dir, @import("syntax/crash.zig").procAlive);
+        } else |_| {}
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
         const cmd = try a.dupe([]const u8, s.command);
-        cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/{s}/bin/{s}", .{ data, p.id, s.command[0][own.len..] });
+        cmd[0] = try a.dupe(u8, installs.program(&pb, io, home, n, want) catch continue);
         s.command = cmd;
     }
     return out;
@@ -3581,14 +3623,59 @@ test "built-in plugins (#105): a distribution's plugin downloads its servers int
     defer set.deinit();
     const p = set.get("typescript").?;
     try testing.expectEqual(.distribution, p.source);
-    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/bin/typescript-language-server", .{home});
-    defer testing.allocator.free(want);
-    if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
+    // #603: in its version's folder, the one its pins name.
+    if (@import("lsp/download.zig").system != null) {
+        var vb: [64]u8 = undefined;
+        const v = @import("lsp/installs.zig").versionName(&vb, p.language_servers[0].download.?);
+        const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/typescript-language-server/{s}/typescript-language-server", .{ home, v });
+        defer testing.allocator.free(want);
+        try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
+    }
     // #359: TypeScript downloaded with it, every server its fallback.
     if (@import("lsp/download.zig").system != null) for (p.language_servers[0..4]) |s| {
         try testing.expectEqualStrings("typescript", s.download.?.with[0].name);
         try testing.expectEqualStrings("${download:typescript}/lib/tsserver.js", s.settings.?.object.get("tsserver").?.object.get("fallbackPath").?.string);
     };
+}
+
+test "servers by version (#603): a user's plugin's download in the servers folder too, its old bin/ moved there once; no data folder, no download" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf).?;
+    const sum: [64]u8 = @splat('a');
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "ra", "language": "rust", "file_types": [".rs"], "command": ["rust-analyzer"],
+        \\    "download": {{ "{s}": {{ "url": "https://x/ra.gz", "sha256": "{s}", "size": 10, "format": "gz", "version": "2025-01-06" }} }} }} ] }} }}
+    , .{ sys, &sum });
+    defer testing.allocator.free(manifest);
+    try tmp.dir.createDirPath(io, "home/swala/plugins/rust/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/rust/plugin.json", .data = manifest });
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/rust/bin/rust-analyzer", .data = "old" });
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, io, .{ .xdg_data_home = home }, "0.5.0");
+    defer set.deinit();
+    const s = set.get("rust").?.language_servers[0];
+    try testing.expectEqualStrings("2025-01-06", s.download.?.version);
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/rust/rust-analyzer/2025-01-06-aaaaaaaaaaaa/rust-analyzer", .{home});
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(want, s.command[0]);
+    var rb: [8]u8 = undefined;
+    try testing.expectEqualStrings("old", try Io.Dir.cwd().readFile(io, want, &rb)); // moved, not downloaded again
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "home/swala/plugins/rust/bin", .{}));
+    // No data folder: nowhere to put a download.
+    var none = try scan(testing.allocator, io, .{ .xdg_data_dirs = home }, "0.5.0");
+    defer none.deinit();
+    try testing.expectEqual(null, none.get("rust").?.language_servers[0].download);
 }
 
 test "a manifest's settings (#298 review): a setting's warning names its plugin's folder; an integer's bounds compared as integers" {

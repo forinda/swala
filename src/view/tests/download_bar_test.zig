@@ -21,6 +21,24 @@ fn sha256Of(bytes: []const u8) [32]u8 {
 
 /// A rig with a plugin's Rust server (in `<tmp>/rust/bin/ra`, not there)
 /// that downloads, `b.rs` shown.
+/// `sv`'s download `file` in its partial folder (#603), written.
+fn putDownload(r: *LspRig, sv: *const @import("../../lsp/Servers.zig").Server, file: []const u8, data: []const u8) !void {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    var gb: [std.fs.max_path_bytes]u8 = undefined;
+    const partial = (bar.pathsFor(&r.view, sv, &pb, &gb) orelse return error.TestNoTarget)[0];
+    try std.Io.Dir.cwd().createDirPath(testing.io, partial);
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&fb, "{s}/{s}", .{ partial, file }), .data = data });
+}
+
+/// Where `sv`'s `file` is once installed (#603), relative to its program.
+fn installed(r: *LspRig, sv: *const @import("../../lsp/Servers.zig").Server, buf: []u8, file: []const u8) ![]const u8 {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    var gb: [std.fs.max_path_bytes]u8 = undefined;
+    const prog = (bar.pathsFor(&r.view, sv, &pb, &gb) orelse return error.TestNoTarget)[1];
+    return std.fmt.bufPrint(buf, "{s}/{s}", .{ std.fs.path.dirname(prog).?, file });
+}
+
 fn rig(r: *LspRig, servers: *[1]LanguageServer) !void {
     try r.init("x\n");
     var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -30,6 +48,7 @@ fn rig(r: *LspRig, servers: *[1]LanguageServer) !void {
     cmd[0] = try std.fmt.allocPrint(a, "{s}/rust/bin/ra", .{root});
     servers.* = .{.{ .language = "rust", .command = cmd, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://127.0.0.1:1/ra.gz", .sha256 = @splat(0), .size = 18_000_000, .format = .gz } }};
     r.config.language_servers = servers;
+    r.config.download_servers = false; // #599: these test the bar asking first
     r.fake.fail = error.NotFound;
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.rs", .data = "fn main() {}\n" });
     _ = try r.view.openFile("b.rs");
@@ -65,10 +84,9 @@ test "#99: a download's answer: the program put in place, executable, and the se
     try rig(&r, &servers);
     defer r.deinit();
     const sv = r.servers.offer().?;
-    try r.tmp.dir.createDirPath(testing.io, "rust/bin");
     // Not gzip: said, and offered again.
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = "not a gzip stream at all" });
     sv.download.?.sha256 = sha256Of("not a gzip stream at all");
+    try putDownload(&r, sv, ".ra.download", "not a gzip stream at all");
     r.view.server_download.server = sv;
     r.view.server_download.id = 7;
     const ok: zui.Ui.Downloaded = .{ .id = 7, .result = .{ .status = 200, .size = 1, .sha256 = @splat(0), .resumed = 0, .url = "" } };
@@ -79,13 +97,16 @@ test "#99: a download's answer: the program put in place, executable, and the se
     // A good one: installed and started.
     const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
     defer testing.allocator.free(gz);
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = gz });
     sv.download.?.sha256 = sha256Of(gz);
+    try putDownload(&r, sv, ".ra.download", gz);
+    var ib: [std.fs.max_path_bytes]u8 = undefined;
+    const at = try installed(&r, sv, &ib, "ra");
     r.view.server_download.id = 8;
     r.fake.fail = null;
     const launches = r.fake.launches;
     try bar.take(&r.view, &.{.{ .id = 8, .result = ok.result }});
-    const st = try r.tmp.dir.statFile(testing.io, "rust/bin/ra", .{});
+    const st = try std.Io.Dir.cwd().statFile(testing.io, at, .{});
+    try testing.expectEqualStrings(at, sv.argv[0]); // pointed at it
     try testing.expect(st.permissions.toMode() & 0o100 != 0);
     try testing.expect(!sv.wants_download);
     try testing.expectEqual(launches + 1, r.fake.launches);
@@ -104,11 +125,10 @@ test "#99 (#298 review): installed but its launch fails: said apart from the ins
     try rig(&r, &servers);
     defer r.deinit();
     const sv = r.servers.offer().?;
-    try r.tmp.dir.createDirPath(testing.io, "rust/bin");
     const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
     defer testing.allocator.free(gz);
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = gz });
     sv.download.?.sha256 = sha256Of(gz);
+    try putDownload(&r, sv, ".ra.download", gz);
     r.view.server_download.server = sv;
     r.view.server_download.id = 8;
     r.fake.fail = error.Failed; // e.g. a filesystem mounted noexec
@@ -187,6 +207,7 @@ fn zigRig(r: *LspRig, servers: *[1]LanguageServer) !void {
     cmd[0] = try std.fmt.allocPrint(a, "{s}/zig/bin/zls", .{root});
     servers.* = .{.{ .language = "zig", .command = cmd, .file_types = &.{".zig"}, .plugin = "zig", .download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .catalog = .zigtools } }};
     r.config.language_servers = servers;
+    r.config.download_servers = false; // the bar asking first
     r.fake.fail = error.NotFound;
     // The rig's own text started the built-in zls: gone with the folder.
     try r.servers.setRoot(null, r.servers.root);
@@ -254,19 +275,24 @@ test "#263: a catalog's server offered without a size; its answer, the signature
         try testing.expect(std.mem.endsWith(u8, net.url(), ".tar.xz"));
         try testing.expectEqual(sha256Of(tarball), net.sha.?);
         // The build in.
-        try r.tmp.dir.createDirPath(testing.io, "zig/bin");
-        try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zig/bin/.zls.download", .data = tarball });
+        try putDownload(&r, sv, ".zls.download", tarball);
+        var ib: [std.fs.max_path_bytes]u8 = undefined;
+        const zls_at = try installed(&r, sv, &ib, "zls");
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        var gb: [std.fs.max_path_bytes]u8 = undefined;
+        var pdb: [std.fs.max_path_bytes]u8 = undefined;
+        const part_dl = try std.fmt.bufPrint(&pdb, "{s}/.zls.download", .{bar.pathsFor(&r.view, sv, &pb, &gb).?[0]});
         const done: zui.Ui.Downloaded = .{ .id = s.id.?, .result = .{ .status = 200, .size = tarball.len, .sha256 = net.sha.?, .resumed = 0, .url = "" } };
         r.fake.fail = if (good) null else error.NotFound;
         try bar.take(&r.view, &.{done});
         if (good) {
-            const zls = try r.tmp.dir.readFileAlloc(testing.io, "zig/bin/zls", testing.allocator, .limited(1024));
+            const zls = try std.Io.Dir.cwd().readFileAlloc(testing.io, zls_at, testing.allocator, .limited(1024));
             defer testing.allocator.free(zls);
             try testing.expectEqualStrings("#!/bin/sh\necho zls\n", zls);
             try testing.expect(!sv.wants_download);
         } else {
-            try testing.expectError(error.FileNotFound, r.tmp.dir.statFile(testing.io, "zig/bin/zls", .{}));
-            try testing.expectError(error.FileNotFound, r.tmp.dir.statFile(testing.io, "zig/bin/.zls.download", .{}));
+            try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(testing.io, zls_at, .{}));
+            try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(testing.io, part_dl, .{}));
             try testing.expectEqualStrings("its signature doesn't hold under the catalog's key", s.why_buf[0..s.why_len]);
             // Try Again: the catalog asked again (here: no Zig to ask
             // for, said), not the same build with the same signature.
@@ -325,6 +351,7 @@ test "#259: a server whose own copy has no Node to run it offers Node.js; the do
     cmd[0] = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
     var servers: [1]LanguageServer = .{.{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .runtime = .node }};
     r.config.language_servers = &servers;
+    r.config.download_servers = false; // the bar asking first
     r.servers.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.ts", .data = "let x = 1;\n" });
     _ = try r.view.openFile("b.ts");
@@ -541,23 +568,395 @@ test "#359: a server's packages downloaded first, each said, then its program un
     try r.frame();
     // The offer counts both.
     _ = harness.nodeWith(&r.ui, .status, "Download it (22.0 MB)?") orelse return error.TestNotSaid;
+    // Where the scan points a pinned server (#603): its version's folder.
+    {
+        var pb0: [std.fs.max_path_bytes]u8 = undefined;
+        var gb0: [std.fs.max_path_bytes]u8 = undefined;
+        const prog = bar.pathsFor(&r.view, sv, &pb0, &gb0).?[1];
+        const new = try testing.allocator.dupe(u8, prog);
+        r.servers.gpa.free(sv.argv[0]);
+        sv.argv[0] = new;
+    }
     var net: Net = .{};
     try bar.begin(&r.view, &net, sv);
     try testing.expectEqualStrings("https://registry.example/typescript.tgz", net.url());
-    try r.tmp.dir.createDirPath(testing.io, "rust/bin");
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.with-typescript.download", .data = ts });
+    try putDownload(&r, sv, ".ra.with-typescript.download", ts);
     const ok: zui.Ui.Downloaded = .{ .id = net.next, .result = .{ .status = 200, .size = 1, .sha256 = @splat(0), .resumed = 0, .url = "" } };
     try bar.take(&r.view, &.{ok});
     var buf: [8]u8 = undefined;
-    try testing.expectEqualStrings("ts", try r.tmp.dir.readFile(testing.io, "rust/bin/ra.with/typescript/lib/tsserver.js", &buf));
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    var gb: [std.fs.max_path_bytes]u8 = undefined;
+    const partial = bar.pathsFor(&r.view, sv, &pb, &gb).?[0];
+    var tb: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqualStrings("ts", try std.Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&tb, "{s}/ra.with/typescript/lib/tsserver.js", .{partial}), &buf));
     // Then the program, from the next frame.
     try bar.proceed(&r.view, &net);
     try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", net.url());
-    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "rust/bin/.ra.download", .data = ls });
+    try putDownload(&r, sv, ".ra.download", ls);
+    var ib: [std.fs.max_path_bytes]u8 = undefined;
+    const server_js = try installed(&r, sv, &ib, "ra.pkg/lib/server.js");
     r.fake.fail = null;
     const launches = r.fake.launches;
     try bar.take(&r.view, &.{.{ .id = net.next, .result = ok.result }});
-    try testing.expectEqualStrings("s", try r.tmp.dir.readFile(testing.io, "rust/bin/ra.pkg/lib/server.js", &buf));
+    try testing.expectEqualStrings("s", try std.Io.Dir.cwd().readFile(testing.io, server_js, &buf));
     try testing.expect(!sv.wants_download);
     try testing.expectEqual(launches + 1, r.fake.launches);
+}
+
+test "#603: a server running an older version than its plugin pins is marked in use and offered the update, installed beside it for the next start" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    // v1 installed and current; the plugin now pins v2.
+    try r.tmp.dir.createDirPath(testing.io, "servers/rust/ra/v1-000000000000");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "servers/rust/ra/v1-000000000000/ra", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "servers/rust/ra/current", .data = "v1-000000000000\n" });
+    const cmd = try a.alloc([]const u8, 1);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/rust/ra/v1-000000000000/ra", .{root});
+    var servers: [1]LanguageServer = .{.{ .language = "rust", .command = cmd, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://127.0.0.1:1/ra.gz", .sha256 = @splat(0x11), .size = 1_000_000, .format = .gz, .version = "v2" } }};
+    r.config.language_servers = &servers;
+    r.config.download_servers = false; // the bar asking first
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.rs", .data = "fn main() {}\n" });
+    _ = try r.view.openFile("b.rs");
+    try r.frame();
+    try r.frame();
+    const sv = r.servers.offer() orelse return error.TestNotOffered;
+    try testing.expect(sv.wants_update and !sv.wants_download);
+    var mb: [64]u8 = undefined;
+    _ = try r.tmp.dir.statFile(testing.io, try std.fmt.bufPrint(&mb, "servers/rust/ra/v1-000000000000/.in-use-{d}", .{@import("../../lsp/installs.zig").ownPid()}), .{});
+    _ = harness.nodeWith(&r.ui, .status, "ra v2 is out (1.0 MB). Download it?") orelse return error.TestNotSaid;
+    // Downloaded: beside v1, v1 kept while it runs, used from the next start.
+    const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
+    defer testing.allocator.free(gz);
+    sv.download.?.sha256 = sha256Of(gz);
+    try putDownload(&r, sv, ".ra.download", gz);
+    r.view.server_download.server = sv;
+    r.view.server_download.id = 9;
+    try bar.take(&r.view, &.{.{ .id = 9, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    var vb: [64]u8 = undefined;
+    const v2 = @import("../../lsp/installs.zig").versionName(&vb, sv.download.?);
+    var cb: [80]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&cb, "{s}\n", .{v2}), try r.tmp.dir.readFile(testing.io, "servers/rust/ra/current", &cb));
+    _ = try r.tmp.dir.statFile(testing.io, "servers/rust/ra/v1-000000000000/ra", .{});
+    try testing.expect(std.mem.endsWith(u8, sv.argv[0], "/v1-000000000000/ra"));
+    try testing.expect(r.servers.offer() == null);
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .status, "ra v2 is installed; it's used once swala starts again.") orelse return error.TestNotSaid;
+}
+
+/// #599: `rig`'s server, downloaded by itself: no bar, the status bar's
+/// button; tests drive `pump` with their `Net` (`manual`).
+/// The rig's folder made its real path and trusted, as a folder the
+/// person trusted is.
+fn trustRoot(r: *LspRig) !void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    r.view.project.root = try r.arena.allocator().dupe(u8, buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    try r.view.trust.set(r.view.editor.gpa, r.view.project.root, true);
+}
+
+fn autoRig(r: *LspRig, servers: *[1]LanguageServer) !void {
+    try r.init("x\n");
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    const cmd = try a.alloc([]const u8, 1);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/rust/ra/v1-000000000000/ra", .{root});
+    servers.* = .{.{ .language = "rust", .command = cmd, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://127.0.0.1:1/ra.gz", .sha256 = @splat(0), .size = 18_000_000, .format = .gz, .version = "v1" } }};
+    r.config.language_servers = servers;
+    r.view.server_download.manual = true;
+    // Downloads go by themselves only in a folder trusted (#599 review).
+    try trustRoot(r);
+    r.view.status_bar_shown = true;
+    r.fake.fail = error.NotFound;
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.rs", .data = "fn main() {}\n" });
+    _ = try r.view.openFile("b.rs");
+    try r.frame();
+    try r.frame();
+}
+
+test "#599: a plugin server not installed downloads by itself when its file opens: no bar, its progress a status bar button" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    try testing.expect(harness.nodeOf(&r.ui, .button, "Download") == null);
+    try testing.expect(harness.nodeWith(&r.ui, .status, "isn't installed") == null);
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", net.url());
+    try testing.expectEqual(@as([32]u8, @splat(0)), net.sha.?);
+    // Once started, nothing else is.
+    var again: Net = .{};
+    try bar.pump(&r.view, &again);
+    try testing.expectEqual(0, again.url_len);
+    try r.frame();
+    try testing.expect(harness.nodeOf(&r.ui, .button, "Download") == null);
+    const b = harness.nodeWith(&r.ui, .button, "Downloading ra") orelse return error.TestNoButton;
+    try testing.expect(std.mem.indexOf(u8, b.description, "cancel") != null);
+    // In: installed and started, said.
+    const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
+    defer testing.allocator.free(gz);
+    const sv = r.view.server_download.server.?;
+    sv.download.?.sha256 = sha256Of(gz);
+    try putDownload(&r, sv, ".ra.download", gz);
+    r.fake.fail = null;
+    const launches = r.fake.launches;
+    try bar.take(&r.view, &.{.{ .id = net.next, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    try testing.expectEqual(launches + 1, r.fake.launches);
+    try r.frame();
+    try testing.expect(harness.nodeWith(&r.ui, .button, "Downloading ra") == null);
+}
+
+test "#599: Cancel from the status bar: said once with Try Again, not started again until it's pressed" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try r.frame();
+    try r.clickNode(.button, (harness.nodeWith(&r.ui, .button, "Downloading ra") orelse return error.TestNoButton).label);
+    try r.frame();
+    try r.frame();
+    try testing.expect(r.view.server_download.id == null);
+    // Asked for, so not a warning: what it leaves said, Try Again kept.
+    _ = harness.nodeWith(&r.ui, .status, "Stopped downloading ra; rust files have no language server until you try again.") orelse return error.TestNotSaid;
+    _ = harness.nodeOf(&r.ui, .button, "Try Again") orelse return error.TestNoButton;
+    var none: Net = .{};
+    try bar.pump(&r.view, &none);
+    try r.frame();
+    try bar.pump(&r.view, &none);
+    try testing.expectEqual(0, none.url_len);
+    // Try Again: started again.
+    try r.clickNode(.button, "Try Again");
+    try r.frame();
+    var more: Net = .{};
+    try bar.pump(&r.view, &more);
+    try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", more.url());
+}
+
+test "#599: a failure said once and not tried again, past another file and a folder switch; Reload Plugins tries again" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try bar.take(&r.view, &.{.{ .id = net.next, .result = error.Checksum }});
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .alert, "ra couldn't be downloaded: it isn't the file its plugin pins") orelse return error.TestNotSaid;
+    // Another server's news after it doesn't hide it (a11y review).
+    r.view.say(.info, "zls is installed and running.", .{});
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .alert, "ra couldn't be downloaded: it isn't the file its plugin pins") orelse return error.TestNotKept;
+    const said = r.view.notice.serial;
+    var none: Net = .{};
+    for (0..3) |_| {
+        try r.frame();
+        try bar.pump(&r.view, &none);
+    }
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "c.rs", .data = "fn c() {}\n" });
+    _ = try r.view.openFile("c.rs");
+    try r.frame();
+    try bar.pump(&r.view, &none);
+    try r.servers.setRoot(null, r.view.project.root);
+    try r.frame();
+    try r.frame();
+    try bar.pump(&r.view, &none);
+    try testing.expectEqual(0, none.url_len);
+    try testing.expectEqual(said, r.view.notice.serial);
+    bar.retryFailed(&r.view);
+    try r.frame();
+    var more: Net = .{};
+    try bar.pump(&r.view, &more);
+    try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", more.url());
+}
+
+test "#599: a server needing Node, with none new enough, gets swala's own by itself" {
+    const runtime = @import("../../lsp/runtime.zig");
+    if (runtime.node == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "ts/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "ts/bin/tsls", .data = "#!/usr/bin/env node\n", .flags = .{ .permissions = .executable_file } });
+    const cmd = try a.alloc([]const u8, 1);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/ts/bin/tsls", .{root});
+    var servers: [1]LanguageServer = .{.{ .language = "typescript", .command = cmd, .file_types = &.{".ts"}, .plugin = "typescript", .runtime = .node }};
+    r.config.language_servers = &servers;
+    r.view.server_download.manual = true;
+    // Downloads go by themselves only in a folder trusted (#599 review).
+    try trustRoot(&r);
+    r.servers.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.ts", .data = "let x = 1;\n" });
+    _ = try r.view.openFile("b.ts");
+    try r.frame();
+    try r.frame();
+    try testing.expect(harness.nodeWith(&r.ui, .status, "needs Node.js") == null);
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try testing.expectEqualStrings(r.servers.node_download.?.url, net.url());
+}
+
+test "#599: an update its plugin pins downloads by itself beside the one running, used from the next start" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "servers/rust/ra/v1-000000000000");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "servers/rust/ra/v1-000000000000/ra", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "servers/rust/ra/current", .data = "v1-000000000000\n" });
+    const cmd = try a.alloc([]const u8, 1);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/rust/ra/v1-000000000000/ra", .{root});
+    var servers: [1]LanguageServer = .{.{ .language = "rust", .command = cmd, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://127.0.0.1:1/ra2.gz", .sha256 = @splat(0x11), .size = 1_000_000, .format = .gz, .version = "v2" } }};
+    r.config.language_servers = &servers;
+    r.view.server_download.manual = true;
+    // Downloads go by themselves only in a folder trusted (#599 review).
+    try trustRoot(&r);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.rs", .data = "fn main() {}\n" });
+    _ = try r.view.openFile("b.rs");
+    try r.frame();
+    try r.frame();
+    try testing.expect(harness.nodeWith(&r.ui, .status, "is out") == null);
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try testing.expectEqualStrings("https://127.0.0.1:1/ra2.gz", net.url());
+    const sv = r.view.server_download.server.?;
+    const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
+    defer testing.allocator.free(gz);
+    sv.download.?.sha256 = sha256Of(gz);
+    try putDownload(&r, sv, ".ra.download", gz);
+    try bar.take(&r.view, &.{.{ .id = net.next, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    try testing.expect(std.mem.endsWith(u8, sv.argv[0], "/v1-000000000000/ra"));
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .status, "ra v2 is installed; it's used once swala starts again.") orelse return error.TestNotSaid;
+    // Not downloaded again before then (#599 review).
+    var again: Net = .{};
+    try bar.pump(&r.view, &again);
+    try testing.expectEqual(0, again.url_len);
+}
+
+test "#599 review: in a folder not trusted nothing downloads by itself; the bar asks" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    try r.view.trust.set(r.view.editor.gpa, r.view.project.root, false);
+    r.view.server_download.manual = false;
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try testing.expectEqual(0, net.url_len);
+    try r.frame();
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .status, "ra isn't installed") orelse return error.TestNoBar;
+    try testing.expect(harness.nodeWith(&r.ui, .button, "Downloading ra") == null);
+}
+
+test "#599 review: cancel_server_download and retry_server_downloads as commands, for the keys, agents and a hidden status bar" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    const commands = @import("../../commands.zig");
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    _ = try commands.run(&r.view, arena.allocator(), @import("../../Buffer.zig").local, "cancel_server_download", null);
+    try r.frame();
+    try r.frame();
+    try testing.expect(r.view.server_download.id == null);
+    _ = harness.nodeWith(&r.ui, .status, "Stopped downloading ra") orelse return error.TestNotSaid;
+    _ = try commands.run(&r.view, arena.allocator(), @import("../../Buffer.zig").local, "retry_server_downloads", null);
+    var more: Net = .{};
+    try bar.pump(&r.view, &more);
+    try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", more.url());
+}
+
+test "#599 security review: installed but its launch fails: said, not downloaded again by itself" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
+    defer testing.allocator.free(gz);
+    const sv = r.view.server_download.server.?;
+    sv.download.?.sha256 = sha256Of(gz);
+    try putDownload(&r, sv, ".ra.download", gz);
+    // Still failing to launch (a folder mounted noexec, say).
+    try bar.take(&r.view, &.{.{ .id = net.next, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .alert, "ra is installed, but it didn't start") orelse return error.TestNotSaid;
+    for (0..3) |_| {
+        var again: Net = .{};
+        try bar.pump(&r.view, &again);
+        try testing.expectEqual(0, again.url_len);
+        try r.frame();
+    }
+}
+
+test "#599 security review: no folder open, the file's folder not trusted: nothing downloads by itself" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    try r.view.trust.set(r.view.editor.gpa, r.view.project.root, false);
+    const where = try r.arena.allocator().dupe(u8, r.view.project.root);
+    r.view.project.root = "";
+    try r.servers.setRoot(null, where);
+    try r.frame();
+    try r.frame();
+    try testing.expect(r.servers.offer() != null); // it does want one
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try testing.expectEqual(0, net.url_len);
 }

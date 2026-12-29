@@ -35,7 +35,31 @@ pub const commands = [_]Spec{
         .run = simple(View.reloadPlugins),
         .in_fields = true,
     },
+    .{
+        .name = "cancel_server_download",
+        .title = "Plugins: Cancel Language Server Download",
+        .description = "Stop the language server download running by itself (#599): not tried again until retry_server_downloads, Reload Plugins or a restart.",
+        .run = simple(cancelServerDownload),
+        .in_fields = true,
+    },
+    .{
+        .name = "retry_server_downloads",
+        .title = "Plugins: Retry Language Server Downloads",
+        .description = "Try again the language server downloads that failed or were cancelled this run (#599).",
+        .run = simple(retryServerDownloads),
+        .in_fields = true,
+    },
 };
+
+const download_bar = @import("../view/download_bar.zig");
+
+fn cancelServerDownload(v: *View) Error!void {
+    v.server_download.cancel_asked = true;
+}
+
+fn retryServerDownloads(v: *View) Error!void {
+    download_bar.retryFailed(v);
+}
 
 fn listPlugins(v: *View, c: Call) Error!?[]const u8 {
     if (c.args.count() != 0) return error.BadArguments;

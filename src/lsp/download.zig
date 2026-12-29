@@ -57,6 +57,9 @@ pub const Download = struct {
     /// unpacked whole into `bin/<name>.with/<package>/` before the
     /// program is put in place, so a program there means they are too.
     with: []const Package = &.{},
+    /// The version the manifest pins (#603), leading its install
+    /// folder's name (`installs.versionName`); "" for none.
+    version: []const u8 = "",
 };
 
 /// A package a server's download brings with it (#359): TypeScript for
@@ -80,6 +83,8 @@ pub fn copy(gpa: std.mem.Allocator, d: Download) error{OutOfMemory}!Download {
     errdefer gpa.free(out.url);
     out.program = try gpa.dupe(u8, d.program);
     errdefer gpa.free(out.program);
+    out.version = try gpa.dupe(u8, d.version);
+    errdefer gpa.free(out.version);
     const with = try gpa.alloc(Package, d.with.len);
     var n: usize = 0;
     errdefer {
@@ -101,6 +106,7 @@ pub fn copy(gpa: std.mem.Allocator, d: Download) error{OutOfMemory}!Download {
 
 /// Frees what `copy` made.
 pub fn free(gpa: std.mem.Allocator, d: Download) void {
+    gpa.free(d.version);
     for (d.with) |p| {
         gpa.free(p.name);
         gpa.free(p.url);

@@ -165,7 +165,7 @@ fn pidOf(name: []const u8, language: []const u8) ?u32 {
 }
 
 /// Whether process `pid` is running: it has a `/proc` entry (Linux).
-fn procAlive(io: Io, pid: u32) bool {
+pub fn procAlive(io: Io, pid: u32) bool {
     var buf: [32]u8 = undefined;
     const p = std.fmt.bufPrint(&buf, "/proc/{d}", .{pid}) catch return false;
     Io.Dir.cwd().access(io, p, .{}) catch return false;

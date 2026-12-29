@@ -339,6 +339,9 @@ pub const Server = struct {
     /// `declined`: "Not now", for the run.
     wants_download: bool = false,
     declined: bool = false,
+    /// Its own copy runs, but its plugin pins another version (#603): the
+    /// window offers it, downloaded beside the one running.
+    wants_update: bool = false,
     /// Its own copy is there but no Node runs it (#259): the window
     /// offers swala's own (`runtime.node`).
     runtime: ?runtime_.Kind = null,
@@ -967,7 +970,7 @@ pub fn filesChanged(s: *Servers, created: []const []const u8, changed: []const [
 /// A server whose program its plugin can download, not declined (#99):
 /// the window offers it.
 pub fn offer(s: *Servers) ?*Server {
-    for (s.servers.items) |sv| if ((sv.wants_download or sv.wants_runtime) and !sv.declined) return sv;
+    for (s.servers.items) |sv| if ((sv.wants_download or sv.wants_runtime or sv.wants_update) and !sv.declined) return sv;
     return null;
 }
 
@@ -1060,6 +1063,28 @@ pub fn installed(s: *Servers, sv: *Server) bool {
         s.start(x);
     };
     return sv.client.state != .dead or sv.waiting;
+}
+
+/// `sv` and every server waiting for the same program (#603) pointed at
+/// `program` (a catalog's build, installed where it wasn't known before).
+pub fn pointAt(s: *Servers, sv: *Server, program: []const u8) error{OutOfMemory}!void {
+    const was = try s.gpa.dupe(u8, sv.untrusted orelse sv.argv[0]);
+    defer s.gpa.free(was);
+    for (s.servers.items) |x| if (x == sv or std.mem.eql(u8, x.untrusted orelse x.argv[0], was)) {
+        const new = try s.gpa.dupe(u8, program);
+        if (x.untrusted) |u| {
+            if (std.mem.eql(u8, x.argv[0], u)) {
+                const again = try s.gpa.dupe(u8, program);
+                s.gpa.free(x.argv[0]);
+                x.argv[0] = again;
+            }
+            s.gpa.free(u);
+            x.untrusted = new;
+        } else {
+            s.gpa.free(x.argv[0]);
+            x.argv[0] = new;
+        }
+    };
 }
 
 /// Whether `path` is a regular file: a place a server names is opened
@@ -1578,6 +1603,27 @@ fn start(s: *Servers, sv: *Server) void {
     // Mourned when dead, gone at once (EPIPE on `initialize`) too.
     sv.mourned = false;
     if (sv.client.state != .dead) log.info("{s}: started for {s} files", .{ sv.argv[0], sv.language });
+    if (sv.client.state != .dead) s.noteVersion(sv);
+}
+
+/// #603: a downloaded server running from its version folder marks it in
+/// use (kept while it runs), and is offered the version its plugin pins
+/// when that's another.
+fn noteVersion(s: *Servers, sv: *Server) void {
+    const d = sv.download orelse return;
+    if (!sv.tool.bundled or !std.fs.path.isAbsolute(sv.argv[0])) return;
+    const dir = std.fs.path.dirname(sv.argv[0]) orelse return;
+    // Only a program in a version folder its home names `current`.
+    const io = s.files.io;
+    var home = std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(dir) orelse return, .{}) catch return;
+    defer home.close(io);
+    var cb: [128]u8 = undefined;
+    const current = installs.readCurrent(io, home, &cb) orelse return;
+    if (!std.mem.eql(u8, current, std.fs.path.basename(dir))) return;
+    installs.markInUse(io, dir, installs.ownPid());
+    if (d.catalog != null) return;
+    var vb: [installs.max_name]u8 = undefined;
+    sv.wants_update = !std.mem.eql(u8, std.fs.path.basename(dir), installs.versionName(&vb, d));
 }
 
 /// The server for a file, as the status bar shows it (#151).
@@ -2513,6 +2559,7 @@ pub const Set = struct {
 };
 
 const Binary = @import("../config.zig").Binary;
+const installs = @import("installs.zig");
 const runtime_ = @import("runtime.zig");
 pub const Download = @import("download.zig").Download;
 const output_ = @import("../output.zig");
