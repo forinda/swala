@@ -659,7 +659,7 @@ test "#603: a server running an older version than its plugin pins is marked in 
     try testing.expect(std.mem.endsWith(u8, sv.argv[0], "/v1-000000000000/ra"));
     try testing.expect(r.servers.offer() == null);
     try r.frame();
-    _ = harness.nodeWith(&r.ui, .status, "ra v2 is installed; it's used once swala starts again.") orelse return error.TestNotSaid;
+    _ = harness.nodeWith(&r.ui, .status, "ra v2 is installed; it's used the next time the server starts.") orelse return error.TestNotSaid;
 }
 
 /// #599: `rig`'s server, downloaded by itself: no bar, the status bar's
@@ -871,11 +871,18 @@ test "#599: an update its plugin pins downloads by itself beside the one running
     try bar.take(&r.view, &.{.{ .id = net.next, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
     try testing.expect(std.mem.endsWith(u8, sv.argv[0], "/v1-000000000000/ra"));
     try r.frame();
-    _ = harness.nodeWith(&r.ui, .status, "ra v2 is installed; it's used once swala starts again.") orelse return error.TestNotSaid;
+    _ = harness.nodeWith(&r.ui, .status, "ra v2 is installed; it's used the next time the server starts.") orelse return error.TestNotSaid;
     // Not downloaded again before then (#599 review).
     var again: Net = .{};
     try bar.pump(&r.view, &again);
     try testing.expectEqual(0, again.url_len);
+    // The server's next start runs it (#603, #606 review): a restart,
+    // as a crash's, not only swala's next start.
+    try r.view.servers.?.restart(null);
+    try r.frame();
+    const now = r.view.servers.?.servers.items[0];
+    try testing.expect(std.mem.indexOf(u8, now.argv[0], "/v1-000000000000/") == null);
+    try testing.expect(std.mem.endsWith(u8, now.argv[0], "/ra") and std.mem.indexOf(u8, now.argv[0], "/servers/rust/ra/v2") != null);
 }
 
 test "#599 (#606 review): the bar's offer made while downloads asked first starts once they go by themselves" {

@@ -120,7 +120,8 @@ digits>` (only the digits without a `version`), and a file `current` naming the 
 folder of its own first and becomes a version once it's whole, so one cut short never runs. When a plugin update pins
 another version, it's downloaded the same way (or the bar offers it: "rust-analyzer 2025-02-03 is out (18.0 MB).
 Download it?"); it's put beside the
-one running, which keeps going, and is used once swala starts again. Older versions are deleted at the next start
+one running, which keeps going, and is used the next time the server starts (Restart, a restart after it stops, or
+swala's next start; a server with packages, `with`, at swala's next start). Older versions are deleted at the next start
 unless another swala still runs them. A plugin's old `bin/` from before swala 0.11 is moved into a version once.
 
 A Node.js server published on npm whose script needs the files beside it says `"unpack": "all"` with a `tar.gz`:

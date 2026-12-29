@@ -683,8 +683,9 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
             const program = std.fmt.bufPrint(&pb, "{s}/{s}/{s}", .{ home_path, t.version(), t.name }) catch return s.fail("its path is too long", .{});
             if (!std.mem.eql(u8, program, ownOf(sv))) {
                 if (!sv.wants_download) {
-                    // An update beside the one running: used from the next start.
-                    v.say(.info, "{s} {s} is installed; it's used once swala starts again.", .{ t.name, if (t.dl.version.len > 0) t.dl.version else t.version() });
+                    // An update beside the one running: used from the server's
+                    // next start (`Servers.start` follows `current`).
+                    v.say(.info, "{s} {s} is installed; it's used the next time the server starts.", .{ t.name, if (t.dl.version.len > 0) t.dl.version else t.version() });
                     sv.wants_update = false;
                     Servers.decline(sv);
                     return s.reset();

@@ -1493,6 +1493,24 @@ fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.j
     };
 }
 
+/// `sv`'s program moved to its install's `current` version, when that's
+/// another one there. ponytail: not with packages (`with`): their
+/// settings were filled from the old version's folder; those switch at
+/// swala's next start.
+fn followCurrent(s: *Servers, sv: *Server) void {
+    const prog = sv.argv[0];
+    if (!std.fs.path.isAbsolute(prog)) return;
+    const ver = std.fs.path.dirname(prog) orelse return;
+    const home = std.fs.path.dirname(ver) orelse return;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const now = installs.program(&buf, s.files.io, home, std.fs.path.basename(prog), null) catch return;
+    if (std.mem.eql(u8, now, prog) or std.mem.endsWith(u8, std.fs.path.dirname(now) orelse "", "/.none")) return;
+    if (!s.regularFile(now)) return;
+    const copy = s.gpa.dupe(u8, now) catch return;
+    s.gpa.free(sv.argv[0]);
+    sv.argv[0] = copy;
+}
+
 fn start(s: *Servers, sv: *Server) void {
     if (sv.gave_up or sv.client.state != .dead) return;
     if (s.hold) {
@@ -1526,6 +1544,9 @@ fn start(s: *Servers, sv: *Server) void {
         sv.gave_up = true;
         return;
     };
+    // #603 (#606 review): a version committed since its command was
+    // made (an update beside the one that ran) is what this start runs.
+    if (sv.download) |d| if (d.with.len == 0 and sv.untrusted == null and sv.tool.bundled and !sv.tool.explicit) s.followCurrent(sv);
     const own = sv.untrusted orelse sv.argv[0];
     if (sv.download) |d| if (d.with.len > 0 and std.fs.path.isAbsolute(own) and (sv.untrusted != null or sv.tool.bundled and !sv.tool.explicit and s.regularFile(sv.argv[0]) and !s.onPath(sv))) {
         var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
