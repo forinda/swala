@@ -247,18 +247,20 @@ pub fn tidyHome(io: Io, home: Io.Dir, alive: Alive) void {
 /// there, or `home` has a `current` already, does nothing. A step that
 /// fails leaves what's left where it was (logged); `legacy` removed once
 /// empty.
-pub fn migrate(io: Io, legacy: []const u8, home: []const u8, name: []const u8, version: []const u8) void {
-    migrateKeeping(io, legacy, home, name, version, false);
+pub fn migrate(io: Io, legacy: []const u8, home: []const u8, name: []const u8, version: []const u8) bool {
+    return migrateKeeping(io, legacy, home, name, version, false);
 }
 
 /// `migrate`, `keep` leaving the old files where they are (a plugin's
 /// own `bin/`, which its other contributions may name, #606 review).
 /// Copied, then committed, then (not `keep`) deleted: cut short, the
-/// old install still runs.
-pub fn migrateKeeping(io: Io, legacy: []const u8, home: []const u8, name: []const u8, version: []const u8, keep: bool) void {
-    if (!validName(version)) return;
+/// old install still runs. True when it was moved in (`current` names
+/// it); false when nothing was, or it couldn't be (#606 review: the old
+/// one is still the one to run).
+pub fn migrateKeeping(io: Io, legacy: []const u8, home: []const u8, name: []const u8, version: []const u8, keep: bool) bool {
+    if (!validName(version)) return false;
     const cwd = Io.Dir.cwd();
-    var old = cwd.openDir(io, legacy, .{ .follow_symlinks = false }) catch return;
+    var old = cwd.openDir(io, legacy, .{ .follow_symlinks = false }) catch return false;
     defer old.close(io);
     defer if (!keep) cwd.deleteDir(io, legacy) catch {}; // only when empty
     var nb: [256]u8 = undefined;
@@ -267,37 +269,58 @@ pub fn migrateKeeping(io: Io, legacy: []const u8, home: []const u8, name: []cons
         inline for (.{ ".{s}.download", ".{s}.new" }) |fmt| {
             if (std.fmt.bufPrint(&nb, fmt, .{name})) |left| old.deleteFile(io, left) catch {} else |_| {}
         }
-        return;
+        return false;
     };
-    cwd.createDirPath(io, home) catch |e| return log.warn("{s}: {t}; its server stays in {s}", .{ home, e, legacy });
-    var dir = cwd.openDir(io, home, .{ .iterate = true }) catch return;
+    cwd.createDirPath(io, home) catch |e| {
+        log.warn("{s}: {t}; its server stays in {s}", .{ home, e, legacy });
+        return false;
+    };
+    var dir = cwd.openDir(io, home, .{ .iterate = true }) catch return false;
     defer dir.close(io);
-    if (dir.statFile(io, "current", .{ .follow_symlinks = false })) |_| return else |_| {}
+    if (dir.statFile(io, "current", .{ .follow_symlinks = false })) |_| return false else |_| {}
     var pb: [max_name + 32]u8 = undefined;
-    const partial = partialName(&pb, ownPid(), version) catch return;
+    const partial = partialName(&pb, ownPid(), version) catch return false;
     dir.deleteTree(io, partial) catch {};
-    dir.createDir(io, partial, .default_dir) catch |e| return log.warn("{s}/{s}: {t}", .{ home, partial, e });
+    dir.createDir(io, partial, .default_dir) catch |e| {
+        log.warn("{s}/{s}: {t}", .{ home, partial, e });
+        return false;
+    };
     // As they are: `<name>` (a link into `<name>.pkg/` stays good),
     // `<name>.pkg/`, `<name>.with/`; the program last, so a version
     // holding it holds the rest.
     const entries = .{ "{s}.with", "{s}.pkg", "{s}" };
     inline for (entries) |fmt| {
-        const entry = std.fmt.bufPrint(&nb, fmt, .{name}) catch return;
+        const entry = std.fmt.bufPrint(&nb, fmt, .{name}) catch return false;
         if (old.statFile(io, entry, .{ .follow_symlinks = false })) |_| {
             var tb: [max_name + 300]u8 = undefined;
-            const to = std.fmt.bufPrint(&tb, "{s}/{s}", .{ partial, entry }) catch return;
+            const to = std.fmt.bufPrint(&tb, "{s}/{s}", .{ partial, entry }) catch return false;
             @import("../file_ops.zig").copyTree(io, old, entry, dir, to) catch |e| {
                 dir.deleteTree(io, partial) catch {};
-                return log.warn("{s}/{s} not copied: {t}; its server stays there", .{ legacy, entry, e });
+                log.warn("{s}/{s} not copied: {t}; its server stays there", .{ legacy, entry, e });
+                return false;
             };
         } else |_| {}
     }
-    commit(io, dir, partial, version, null, @import("../syntax/crash.zig").procAlive) catch |e| return log.warn("{s}: {t}", .{ home, e });
-    if (keep) return;
+    // Its program there and a file (a link to something left behind,
+    // `bin/real-tool`, doesn't come along, #606 review): else not moved.
+    var gb: [max_name + 300]u8 = undefined;
+    const got = std.fmt.bufPrint(&gb, "{s}/{s}", .{ partial, name }) catch return false;
+    const ok = if (dir.statFile(io, got, .{})) |st| st.kind == .file else |_| false;
+    if (!ok) {
+        dir.deleteTree(io, partial) catch {};
+        log.warn("{s}/{s} doesn't run once copied (a link to what isn't moved?); its server stays there", .{ legacy, name });
+        return false;
+    }
+    commit(io, dir, partial, version, null, @import("../syntax/crash.zig").procAlive) catch |e| {
+        log.warn("{s}: {t}", .{ home, e });
+        return false;
+    };
+    if (keep) return true;
     inline for (entries) |fmt| {
-        const entry = std.fmt.bufPrint(&nb, fmt, .{name}) catch return;
+        const entry = std.fmt.bufPrint(&nb, fmt, .{name}) catch return false;
         old.deleteTree(io, entry) catch {};
     }
+    return true;
 }
 
 /// This process's id (0 where there's none to read).
@@ -497,7 +520,7 @@ test "installs (#603): today's bin/ moved into a version once, its package and p
     try tmp.dir.createDirPath(io, "bin/tsls.with/typescript/lib");
     try tmp.dir.writeFile(io, .{ .sub_path = "bin/tsls.with/typescript/lib/tsserver.js", .data = "ts" });
     try tmp.dir.writeFile(io, .{ .sub_path = "bin/ra", .data = "ra" });
-    migrate(io, legacy, home, "tsls", "v1");
+    _ = migrate(io, legacy, home, "tsls", "v1");
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("cli", try tmp.dir.readFile(io, "servers/ts/tsls/v1/tsls", &buf));
     try testing.expectEqualStrings("ts", try tmp.dir.readFile(io, "servers/ts/tsls/v1/tsls.with/typescript/lib/tsserver.js", &buf));
@@ -507,11 +530,11 @@ test "installs (#603): today's bin/ moved into a version once, its package and p
     // Another program in the same bin/: moved alone; bin/ gone once empty.
     var hb2: [std.fs.max_path_bytes]u8 = undefined;
     const home2 = try std.fmt.bufPrint(&hb2, "{s}/servers/ts/ra", .{root});
-    migrate(io, legacy, home2, "ra", "v7");
+    _ = migrate(io, legacy, home2, "ra", "v7");
     try testing.expectEqualStrings("ra", try tmp.dir.readFile(io, "servers/ts/ra/v7/ra", &buf));
     try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "bin", .{}));
     // Again: nothing there, nothing changed.
-    migrate(io, legacy, home, "tsls", "v2");
+    _ = migrate(io, legacy, home, "tsls", "v2");
     try testing.expectEqualStrings("v1\n", try tmp.dir.readFile(io, "servers/ts/tsls/current", &buf));
 }
 
@@ -593,7 +616,7 @@ test "installs (#606 review): a migration copies, leaving a plugin's own bin/ as
     // A user plugin's bin/tool, its formatter's program too: kept.
     try tmp.dir.createDirPath(io, "plug/bin");
     try tmp.dir.writeFile(io, .{ .sub_path = "plug/bin/tool", .data = "tool" });
-    migrateKeeping(io, try std.fmt.bufPrint(&lb, "{s}/plug/bin", .{root}), try std.fmt.bufPrint(&hb, "{s}/servers/p/tool", .{root}), "tool", "migrated", true);
+    _ = migrateKeeping(io, try std.fmt.bufPrint(&lb, "{s}/plug/bin", .{root}), try std.fmt.bufPrint(&hb, "{s}/servers/p/tool", .{root}), "tool", "migrated", true);
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("tool", try tmp.dir.readFile(io, "plug/bin/tool", &buf));
     try testing.expectEqualStrings("tool", try tmp.dir.readFile(io, "servers/p/tool/migrated/tool", &buf));

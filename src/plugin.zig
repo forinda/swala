@@ -2292,13 +2292,17 @@ fn ownHomes(a: std.mem.Allocator, io: Io, p: Plugin, places: layers.Places) erro
         // index now, by the same id). Once one is moved in, the other
         // does nothing.
         var lb: [std.fs.max_path_bytes]u8 = undefined;
+        // What still runs where it was when it couldn't be moved in
+        // (#606 review): its command kept, not one into an empty home.
+        var stays: ?[]const u8 = null;
         if (p.source != .distribution) {
             if (std.fmt.bufPrint(&lb, "{s}/bin", .{p.path})) |own_bin| {
-                installs.migrateKeeping(io, own_bin, home, n, "migrated", true);
+                if (!installs.migrateKeeping(io, own_bin, home, n, "migrated", true)) stays = try legacyProgram(a, io, own_bin, n);
             } else |_| {}
         }
-        if (std.fmt.bufPrint(&lb, "{s}/servers/{s}/bin", .{ root, p.id })) |shipped| {
-            installs.migrate(io, shipped, home, n, "migrated");
+        var sb: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.fmt.bufPrint(&sb, "{s}/servers/{s}/bin", .{ root, p.id })) |shipped| {
+            if (!installs.migrate(io, shipped, home, n, "migrated") and stays == null) stays = try legacyProgram(a, io, shipped, n);
         } else |_| {}
         if (Io.Dir.cwd().openDir(io, home, .{ .iterate = true })) |dir_| {
             var dir = dir_;
@@ -2307,10 +2311,23 @@ fn ownHomes(a: std.mem.Allocator, io: Io, p: Plugin, places: layers.Places) erro
         } else |_| {}
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         const cmd = try a.dupe([]const u8, s.command);
-        cmd[0] = try a.dupe(u8, installs.program(&pb, io, home, n, want) catch continue);
+        const there = if (Io.Dir.cwd().openDir(io, home, .{})) |dir_| blk: {
+            var dir = dir_;
+            defer dir.close(io);
+            var cb: [128]u8 = undefined;
+            break :blk installs.readCurrent(io, dir, &cb) != null;
+        } else |_| false;
+        cmd[0] = if (!there and stays != null) stays.? else try a.dupe(u8, installs.program(&pb, io, home, n, want) catch continue);
         s.command = cmd;
     }
     return out;
+}
+
+/// `<dir>/<name>` when it's a file there (through a link), else null; in `a`.
+fn legacyProgram(a: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8) error{OutOfMemory}!?[]const u8 {
+    const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, name });
+    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
+    return if (st.kind == .file) path else null;
 }
 
 pub fn userRoot(buf: []u8, places: layers.Places) ?[]const u8 {
@@ -3826,6 +3843,73 @@ test "plugins out (#612 review): a user's plugin's own bin/ wins over 0.10.0's s
     defer set.deinit();
     var rb: [8]u8 = undefined;
     try testing.expectEqualStrings("own", try Io.Dir.cwd().readFile(io, set.get("zig").?.language_servers[0].command[0], &rb));
+}
+
+/// A zig plugin in the user's folder under `root`/home, its own
+/// `bin/` holding what `setup` puts there; scanned; its zls command.
+fn ownBinCommand(tmp: *testing.TmpDir, root: []const u8, setup: *const fn (Io.Dir) anyerror!void, out: []u8) ![]const u8 {
+    const io = testing.io;
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf).?;
+    const sum: [64]u8 = @splat('a');
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.1.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "zls", "language": "zig", "file_types": [".zig"], "command": ["zls"],
+        \\    "download": {{ "{s}": {{ "url": "https://x/zls.tar.xz", "sha256": "{s}", "size": 10, "format": "tar.xz", "program": "zls", "version": "0.15.1" }} }} }} ] }} }}
+    , .{ sys, &sum });
+    defer testing.allocator.free(manifest);
+    try tmp.dir.createDirPath(io, "home/swala/plugins/zig/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/zig/plugin.json", .data = manifest });
+    var bin = try tmp.dir.openDir(io, "home/swala/plugins/zig/bin", .{});
+    defer bin.close(io);
+    try setup(bin);
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, io, .{ .xdg_data_home = home, .xdg_data_dirs = "/nonexistent" }, "0.11.0");
+    defer set.deinit();
+    const cmd = set.get("zig").?.language_servers[0].command[0];
+    @memcpy(out[0..cmd.len], cmd);
+    return out[0..cmd.len];
+}
+
+test "plugins out (#606 review): a program that's a relative link to a file beside it still runs: its plugin's own bin/ kept" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    const cmd = try ownBinCommand(&tmp, root, struct {
+        fn f(bin: Io.Dir) !void {
+            try bin.writeFile(testing.io, .{ .sub_path = "real-zls", .data = "own" });
+            try bin.symLink(testing.io, "real-zls", "zls", .{});
+        }
+    }.f, &out);
+    var rb: [8]u8 = undefined;
+    try testing.expectEqualStrings("own", try Io.Dir.cwd().readFile(testing.io, cmd, &rb));
+}
+
+test "plugins out (#606 review): a program that can't be copied stays the one that runs" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    // Root reads what it can't.
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    const cmd = try ownBinCommand(&tmp, root, struct {
+        fn f(bin: Io.Dir) !void {
+            try bin.writeFile(testing.io, .{ .sub_path = "zls", .data = "own", .flags = .{ .permissions = .fromMode(0o111) } });
+        }
+    }.f, &out);
+    try testing.expect(std.mem.endsWith(u8, cmd, "/plugins/zig/bin/zls"));
 }
 
 test "plugins out (#612): a plugin installed over a version folder runs its current" {
