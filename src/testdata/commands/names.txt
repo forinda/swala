@@ -121,6 +121,9 @@ show_stash
 show_welcome
 skip_operation
 split_editor
+split_editor_down
+split_editor_left
+split_editor_up
 split_terminal
 stage_change
 stage_file

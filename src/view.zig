@@ -440,6 +440,14 @@ pub const View = struct {
     group: usize = 0,
     /// The next new group's key.
     group_key: u32 = 1,
+    /// Each group's strip and text this frame (#609), by `groups.cells`.
+    cells: [@import("view/groups.zig").max]@import("view/groups.zig").Cell = undefined,
+    cells_len: usize = 0,
+    /// Drawing a group with another under it: no bottom dock under its
+    /// text (`bottomHeight`).
+    upper_cell: bool = false,
+    /// The tab strips' height this frame (`buildChrome`).
+    strip_h: f32 = 0,
     /// The active group's text to take the keys in the next frame.
     group_focus: bool = false,
     /// Drawing an editor group not active.
@@ -1270,7 +1278,8 @@ pub const View = struct {
     /// The dock's height as `layoutBottom` sized it this frame, with
     /// the divider above it (0 hidden).
     pub fn bottomHeight(v: *const View) f32 {
-        if (!v.dock.below) return 0;
+        // A group above another in its column (#609): the dock isn't under it.
+        if (!v.dock.below or v.upper_cell) return 0;
         const r = v.dock.rect;
         return r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
     }
@@ -1986,37 +1995,58 @@ pub const View = struct {
         // The editor groups side by side (#188): the others first, as
         // they were; then the active one, its id taken now (a key may
         // have changed which it is).
-        const cols = try groups.columns(f, groups.count(v), area);
-        for (cols, 0..) |col, k| {
-            if (k > 0) try @import("divider.zig").vertical(f, col.x - @max(1, @round(f.scale)), area.y, area.h);
+        // Rows in columns (#609): the cells buildChrome laid the strips in.
+        // Again now the dock is laid out (#609 review): rows share what's
+        // above it. Strips laid out before it moved: drawn again next frame.
+        {
+            const cs = try groups.cells(v, f, area, v.strip_h);
+            const same = cs.len == v.cells_len and for (cs, v.cells[0..cs.len]) |a, b| {
+                if (!std.meta.eql(a, b)) break false;
+            } else true;
+            if (!same) f.redrawIn(0);
+            @memcpy(v.cells[0..cs.len], cs);
+            v.cells_len = cs.len;
+        }
+        const cells = v.cells[0..v.cells_len];
+        const line_w = @max(1, @round(f.scale));
+        for (cells, 0..) |cell, k| {
+            if (cell.top and cell.body.x > area.x) try @import("divider.zig").vertical(f, cell.body.x - line_w, area.y, area.h);
+            if (!cell.top) try @import("divider.zig").horizontal(f, cell.strip.x, cell.strip.y - line_w, cell.strip.w);
             if (k == v.group) continue;
             const was = v.group;
             groups.activate(v, k);
             defer groups.activate(v, was);
-            try v.drawOther(f, metrics, col, notice_h, k);
+            v.upper_cell = !cell.last;
+            defer v.upper_cell = false;
+            try v.drawOther(f, metrics, cell.body, if (cell.top) notice_h else 0, k);
         }
         if (v.group_wanted) |k| {
             v.group_wanted = null;
             groups.focus(v, k);
             f.redrawIn(0);
         }
-        const here = cols[v.group];
+        const here_cell = cells[@min(v.group, cells.len - 1)];
+        const here = here_cell.body;
+        v.upper_cell = !here_cell.last;
+        defer v.upper_cell = false;
+        // The bars over the editor sit over the top row only.
+        const notice_h_active = if (here_cell.top) notice_h else 0;
         const here_id = groups.idOf(v, v.group);
         try f.pushId(groups.scopeOf(v, v.group));
         if (v.welcome_shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             if (try welcome.build(f, page, &v.keymap, &v.recent, v.canStartWindows())) |c| try v.followWelcome(f, c);
         } else if (v.about_shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             try v.buildAbout(f, page);
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
-            v.settings_area = v.pageRect(here, notice_h);
+            v.settings_area = v.pageRect(here, notice_h_active);
         } else if (v.plugin_tab_shown) {
             // A plugin's details (#348): the app's too.
-            v.plugin_tab_area = v.pageRect(here, notice_h);
+            v.plugin_tab_area = v.pageRect(here, notice_h_active);
         } else if (v.review.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             // Filled, as the text is: only what changed is drawn again.
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             const first = f.semantics.nodes.items.len;
@@ -2036,25 +2066,25 @@ pub const View = struct {
                 f.redrawIn(0);
             } else if (!v.review.shown) f.focus(here_id);
         } else if (tabs.emptyShown(v) and !v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             if (try @import("view/empty_page.zig").build(f, page, &v.keymap)) |a| {
                 v.menu_action = a;
                 f.redrawIn(0);
             }
         } else if (@import("view/image_view.zig").shown(v) and !v.diff_view.shown) {
-            try @import("view/image_view.zig").build(v, f, v.pageRect(here, notice_h), here_id);
+            try @import("view/image_view.zig").build(v, f, v.pageRect(here, notice_h_active), here_id);
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             try @import("view/binary_page.zig").build(v, f, page);
         } else if (v.md_preview_shown and !v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
         } else if (@import("view/rebase_list.zig").shown(v)) {
-            try @import("view/rebase_list.zig").build(v, f, v.pageRect(here, notice_h), here_id);
+            try @import("view/rebase_list.zig").build(v, f, v.pageRect(here, notice_h_active), here_id);
         } else if (@import("view/notebook_view.zig").shown(v) and !v.diff_view.shown) {
-            try @import("view/notebook_view.zig").build(v, f, v.pageRect(here, notice_h));
+            try @import("view/notebook_view.zig").build(v, f, v.pageRect(here, notice_h_active));
         } else if (v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
@@ -2064,7 +2094,7 @@ pub const View = struct {
                 f.focus(here_id);
                 f.redrawIn(0);
             } else if (!v.diff_view.shown) f.focus(here_id);
-        } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
+        } else try v.drawText(f, metrics, here, notice_h_active, here_id, moved);
         if (v.focus_text_now) {
             v.focus_text_now = false;
             v.focus_text = false;
@@ -2080,7 +2110,8 @@ pub const View = struct {
             if (!taken) f.focus(here_id);
         }
         f.popId();
-        try @import("view/dropping.zig").targets(v, f, cols);
+        v.upper_cell = false;
+        try @import("view/dropping.zig").targets(v, f, cells);
         // After the text: it comes first in the Tab order.
         if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {
             v.menu_action = a;
@@ -2359,6 +2390,7 @@ test {
     _ = @import("view/tests/formatting_test.zig");
     _ = @import("view/tests/linting_test.zig");
     _ = @import("view/tests/tabs_test.zig");
+    _ = @import("view/tests/groups_drag_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/about_test.zig");
     _ = @import("view/tests/plugins_test.zig");

@@ -1661,8 +1661,13 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // Each editor group's strip over its column (#188); a choice in
     // another's makes it the active one.
     const tabs_top = menu_rect.y + menu_rect.h;
-    const strips = try groups.columns(f, groups.count(v), .{ .x = area.x, .y = tabs_top, .w = area.w, .h = area.y - tabs_top });
-    for (strips, 0..) |strip, k| {
+    // Rows in columns (#609): each group's strip over its text.
+    v.strip_h = area.y - tabs_top;
+    const cs = try groups.cells(v, f, area, v.strip_h);
+    @memcpy(v.cells[0..cs.len], cs);
+    v.cells_len = cs.len;
+    for (cs, 0..) |cell, k| {
+        const strip = cell.strip;
         const was = v.group;
         groups.activate(v, k);
         try f.pushId(groups.scopeOf(v, k));
@@ -1692,7 +1697,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // The find bar, before the text is measured: what it runs (replace
     // all) shows in this frame.
     // Built hidden too: it slides out and gives the focus back.
-    if (try v.find_bar.build(f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = area.h - notice_h }, v, click_id)) moved = true;
+    // Over the active group's text (#609): its row, its column.
+    const fb = if (v.group < v.cells_len) v.cells[v.group] else groups.Cell{ .strip = area, .body = area, .top = true, .last = true };
+    const fb_n = if (fb.top) notice_h else 0;
+    if (try v.find_bar.build(f, .{ .x = fb.body.x, .y = fb.body.y + fb_n, .w = fb.body.w, .h = @max(0, fb.body.h - fb_n) }, v, click_id)) moved = true;
     // A definition a language server answered opens.
     if (try v.takeFromServers(f, click_id)) {
         f.focus(click_id);

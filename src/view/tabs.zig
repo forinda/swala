@@ -154,7 +154,14 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     const before: ?usize = if (v.welcome_shown) 0 else if (v.about_shown) @intFromBool(v.welcome) else if (v.settings_shown) @as(usize, @intFromBool(v.welcome)) + @intFromBool(v.about) else if (v.plugin_tab_shown) off - 1 else if (shownIndex(v)) |i| i + off else null;
     var sel = before orelse 0;
     const first_node = f.semantics.nodes.items.len;
-    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = "Open Files", .closable = true, .reorder = true, .icons = tab_icons, .modified = modified, .fixed = fixed });
+    // Each tab's tag (#609): a page's kind, a file's serial; what a tab
+    // dragged out of the strip is, wherever it's dropped.
+    const tags = try f.arena.alloc(u64, labels.len);
+    for (tags, 0..) |*t, k| t.* = if (k < off) pageTag(pages[k]) else list[k - off].serial;
+    // Named by the group's place when there are several (#609 review).
+    const strip_label = if (groups.count(v) > 1) try std.fmt.allocPrint(f.arena, "{s}, Open Files", .{try groups.nameOf(v, f.arena, v.group)}) else "Open Files";
+    const r = try zui.widgets.tabBar(f, @src(), rect, labels, &sel, .{ .label = strip_label, .closable = true, .reorder = true, .icons = tab_icons, .modified = modified, .fixed = fixed, .tags = tags });
+    (try groups.active(v)).strip = @backingInt(r.strip);
     // The preview tab says so, and a pinned one (#532).
     // ponytail: zui's tabs draw no italic label; the description tells
     // it apart until they can.
@@ -659,19 +666,7 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
     const o = list[i];
     const rel = relOfOpen(v, o);
     const t = if (rel) |r| try file_menu.targetOf(v, f.arena, r) else null;
-    const n_groups = groups.count(v);
-    // Move to Group's submenu: the other groups, then a new one.
-    const subs = try f.arena.alloc(zui.widgets.MenuItem, n_groups);
-    var sub_to = try f.arena.alloc(usize, n_groups);
-    var ns: usize = 0;
-    for (0..n_groups) |g| if (g != v.group) {
-        subs[ns] = .{ .label = try std.fmt.allocPrint(f.arena, "Group {d}", .{g + 1}) };
-        sub_to[ns] = g + 1;
-        ns += 1;
-    };
-    subs[ns] = .{ .label = "New Group Right", .disabled = n_groups >= groups.max };
-    sub_to[ns] = 0;
-    ns += 1;
+    const sub = try groupMenu(v, f, false);
     var items: [menu_rows.len]zui.widgets.MenuItem = undefined;
     for (menu_rows, &items) |row, *it| {
         var buf: [64]u8 = undefined;
@@ -693,7 +688,7 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
                 },
                 .shortcut = try f.arena.dupe(u8, v.keymap.shortcut(&buf, x.command()) orelse ""),
                 .disabled = tabOff(v, x, o, i, list.len, t) != null,
-                .items = if (x == .move_to_group) subs[0..ns] else &.{},
+                .items = if (x == .move_to_group) sub.items else &.{},
             },
             .file => |x| .{
                 .label = x.label(),
@@ -734,7 +729,7 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
                     try v.showOpen(o);
                     if (try groups.split(v)) v.group_focus = true;
                 },
-                .move_to_group => _ = try moveToGroup(v, o, sub_to[pick.sub orelse return false]),
+                .move_to_group => _ = try moveTo(v, o, sub.to[pick.sub orelse return false], false),
                 .reveal_in_explorer => try revealInExplorer(v, o),
                 .copy_breadcrumbs => _ = try copyBreadcrumbs(v),
             }
@@ -763,17 +758,7 @@ fn pageMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, p: Page, label:
         closable_files = true;
     };
     const n_groups = groups.count(v);
-    const subs = try f.arena.alloc(zui.widgets.MenuItem, n_groups);
-    var sub_to = try f.arena.alloc(usize, n_groups);
-    var ns: usize = 0;
-    for (0..n_groups) |g| if (g != v.group) {
-        subs[ns] = .{ .label = try std.fmt.allocPrint(f.arena, "Group {d}", .{g + 1}) };
-        sub_to[ns] = g + 1;
-        ns += 1;
-    };
-    subs[ns] = .{ .label = "New Group Right", .disabled = n_groups >= groups.max or !fileBehind(v) };
-    sub_to[ns] = 0;
-    ns += 1;
+    const sub = try groupMenu(v, f, true);
     var items: [page_rows.len]zui.widgets.MenuItem = undefined;
     for (page_rows, &items) |row, *it| {
         const x = row orelse {
@@ -802,7 +787,7 @@ fn pageMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, p: Page, label:
                 .split_right => n_groups >= groups.max or !fileBehind(v),
                 else => false,
             },
-            .items = if (x == .move_to_group) subs[0..ns] else &.{},
+            .items = if (x == .move_to_group) sub.items else &.{},
         };
     }
     const pick = try stripMenu(v, f, rect, &items, label) orelse return false;
@@ -815,7 +800,7 @@ fn pageMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, p: Page, label:
             try closeAll(v);
         },
         .split_right => _ = try movePage(v, p, 0),
-        .move_to_group => _ = try movePage(v, p, sub_to[pick.sub orelse return false]),
+        .move_to_group => _ = try movePageTo(v, p, sub.to[pick.sub orelse return false]),
         else => return false,
     }
     return true;
@@ -895,20 +880,81 @@ fn groupAt(v: *View, key: u32) usize {
 /// of the active one, which gets the keys; the group it leaves closes
 /// with its last tab. False when there's no such group.
 pub fn moveToGroup(v: *View, o: *Files.Open, g: usize) !bool {
-    if (g > groups.count(v) or g == v.group + 1) return false;
-    if (g == 0 and groups.count(v) >= groups.max) return false;
+    return moveTo(v, o, destOf(v, g, .right), false);
+}
+
+/// Where a tab goes (#609): group `group` (from 0), or a new group
+/// beside group `beside` on `side`.
+pub const Dest = union(enum) {
+    group: usize,
+    new: struct { beside: usize, side: groups.Side },
+};
+
+/// Move to Group's `g` (1-based; 0 a new group on `side` of this one).
+pub fn destOf(v: *const View, g: usize, side: groups.Side) Dest {
+    return if (g == 0) .{ .new = .{ .beside = v.group, .side = side } } else .{ .group = g - 1 };
+}
+
+/// Move to Group's submenu: the other groups, then a new one on each
+/// side of this one (#609), off at `max` (and for a page without a file
+/// behind it: the new group starts with that file).
+const GroupMenu = struct { items: []zui.widgets.MenuItem, to: []Dest };
+
+fn groupMenu(v: *const View, f: *zui.Ui.Frame, page: bool) !GroupMenu {
+    const n = groups.count(v);
+    const items = try f.arena.alloc(zui.widgets.MenuItem, n - 1 + 4);
+    const to = try f.arena.alloc(Dest, items.len);
+    var k: usize = 0;
+    for (0..n) |g| if (g != v.group) {
+        items[k] = .{ .label = try groups.nameOf(v, f.arena, g) };
+        to[k] = .{ .group = g };
+        k += 1;
+    };
+    const off = n >= groups.max or (page and !fileBehind(v));
+    for ([_]struct { []const u8, groups.Side }{ .{ "New Group Left", .left }, .{ "New Group Right", .right }, .{ "New Group Above", .up }, .{ "New Group Below", .down } }) |x| {
+        items[k] = .{ .label = x[0], .disabled = off };
+        to[k] = .{ .new = .{ .beside = v.group, .side = x[1] } };
+        k += 1;
+    }
+    return .{ .items = items[0..k], .to = to[0..k] };
+}
+
+/// `o`'s tab, of the active group, into `dest`, made the group with the
+/// keys; left where it is too when `copy`. A group's only tab to a new
+/// group beside it is a copy (#609): moving it would close the group it
+/// left. False when it can't (its own group, no such group, `max`).
+pub fn moveTo(v: *View, o: *Files.Open, dest: Dest, copy_asked: bool) !bool {
     _ = try groups.active(v);
+    const n = groups.count(v);
+    var copy = copy_asked;
+    switch (dest) {
+        .group => |k| if (k >= n or k == v.group) return false,
+        .new => |d| {
+            if (n >= groups.max or d.beside >= n) return false;
+            if (d.beside == v.group and v.tabs.items.len == 1 and !hasPages(v)) copy = true;
+        },
+    }
     const from = v.groups.items[v.group].key;
-    if (g == 0) {
-        try v.showOpen(o);
-        if (!try groups.split(v)) return false;
-    } else {
-        groups.activate(v, g - 1);
-        try v.showOpen(o);
+    switch (dest) {
+        .group => |k| {
+            groups.activate(v, k);
+            try v.showOpen(o);
+        },
+        .new => |d| if (d.beside == v.group) {
+            try v.showOpen(o);
+            if (!try groups.splitTo(v, d.side)) return false;
+        } else {
+            if (!try groups.add(v, d.beside, d.side)) return false;
+            // Out of memory: no group left with no tab (#609 review).
+            errdefer if (v.tabs.items.len == 0) groups.closeActive(v);
+            try v.showOpen(o);
+        },
     }
     const to = v.groups.items[v.group].key;
-    groups.activate(v, groupAt(v, from));
-    try v.closeTabNow(o);
+    if (!copy) {
+        groups.activate(v, groupAt(v, from));
+        try v.closeTabNow(o);
+    }
     groups.focus(v, groupAt(v, to));
     return true;
 }
@@ -934,14 +980,35 @@ fn pageShownNow(v: *const View) ?Page {
 
 /// A file of the group's behind its pages: not the stand-in (#411), nor
 /// an untitled one nobody typed in (a new group needs one of its own).
-fn fileBehind(v: *const View) bool {
+pub fn fileBehind(v: *const View) bool {
     for (v.tabs.items) |o| if (!o.stand_in and !(o.doc.isUntitled() and !o.doc.modified())) return true;
     return false;
+}
+
+/// Whether the active group has page `p`'s tab.
+pub fn hasPage(v: *const View, p: Page) bool {
+    return switch (p) {
+        .welcome => v.welcome,
+        .about => v.about,
+        .settings => v.settings_tab,
+        .plugin => v.plugin_tab,
+    };
 }
 
 /// Whether the active group has a page tab open.
 pub fn hasPages(v: *const View) bool {
     return v.welcome or v.about or v.settings_tab or v.plugin_tab;
+}
+
+/// A page tab's drag tag (#609): above every file serial.
+pub fn pageTag(p: Page) u64 {
+    return std.math.maxInt(u64) - 1 - @as(u64, @backingInt(p));
+}
+
+/// The page a drag tag names, if it names one.
+pub fn pageOfTag(t: u64) ?Page {
+    for (std.enums.values(Page)) |p| if (t == pageTag(p)) return p;
+    return null;
 }
 
 /// Page `p`'s tab closed (#608).
@@ -984,9 +1051,19 @@ fn closePagesBut(v: *View, keep: ?Page) void {
 // replaces it (About over What's New, one plugin's details over
 // another's).
 pub fn movePage(v: *View, p: Page, g: usize) !bool {
-    if (g > groups.count(v) or g == v.group + 1) return false;
-    if (g == 0 and (groups.count(v) >= groups.max or !fileBehind(v))) return false;
+    return movePageTo(v, p, destOf(v, g, .right));
+}
+
+/// Page `p` of the active group into `dest` (#609): beside this group it
+/// needs a file behind it (the new group starts with it); beside another
+/// the new group has a stand-in behind the page.
+pub fn movePageTo(v: *View, p: Page, dest: Dest) !bool {
     _ = try groups.active(v);
+    const n = groups.count(v);
+    switch (dest) {
+        .group => |k| if (k >= n or k == v.group) return false,
+        .new => |d| if (n >= groups.max or d.beside >= n or (d.beside == v.group and !fileBehind(v))) return false,
+    }
     const about_page = v.about_page;
     var id_buf: [64]u8 = undefined;
     var name_buf: [128]u8 = undefined;
@@ -997,17 +1074,27 @@ pub fn movePage(v: *View, p: Page, g: usize) !bool {
     const pinned = v.plugin_tab_pinned;
     const from = v.groups.items[v.group].key;
     const was = pageShownNow(v);
-    if (g == 0) {
-        // split refuses over a page: the file behind it for a moment.
-        v.welcome_shown = false;
-        v.about_shown = false;
-        v.settings_shown = false;
-        v.plugin_tab_shown = false;
-        if (!try groups.split(v)) {
-            if (was) |w| try revealPage(v, w);
-            return false;
-        }
-    } else groups.activate(v, g - 1);
+    switch (dest) {
+        .group => |k| groups.activate(v, k),
+        .new => |d| if (d.beside == v.group) {
+            // split refuses over a page: the file behind it for a moment.
+            v.welcome_shown = false;
+            v.about_shown = false;
+            v.settings_shown = false;
+            v.plugin_tab_shown = false;
+            if (!try groups.splitTo(v, d.side)) {
+                if (was) |w| try revealPage(v, w);
+                return false;
+            }
+        } else {
+            const fs = v.files orelse return false;
+            if (!try groups.add(v, d.beside, d.side)) return false;
+            errdefer if (v.tabs.items.len == 0) groups.closeActive(v);
+            const u = try fs.untitled();
+            u.stand_in = true;
+            try v.showOpen(u);
+        },
+    }
     switch (p) {
         .welcome => try v.showWelcome(),
         .about => {
@@ -1126,9 +1213,9 @@ pub fn revealShownInExplorer(v: *View) !void {
     if (shownOpen(v)) |o| try revealInExplorer(v, o);
 }
 
-pub fn moveShownToGroup(v: *View, g: usize) !?[]const u8 {
+pub fn moveShownToGroup(v: *View, g: usize, side: groups.Side) !?[]const u8 {
     const o = shownOpen(v) orelse return "no file shown";
     if (g == v.group + 1) return "already in that group";
     if (g == 0 and groups.count(v) >= groups.max) return "at most 4 editor groups";
-    return if (try moveToGroup(v, o, g)) null else if (g == 0) "the editor can't split now" else "no such editor group";
+    return if (try moveTo(v, o, destOf(v, g, side), false)) null else if (g == 0) "the editor can't split now" else "no such editor group";
 }
