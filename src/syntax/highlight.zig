@@ -552,6 +552,9 @@ pub const Set = struct {
             x.deinit();
             p.* = null;
         };
+        // Asked again by name (#606 review): another language's answer
+        // isn't this one's.
+        @memset(set.crashed[languages.all.len..], null);
         set.generation +%= 1;
     }
 
@@ -720,6 +723,13 @@ pub const Highlights = struct {
         var it = hl.cache.valueIterator();
         while (it.next()) |v| hl.gpa.free(v.*);
         hl.cache.clearRetainingCapacity();
+    }
+
+    /// The plugins' languages made again: embedded trees are kept by a
+    /// language's index, which may name another now (#606 review).
+    pub fn dropInjected(hl: *Highlights) void {
+        hl.clear();
+        hl.clearInjected();
     }
 
     fn clearInjected(hl: *Highlights) void {
@@ -1463,4 +1473,19 @@ test "retryCrashed (#606 review): spans cached on the lexer's answer dropped (th
     var out: [4]*const languages.Language = undefined;
     _ = set.retryCrashed(&out);
     try std.testing.expect(set.generation != before);
+}
+
+test "dropPlugins (#606 review): a plugin's crash answer isn't kept for the language at its index after a rescan" {
+    var set = Set.init(std.testing.allocator, &@import("../theme.zig").Theme.dark);
+    defer set.deinit();
+    const rb: languages.Language = .{ .names = &.{"ruby"}, .extensions = &.{".rb"}, .highlights = "", .injections = "" };
+    const lua: languages.Language = .{ .names = &.{"lua"}, .extensions = &.{".lua"}, .highlights = "", .injections = "" };
+    const one = [_]*const languages.Language{&rb};
+    languages.plugins = &one;
+    defer languages.plugins = &.{};
+    set.crashed[Set.index(&rb)] = true;
+    const two = [_]*const languages.Language{ &lua, &rb };
+    languages.plugins = &two;
+    set.dropPlugins();
+    try std.testing.expect(!set.isCrashed(&lua));
 }

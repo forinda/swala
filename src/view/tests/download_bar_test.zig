@@ -19,7 +19,7 @@ fn sha256Of(bytes: []const u8) [32]u8 {
     return sum;
 }
 
-/// A rig with a plugin's Rust server (in `<tmp>/rust/bin/ra`, not there)
+/// A rig with a plugin's Rust server (in `<tmp>/servers/rust/ra/bin/ra`, not there)
 /// that downloads, `b.rs` shown.
 /// `sv`'s download `file` in its partial folder (#603), written.
 fn putDownload(r: *LspRig, sv: *const @import("../../lsp/Servers.zig").Server, file: []const u8, data: []const u8) !void {
@@ -45,7 +45,7 @@ fn rig(r: *LspRig, servers: *[1]LanguageServer) !void {
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
     const a = r.arena.allocator();
     const cmd = try a.alloc([]const u8, 1);
-    cmd[0] = try std.fmt.allocPrint(a, "{s}/rust/bin/ra", .{root});
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/rust/ra/bin/ra", .{root});
     servers.* = .{.{ .language = "rust", .command = cmd, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://127.0.0.1:1/ra.gz", .sha256 = @splat(0), .size = 18_000_000, .format = .gz } }};
     r.config.language_servers = servers;
     r.config.download_servers = false; // #599: these test the bar asking first
@@ -203,7 +203,7 @@ fn testPair() !std.crypto.sign.Ed25519.KeyPair {
 }
 const test_id: [8]u8 = @splat(5);
 
-/// A rig with the Zig plugin's zls (`<tmp>/zig/bin/zls`, not there),
+/// A rig with the Zig plugin's zls (`<tmp>/servers/zig/zls/bin/zls`, not there),
 /// asked of the zig plugin's catalog under the test key; `b.zig` shown,
 /// its folder trusted (`ask` runs a program).
 fn zigRig(r: *LspRig, servers: *[1]LanguageServer) !void {
@@ -212,7 +212,7 @@ fn zigRig(r: *LspRig, servers: *[1]LanguageServer) !void {
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
     const a = r.arena.allocator();
     const cmd = try a.alloc([]const u8, 1);
-    cmd[0] = try std.fmt.allocPrint(a, "{s}/zig/bin/zls", .{root});
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/zig/zls/bin/zls", .{root});
     servers.* = .{.{ .language = "zig", .command = cmd, .file_types = &.{".zig"}, .plugin = "zig", .download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .program = "zls", .catalog = catalog.zigForTest(try minisign.testKey(try testPair(), test_id)) } }};
     r.config.language_servers = servers;
     r.config.download_servers = false; // the bar asking first

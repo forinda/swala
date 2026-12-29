@@ -252,6 +252,7 @@ pub const Files = struct {
     pub fn relinkLanguages(fs: *Files) !void {
         fs.set.dropPlugins();
         for (fs.list.items) |o| {
+            if (o.highlights) |*h| h.dropInjected();
             const l = o.language orelse continue;
             if (languages.listed(l)) continue;
             const now = languages.byName(l.names[0]);

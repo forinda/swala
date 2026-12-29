@@ -2244,14 +2244,7 @@ const App = struct {
         // config.json not reading just now: the settings in use kept,
         // the refresh waiting for it (`reload`).
         const serial = app.view.notice.serial;
-        const kept = try app.reloadWith(.plugins);
-        // The plugins' languages made again: open files moved onto them
-        // (#606 review), then their highlighting in every group.
-        if (app.files) |fs| {
-            try fs.relinkLanguages();
-            @import("view/groups.zig").resyncSyntax(app.view, fs);
-        }
-        if (!kept) {
+        if (!try app.reloadWith(.plugins)) {
             app.plugins_pending = true;
             return true;
         }
@@ -2408,6 +2401,13 @@ const App = struct {
                 std.log.warn("plugins' languages left out: {t}", .{e});
             };
             s.listInstalled(app.config) catch |e| std.log.warn("plugins not listed: {t}", .{e});
+            // The plugins' languages made again (a rescan, a plugin turned
+            // on or off): open files moved onto them, their highlighting
+            // in every group (#606 review).
+            if (app.files) |fs| {
+                fs.relinkLanguages() catch |e| std.log.warn("open files' languages not followed: {t}", .{e});
+                @import("view/groups.zig").resyncSyntax(app.view, fs);
+            }
         };
         var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layersNow(), app.plugins);
         if (how != .folder and fresh.broken & ~app.config.broken != 0) {
