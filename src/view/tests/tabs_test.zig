@@ -979,20 +979,138 @@ test "tabs (#532 review): pinning the preview tab keeps it; Ctrl+W leaves a pinn
     _ = nodeOf(&h.ui, .menu, "b.txt") orelse return error.TestMenuNotNamed;
 }
 
-test "tabs (#532 review): a page tab has no menu" {
+/// The menu items shown now, by label.
+fn menuHas(h: *Harness, label: []const u8) bool {
+    return nodeOf(&h.ui, .menuitem, label) != null;
+}
+
+test "tabs (#608): a page tab's menu: Close, Close Others, to the Right, All, Split Right, Move to Group; no file items; named for its page" {
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
     var t: Tabs = undefined;
     try t.init(&h);
     defer t.deinit(&h);
+    try h.w.resize(900, 1200, 1);
     try h.view.showWelcome();
     try h.frame();
     try h.frame();
     rightClickNode(&h, .tab, "Welcome");
     try h.frame();
     try h.frame();
-    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Saved") == null);
+    _ = nodeOf(&h.ui, .menu, "Welcome") orelse return error.TestMenuNotNamed;
+    for ([_][]const u8{ "Close", "Close Others", "Close to the Right", "Close All", "Split Right", "Move to Group" }) |l| if (!menuHas(&h, l)) {
+        std.debug.print("no {s}\n", .{l});
+        return error.TestMissingItem;
+    };
+    for ([_][]const u8{ "Close Saved", "Keep Open", "Pin", "Reveal in Explorer", "Copy Path", "Copy Relative Path", "Copy Breadcrumbs Path", "Open Changes", "Rename…" }) |l| if (menuHas(&h, l)) {
+        std.debug.print("has {s}\n", .{l});
+        return error.TestFileItem;
+    };
+    // Close: the page goes, the file behind it shows.
+    h.clickNode(.menuitem, "Close");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.welcome);
+    try std.testing.expectEqualStrings("a.txt", shown(&h));
+    // The keys: Shift+F10 with About shown opens About's.
+    try h.view.showAbout();
+    try h.frame();
+    try h.frame();
+    h.clickNode(.tab, "About swala");
+    try h.frame();
+    h.key(.f10, .{ .shift = true });
+    try h.frame();
+    try h.frame();
+    _ = nodeOf(&h.ui, .menu, "About swala") orelse return error.TestNoMenuByKey;
+    try std.testing.expect(!menuHas(&h, "Close Saved"));
+}
+
+test "tabs (#608): Close Others on a page closes the other pages and the files; on a file, the pages too; Close All closes pages and files" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(900, 1200, 1);
+    try h.view.showWelcome();
+    try h.view.showAbout();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Welcome");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Close Others");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.welcome and h.view.welcome_shown and !h.view.about);
+    for (h.view.tabs.items) |o| try std.testing.expect(o.stand_in or o.doc.isUntitled());
+    // Files again, and About; Close Others on b.txt closes Welcome and About.
+    var pb: [256]u8 = undefined;
+    for ([_][]const u8{ "a.txt", "b.txt" }) |name| try h.view.showOpen(try t.p.files.?.open(try std.fmt.bufPrint(&pb, "{s}/{s}", .{ h.view.project.root, name })));
+    try h.view.showWelcome();
+    try h.view.showAbout();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Close Others");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.welcome and !h.view.about);
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+    // Close All on a page: pages and files.
+    h.view.showSettings();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Settings");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Close All");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.settings_tab);
+    for (h.view.tabs.items) |o| try std.testing.expect(o.stand_in or o.doc.isUntitled());
+}
+
+test "tabs (#608): Split Right and Move to Group take a page to that group, its kind and state with it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(900, 1200, 1);
+    const groups = @import("../groups.zig");
+    const tabs = @import("../tabs.zig");
+    h.view.showSettings();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Settings");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Split Right");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, groups.count(&h.view));
+    try std.testing.expectEqual(1, h.view.group);
+    try std.testing.expect(h.view.settings_tab and h.view.settings_shown);
+    try std.testing.expect(!h.view.groups.items[0].saved.?.settings_tab);
+    // A plugin's details, kept, moved back into group 1 by Move to Group.
+    h.view.showPluginDetails("pets", "Pets", true);
+    try h.frame();
+    try std.testing.expect(try tabs.movePage(&h.view, .plugin, 1));
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.group);
+    try std.testing.expect(h.view.plugin_tab and h.view.plugin_tab_shown and h.view.plugin_tab_pinned);
+    try std.testing.expectEqualStrings("pets", h.view.pluginTabId());
+    const other = h.view.groups.items[1].saved.?;
+    try std.testing.expect(!other.plugin_tab and other.settings_tab);
+    // Into the group it's in: nothing.
+    try std.testing.expect(!try tabs.movePage(&h.view, .plugin, 1));
 }
 
 test "tabs (#556 review): a bulk close with nothing it may close is off; Move to Group into the group it's in says so" {
@@ -1025,4 +1143,121 @@ test "tabs (#556 review): a bulk close with nothing it may close is off; Move to
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close to the Right").?.state.disabled);
     const why = (try @import("../tabs.zig").moveShownToGroup(&h.view, 1)) orelse return error.TestExpectedRefusal;
     try std.testing.expect(std.mem.indexOf(u8, why, "already") != null);
+}
+
+test "tabs (#608 review): with two groups, a page's menu stays on that page; Close closes it, not a file" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(1200, 1200, 1);
+    try harness.runJsonForTest(&h.view, "{\"split_editor\": {}}");
+    try h.frame();
+    const groups = @import("../groups.zig");
+    groups.focus(&h.view, 0);
+    try h.view.showWelcome();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Welcome");
+    for (0..4) |_| try h.frame();
+    _ = nodeOf(&h.ui, .menu, "Welcome") orelse return error.TestMenuLost;
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Saved") == null);
+    h.clickNode(.menuitem, "Close");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, h.view.group);
+    try std.testing.expect(!h.view.welcome);
+    try std.testing.expectEqual(3, h.view.tabs.items.len);
+}
+
+test "tabs (#608 review): Close Others on a page in a second group keeps the group and the page" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(1200, 1200, 1);
+    try harness.runJsonForTest(&h.view, "{\"split_editor\": {}}");
+    try h.frame();
+    const groups = @import("../groups.zig");
+    try std.testing.expectEqual(1, h.view.group);
+    h.view.showSettings();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Settings");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Close Others");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, groups.count(&h.view));
+    try std.testing.expectEqual(1, h.view.group);
+    try std.testing.expect(h.view.settings_tab and h.view.settings_shown);
+    try std.testing.expect(!h.view.groups.items[0].saved.?.settings_tab);
+}
+
+test "tabs (#608 review): Close Others asking Save Changes? midway leaves the file it asks about shown" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(900, 1200, 1);
+    try h.view.showOpen(t.open[1]);
+    try h.view.editor.run(@import("../../Buffer.zig").local, .{ .insert = .{ .text = "x" } });
+    try h.view.showWelcome();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Welcome");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.menuitem, "Close Others");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.closing_tab != null);
+    try std.testing.expect(!h.view.welcome_shown and h.view.welcome);
+    try std.testing.expectEqualStrings("b.txt", shown(&h));
+}
+
+test "tabs (#608 review): Split Right and New Group Right off on a page with no file behind it" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(900, 1200, 1);
+    try harness.runJsonForTest(&h.view, "{\"close_all_tabs\": {}}");
+    try h.frame();
+    try h.view.showWelcome();
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "Welcome");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(nodeOf(&h.ui, .menuitem, "Split Right").?.state.disabled);
+    try std.testing.expect(!try @import("../tabs.zig").movePage(&h.view, .welcome, 0));
+}
+
+test "tabs (#608 review): close_other_tabs with a page shown keeps it and closes the rest; close_all_tabs closes pages too" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.view.showWelcome();
+    h.view.showSettings();
+    try h.frame();
+    try harness.runJsonForTest(&h.view, "{\"close_other_tabs\": {}}");
+    try h.frame();
+    try std.testing.expect(h.view.settings_tab and h.view.settings_shown and !h.view.welcome);
+    for (h.view.tabs.items) |o| try std.testing.expect(o.stand_in or o.doc.isUntitled());
+    try harness.runJsonForTest(&h.view, "{\"close_all_tabs\": {}}");
+    try h.frame();
+    try std.testing.expect(!h.view.settings_tab);
 }
