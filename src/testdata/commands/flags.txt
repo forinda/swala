@@ -160,6 +160,9 @@ show_stash	fields=true terminal=false edits=false
 show_welcome	fields=true terminal=false edits=false
 skip_operation	fields=true terminal=false edits=false
 split_editor	fields=true terminal=false edits=false
+split_editor_down	fields=true terminal=false edits=false
+split_editor_left	fields=true terminal=false edits=false
+split_editor_up	fields=true terminal=false edits=false
 split_terminal	fields=true terminal=true edits=false
 stage_change	fields=true terminal=false edits=false
 stage_file	fields=true terminal=false edits=false

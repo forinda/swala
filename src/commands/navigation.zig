@@ -44,6 +44,33 @@ pub const commands = [_]Spec{
         .keys = &.{"ctrl+backslash"},
     },
     .{
+        .name = "split_editor_down",
+        .title = "Split Editor Down",
+        .description = "The shown file in a new editor group below the active one, in its column, which gets the keys. At most 4 groups.",
+        .run = simple(splitTo(.down)),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
+    },
+    .{
+        .name = "split_editor_up",
+        .title = "Split Editor Up",
+        .description = "The shown file in a new editor group above the active one, in its column, which gets the keys. At most 4 groups.",
+        .run = simple(splitTo(.up)),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
+    },
+    .{
+        .name = "split_editor_left",
+        .title = "Split Editor Left",
+        .description = "The shown file in a new editor group left of the active one's column, which gets the keys. At most 4 groups.",
+        .run = simple(splitTo(.left)),
+        .in_fields = true,
+        .moves = true,
+        .redraw = true,
+    },
+    .{
         .name = "focus_group_1",
         .title = "Focus First Editor Group",
         .description = "The keys to the first editor group.",
@@ -103,6 +130,14 @@ pub const commands = [_]Spec{
 
 fn splitEditor(v: *View) !void {
     if (try @import("../view/groups.zig").split(v)) v.group_focus = true;
+}
+
+fn splitTo(comptime side: @import("../view/groups.zig").Side) fn (*View) error{OutOfMemory}!void {
+    return struct {
+        fn run(v: *View) error{OutOfMemory}!void {
+            if (try @import("../view/groups.zig").splitTo(v, side)) v.group_focus = true;
+        }
+    }.run;
 }
 
 fn focusGroup(comptime k: usize) fn (*View) error{}!void {

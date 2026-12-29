@@ -159,6 +159,9 @@ skip_match	Skip to Next Occurrence
 skip_operation	Git: Skip
 sort_selections	Sort Selections
 split_editor	Split Editor
+split_editor_down	Split Editor Down
+split_editor_left	Split Editor Left
+split_editor_up	Split Editor Up
 split_lines	Split Selections into Lines
 split_selections	Split Selections
 split_terminal	Terminal: Split Terminal

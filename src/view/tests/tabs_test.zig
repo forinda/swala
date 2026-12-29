@@ -1141,7 +1141,7 @@ test "tabs (#556 review): a bulk close with nothing it may close is off; Move to
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close All").?.state.disabled);
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close Saved").?.state.disabled);
     try std.testing.expect(nodeOf(&h.ui, .menuitem, "Close to the Right").?.state.disabled);
-    const why = (try @import("../tabs.zig").moveShownToGroup(&h.view, 1)) orelse return error.TestExpectedRefusal;
+    const why = (try @import("../tabs.zig").moveShownToGroup(&h.view, 1, .right)) orelse return error.TestExpectedRefusal;
     try std.testing.expect(std.mem.indexOf(u8, why, "already") != null);
 }
 

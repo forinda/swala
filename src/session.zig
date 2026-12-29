@@ -8,7 +8,8 @@
 //! its tab is, #532), `untitled <n>`,
 //! `shown <index>`, `explorer`, `search` (#488: Search in the side bar;
 //! an older session's `panel search` read as it); editor groups (#188): `group` starts
-//! the next group's tabs, `shown` is within its group, `active <n>`
+//! the next group's tabs (`group below`, #609: stacked under the one
+//! before, in its column), `shown` is within its group, `active <n>`
 //! the group with the keys. Written when
 //! it changes (`sync`, after every frame: so before Open Folder closes
 //! the old folder's tabs, and before quitting), read when the folder
@@ -58,6 +59,8 @@ pub const Session = struct {
     shown: [max_groups]?usize = @splat(null),
     /// Groups there are (each has a tab).
     groups: u8 = 1,
+    /// Each group stacked under the one before it (#609).
+    below: [max_groups]bool = @splat(false),
     /// The group with the keys.
     active: u8 = 0,
     explorer: bool = false,
@@ -116,9 +119,12 @@ pub const Session = struct {
                 if (s.len > 0) s.tabs[s.len - 1].pinned = true;
             } else if (std.mem.startsWith(u8, line, "shown ")) {
                 shown[group] = std.fmt.parseInt(usize, line[6..], 10) catch null;
-            } else if (std.mem.eql(u8, line, "group")) {
+            } else if (std.mem.eql(u8, line, "group") or std.mem.eql(u8, line, "group below")) {
                 // Only after a tab of the one before: no empty groups.
-                if (group + 1 < max_groups and s.len > 0 and s.tabs[s.len - 1].group == group) group += 1;
+                if (group + 1 < max_groups and s.len > 0 and s.tabs[s.len - 1].group == group) {
+                    group += 1;
+                    s.below[group] = line.len > 5;
+                }
             } else if (std.mem.startsWith(u8, line, "active ")) {
                 active = std.fmt.parseInt(u8, line[7..], 10) catch 0;
             } else if (std.mem.eql(u8, line, "explorer")) s.explorer = true //
@@ -149,7 +155,7 @@ pub const Session = struct {
             if (t.group != group) {
                 if (s.shown[group]) |i| try w.print("shown {d}\n", .{i});
                 group = t.group;
-                try w.writeAll("group\n");
+                try w.writeAll(if (s.below[group]) "group below\n" else "group\n");
             }
             if (t.path.len == 0) {
                 if (t.backup) |b| try w.print("untitled {d}\n", .{b.n});
@@ -225,8 +231,12 @@ pub fn current(v: *View, buf: *Session) bool {
     // Problems, the default, not written.
     buf.panel = if (v.dock.tab == .problems) null else v.dock.saved(v);
     if (v.secondary.shown) buf.secondary = fraction(v.secondary.width);
+    // A kept group's column: a group under one not kept starts it.
+    var column_kept = false;
     for (0..@import("view/groups.zig").count(v)) |k| {
         const active = k == v.group;
+        const under = k < v.groups.items.len and v.groups.items[k].below;
+        if (!under) column_kept = false;
         const saved = if (active) null else v.groups.items[k].saved;
         const list = if (saved) |s| s.tabs.items else v.tabs.items;
         const shown = if (saved) |s| s.document else v.document;
@@ -249,6 +259,8 @@ pub fn current(v: *View, buf: *Session) bool {
         }
         // A group of untitled files alone isn't kept.
         if (n == 0) continue;
+        buf.below[g] = under and column_kept;
+        column_kept = true;
         if (active) buf.active = g;
         buf.groups += 1;
     }
@@ -381,8 +393,11 @@ pub fn restore(v: *View) !bool {
     // Each group's tabs; one whose files are all gone isn't made.
     var made: usize = 0;
     var active: ?usize = null;
+    // A column's made group: one under a group not made starts a column.
+    var column_made = false;
     for (0..s.groups) |gi| {
         const g: u8 = @intCast(gi);
+        if (!s.below[g]) column_made = false;
         var shown: ?*Open = null;
         var any: ?*Open = null;
         var n: usize = 0;
@@ -393,7 +408,8 @@ pub fn restore(v: *View) !bool {
             if (s.shown[g] == n) shown = it;
         };
         const first = shown orelse any orelse continue;
-        if (made > 0) try groups.addRight(v);
+        if (made > 0) _ = try groups.add(v, v.groups.items.len -| 1, if (s.below[g] and column_made) .down else .right);
+        column_made = true;
         for (s.items(), opened[0..s.len]) |t, o| if (t.group == g) if (o) |it| {
             if (std.mem.indexOfScalar(*Open, v.tabs.items, it) == null) try v.tabs.append(v.editor.gpa, it);
         };
@@ -548,6 +564,21 @@ test "session (#188): editor groups round trip; an empty group, a shown past its
     try testing.expectEqual(0, odd.items()[0].group);
     try testing.expectEqual(null, odd.shown[1]);
     try testing.expectEqual(0, odd.active);
+}
+
+test "session (#609): a group stacked under the one before round trips; one with no group before, or doubled, read as a plain group or not at all" {
+    const text = "file /a/x.zig\ngroup\nfile /a/y.zig\ngroup below\nfile /a/z.zig\n";
+    const s = Session.parse(text);
+    try testing.expectEqual(3, s.groups);
+    try testing.expect(!s.below[1] and s.below[2]);
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.write(&w);
+    try testing.expectEqualStrings(text, w.buffered());
+    const odd = Session.parse("group below\nfile /a\ngroup below\ngroup below\nfile /b\ngroup below below\nfile /c\n");
+    try testing.expectEqual(2, odd.groups);
+    try testing.expect(!odd.below[0] and odd.below[1]);
+    try testing.expectEqual(1, odd.items()[2].group);
 }
 
 test "session (#532): a pinned tab's line after its file, read back; one before any file ignored" {
