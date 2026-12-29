@@ -156,11 +156,15 @@
   // by default turned on ({ "enabled": ["claude"] }; disabled wins); "suggest": the
   // plugin for a file swala can't color or has no server for, suggested;
   // "sources": the indexes plugins are installed from (https); a plugin
-  // the plugins repo's names is its, others' are marked not reviewed.
+  // the plugins repo's names is its, others' are marked not reviewed;
+  // "download_servers": a plugin's pinned language servers (and Node for
+  // those needing it) downloaded by themselves, false to be asked first
+  // (metered or offline machines; never a folder's).
   "plugins": {
     "disabled": [],
     "enabled": [],
     "suggest": true,
+    "download_servers": true,
     "sources": ["https://github.com/forinda/swala-plugins/releases/download/index/index.json"]
   },
 

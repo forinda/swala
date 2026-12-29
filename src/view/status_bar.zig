@@ -112,27 +112,19 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     const server: ?@import("../lsp/Servers.zig").Shown = if (v.pageShown()) null else if (v.servers) |sv| if (v.document) |d| try sv.shownFor(f.arena, d) else null else null;
     const server_w: f32 = if (server) |sh| @ceil(zui.text.width(f.faces, sh.name, size)) + 2 * pad + (if (sh.ts) |t| @ceil(zui.text.width(f.faces, t, size)) + 3 * pad else 0) else 0;
     const right_edge = rect.x + rect.w - pad - server_w - 2 * pad;
-    // A fetch or push under way (#451): what the server says; pressed,
-    // cancelled. Too narrow for its words: an icon button saying them.
+    // A fetch or push under way (#451), a server's download running by
+    // itself (#599): what it says; pressed, cancelled. Too narrow for its
+    // words: an icon button saying them.
     if (v.fetcher.busy()) {
         const text = v.fetcher.progress(try f.arena.alloc(u8, 160));
-        const room = @max(0, @min(rect.w / 3, right_edge - left - pad));
-        const tw = @min(@ceil(zui.text.width(f.faces, text, size)) + 2 * pad, room);
-        const ih = rect.h - 4 * s;
-        const pressed = if (tw >= 4 * ih)
-            try zui.widgets.button(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = ih }, text, .{
-                .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
-            })
-        else
-            try zui.widgets.iconButton(f, @src(), .{ .x = left, .y = rect.y + 2 * s, .w = ih, .h = ih }, zui.icons.lucide.x, text, .{
-                .variant = .flat,
-                .style = .{ .text_size = f.theme.text_sizes.caption },
-            });
-        if (pressed) v.fetcher.cancel();
-        f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = try std.fmt.allocPrint(f.arena, "Press to cancel the {s}", .{v.fetcher.doing()});
-        left += (if (tw >= 4 * ih) tw else ih) + pad;
+        const why = try std.fmt.allocPrint(f.arena, "Press to cancel the {s}", .{v.fetcher.doing()});
+        if (try cancelButton(f, @src(), rect, &left, right_edge, pad, size, text, why)) v.fetcher.cancel();
         // Its progress comes from the server: drawn again as it moves.
         f.redrawIn(100);
+    }
+    if (@import("download_bar.zig").progress(v, f, try f.arena.alloc(u8, 160))) |text| {
+        if (try cancelButton(f, @src(), rect, &left, right_edge, pad, size, text, "Press to cancel the download")) @import("download_bar.zig").cancel(v, f);
+        f.redrawIn(250);
     }
     if (v.tab_moves_focus) {
         const label = "Tab Moves Focus";
@@ -241,4 +233,46 @@ test "progress (#298 review): left out when Show Values would no longer fit besi
     // 100 px between the left controls and the label's right edge.
     try std.testing.expect(progressFits(200, 80, 16, 100));
     try std.testing.expect(!progressFits(200, 80, 16 + 28, 100));
+}
+
+/// A work's progress as a button at `left` (an icon button when there's
+/// no room for its words), `left` moved past it; true when pressed.
+fn cancelButton(f: *zui.Ui.Frame, comptime src: std.builtin.SourceLocation, rect: zui.DrawList.Rect, left: *f32, right_edge: f32, pad: f32, size: f32, text: []const u8, why: []const u8) !bool {
+    const c = f.theme.colors;
+    const s = f.scale;
+    const room = @max(0, @min(rect.w / 3, right_edge - left.* - pad));
+    const tw = @min(@ceil(zui.text.width(f.faces, text, size)) + 2 * pad, room);
+    const ih = rect.h - 4 * s;
+    const wide = tw >= 4 * ih;
+    const pressed = if (wide)
+        try zui.widgets.button(f, src, .{ .x = left.*, .y = rect.y + 2 * s, .w = tw, .h = ih }, text, .{
+            .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
+        })
+    else
+        try zui.widgets.iconButton(f, src, .{ .x = left.*, .y = rect.y + 2 * s, .w = ih, .h = ih }, zui.icons.lucide.x, text, .{
+            .variant = .flat,
+            .style = .{ .text_size = f.theme.text_sizes.caption },
+        });
+    // Named without its percentage, which moves while it has the keys
+    // (a screen reader would read the name again each time); the words
+    // shown begin with it. Narrow, a tooltip says them.
+    const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
+    node.label = stableOf(text);
+    node.description = why;
+    if (!wide) try zui.widgets.tooltip(f, src, .{ .x = left.*, .y = rect.y + 2 * s, .w = ih, .h = ih }, text, .{ .key = 1 });
+    left.* += (if (wide) tw else ih) + pad;
+    return pressed;
+}
+
+/// A progress text without its trailing percentage ("Downloading ra 41%"
+/// is "Downloading ra").
+fn stableOf(text: []const u8) []const u8 {
+    const sp = std.mem.lastIndexOfScalar(u8, text, ' ') orelse return text;
+    return if (std.mem.endsWith(u8, text, "%")) text[0..sp] else text;
+}
+
+test "stableOf: the percentage taken off, other text kept" {
+    try std.testing.expectEqualStrings("Downloading ra", stableOf("Downloading ra 41%"));
+    try std.testing.expectEqualStrings("Downloading ra", stableOf("Downloading ra"));
+    try std.testing.expectEqualStrings("Fetching origin…", stableOf("Fetching origin…"));
 }

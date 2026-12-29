@@ -7,6 +7,7 @@ add_next_match	Add Next Occurrence
 add_watch	Add Watch Expression…
 align_selections	Align Selections
 cancel_composer	Stop Composer
+cancel_server_download	Plugins: Cancel Language Server Download
 clear_debug_console	Clear Debug Console
 close_all_tabs	Close All Tabs
 close_other_tabs	Close Other Tabs
@@ -127,6 +128,7 @@ reopen_closed_tab	Reopen Closed Tab
 replace_in_selections	Replace in Selections
 restart_debugging	Restart Debugging
 restrict_folder	Restrict Folder
+retry_server_downloads	Plugins: Retry Language Server Downloads
 reveal_in_explorer	Reveal in Explorer
 reveal_in_file_manager	Reveal in File Manager
 reverse_selections	Reverse Selections

@@ -18,6 +18,8 @@ const archive = @import("plugin_archive.zig");
 const suggest = @import("suggest.zig");
 const layers = @import("layers.zig");
 const config = @import("config.zig");
+const installs = @import("lsp/installs.zig");
+const download = @import("lsp/download.zig");
 
 /// Reads a URL's body whole, within `limit` bytes; an error when it can't
 /// (a status other than 2xx too).
@@ -48,6 +50,11 @@ pub const Env = struct {
     now: Io.Timestamp,
     get: Get,
     out: *Io.Writer,
+    /// `plugins.download_servers` (#599): a plugin's servers downloaded
+    /// with it.
+    download_servers: bool = true,
+    /// `PATH`, where a server's program found already needs no download.
+    path: []const u8 = "",
 };
 
 pub const usage = "usage: swala --plugin install|update|remove <id>, swala --plugin list";
@@ -132,7 +139,81 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
         // A copy swala couldn't read has no version to say.
         .updated => if (have) |h| try e.out.print("updated {s} {s} to {s}\n", .{ which, h.version, entry.version }) else try e.out.print("updated {s} to {s}\n", .{ which, entry.version }),
     }
+    if (e.download_servers) try fetchServers(e, which);
     return true;
+}
+
+/// #599: the servers `id`'s plugin pins that aren't there downloaded into
+/// their homes (`installs`), a line each; one that fails is said, the
+/// plugin kept. A catalog's server (its build depends on the folder's
+/// Zig) and Node are left to the window.
+/// ponytail: each download held in memory whole (at most its pinned
+/// size); one at a time.
+fn fetchServers(e: Env, id: []const u8) error{ OutOfMemory, WriteFailed }!void {
+    var set = try plugin.scan(e.gpa, e.io, e.places, e.version);
+    defer set.deinit();
+    const p = set.get(id) orelse return;
+    // Turned off: its servers never start, so none is fetched.
+    if (config.Config.contains(e.disabled, id) or (p.off_by_default and !config.Config.contains(e.enabled, id))) return;
+    var arena: std.heap.ArenaAllocator = .init(e.gpa);
+    defer arena.deinit();
+    const OnPath = struct {
+        e: Env,
+        pub fn call(o: @This(), name: []const u8) bool {
+            var it = std.mem.tokenizeScalar(u8, o.e.path, ':');
+            while (it.next()) |dir| {
+                if (!std.fs.path.isAbsolute(dir)) continue;
+                var buf: [std.fs.max_path_bytes]u8 = undefined;
+                const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch continue;
+                const st = Io.Dir.cwd().statFile(o.e.io, full, .{}) catch continue;
+                if (st.kind == .file) return true;
+            }
+            return false;
+        }
+    };
+    const on: OnPath = .{ .e = e };
+    const wants = try installs.wantsOf(arena.allocator(), e.io, id, p.language_servers, on);
+    for (wants) |w| {
+        fetchOne(e, w) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                try e.out.print("{s} couldn't be downloaded: {s}\n", .{ w.name, whyOf(err) });
+                continue;
+            },
+        };
+        try e.out.print("downloaded {s}{s}{s} for {s}\n", .{ w.name, if (w.dl.version.len > 0) " " else "", w.dl.version, id });
+    }
+}
+
+fn whyOf(err: anyerror) []const u8 {
+    return switch (err) {
+        error.Checksum => "it isn't the file its plugin pins",
+        error.TooLarge => "it's bigger than its plugin says",
+        error.NotInArchive => "its program isn't in the download",
+        else => @errorName(err),
+    };
+}
+
+fn fetchOne(e: Env, w: installs.Want) !void {
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const partial = try installs.partialOf(&pb, w);
+    Io.Dir.cwd().deleteTree(e.io, partial) catch {};
+    try Io.Dir.cwd().createDirPath(e.io, partial);
+    errdefer Io.Dir.cwd().deleteTree(e.io, partial) catch {};
+    var bin = try Io.Dir.cwd().openDir(e.io, partial, .{});
+    defer bin.close(e.io);
+    for (w.dl.with) |pkg| {
+        const bytes = try e.get.call(e.gpa, pkg.url, pkg.size);
+        defer e.gpa.free(bytes);
+        var nb: [2 * std.fs.max_name_bytes + 32]u8 = undefined;
+        try bin.writeFile(e.io, .{ .sub_path = try std.fmt.bufPrint(&nb, ".{s}.with-{s}.download", .{ w.name, pkg.name }), .data = bytes });
+        try download.installPackage(e.gpa, e.io, bin, w.name, pkg);
+    }
+    const bytes = try e.get.call(e.gpa, w.dl.url, w.dl.size);
+    defer e.gpa.free(bytes);
+    try download.installFrom(e.gpa, e.io, bin, w.name, w.dl, bytes);
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    _ = try installs.finish(e.io, w, partial, null, &out);
 }
 
 /// A line saying yes (`y`, `yes`, case aside) from `r`.
@@ -284,6 +365,8 @@ const Rig = struct {
     index_len: usize = 0,
     out: Io.Writer.Allocating,
     enabled: []const []const u8 = &.{},
+    download_servers: bool = true,
+    disabled: []const []const u8 = &.{},
 
     fn init(r: *Rig) !void {
         r.* = .{ .tmp = testing.tmpDir(.{ .iterate = true }), .out = .init(testing.allocator) };
@@ -309,6 +392,8 @@ const Rig = struct {
             .places = .{ .home = r.home[0..r.home_len], .xdg_data_dirs = r.home[0..r.home_len] },
             .sources = sources,
             .enabled = r.enabled,
+            .download_servers = r.download_servers,
+            .disabled = r.disabled,
             .confirm = confirm,
             .index_path = r.index_path[0..r.index_len],
             .version = "0.4.0",
@@ -533,4 +618,98 @@ test "plugin cli (review of #256): an unreadable copy replaced; every index a we
     var page: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, "<html>" }, .{ "https://p/pets.tar.gz", v1 } } };
     try testing.expect(try r.run(&page, "update", "pets"));
     try testing.expectEqualStrings(plugin_index.default_source ++ ": not a plugins index; left out\npets 1.0.0 is up to date\n", r.said());
+}
+
+fn serverManifest(gpa: std.mem.Allocator, sum: [32]u8) ![]u8 {
+    return serverManifestOf(gpa, sum, "1.0.0", "1.0");
+}
+
+fn serverManifestOf(gpa: std.mem.Allocator, sum: [32]u8, version: []const u8, server_version: []const u8) ![]u8 {
+    var key_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&key_buf).?;
+    return std.fmt.allocPrint(gpa,
+        \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "{s}", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "ra", "language": "rust", "command": ["ra-test-599"],
+        \\    "download": {{ "{s}": {{ "url": "https://p/ra.gz", "sha256": "{s}", "size": 100, "format": "gz", "program": "ra", "version": "{s}" }} }} }} ] }} }}
+    , .{ version, sys, &std.fmt.bytesToHex(sum, .lower), server_version });
+}
+
+fn rustIndexOf(gpa: std.mem.Allocator, gz: []const u8) ![]u8 {
+    return rustIndexOfVersion(gpa, gz, "1.0.0");
+}
+
+fn rustIndexOfVersion(gpa: std.mem.Allocator, gz: []const u8, version: []const u8) ![]u8 {
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(gz, &d, .{});
+    return std.fmt.allocPrint(gpa, "{{ \"schema\": 1, \"plugins\": [ {{ \"id\": \"rust\", \"name\": \"Rust\", \"version\": \"{s}\", \"swala\": \">=0.1.0\", \"url\": \"https://p/rust.tar.gz\", \"sha256\": \"{s}\" }} ] }}", .{ version, &std.fmt.bytesToHex(d, .lower) });
+}
+
+test "plugin cli (#599): install downloads the plugin's server into its home; a payload not the pinned one said, the plugin still installed; download_servers false fetches none" {
+    if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const payload = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
+    defer testing.allocator.free(payload);
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(payload, &sum, .{});
+    const m = try serverManifest(testing.allocator, sum);
+    defer testing.allocator.free(m);
+    const gz = try archive.testArchive(testing.allocator, &.{.{ .name = "rust/plugin.json", .data = m }});
+    defer testing.allocator.free(gz);
+    const index = try rustIndexOf(testing.allocator, gz);
+    defer testing.allocator.free(index);
+    var fake: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index }, .{ "https://p/rust.tar.gz", gz }, .{ "https://p/ra.gz", payload } } };
+    try testing.expect(try r.run(&fake, "install", "rust"));
+    try testing.expectEqualStrings("installed rust 1.0.0\ndownloaded ra-test-599 1.0 for rust\n", r.said());
+    var vb: [@import("lsp/installs.zig").max_name]u8 = undefined;
+    const version = @import("lsp/installs.zig").versionName(&vb, .{ .url = "", .sha256 = sum, .size = 1, .format = .gz, .version = "1.0" });
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const prog = try std.fmt.bufPrint(&pb, ".local/share/swala/servers/rust/ra-test-599/{s}/ra-test-599", .{version});
+    const st = try r.tmp.dir.statFile(testing.io, prog, .{});
+    try testing.expect(st.permissions.toMode() & 0o100 != 0);
+    const cur = try r.tmp.dir.readFileAlloc(testing.io, ".local/share/swala/servers/rust/ra-test-599/current", testing.allocator, .limited(128));
+    defer testing.allocator.free(cur);
+    try testing.expectEqualStrings(version, std.mem.trim(u8, cur, "\n"));
+
+    // Other bytes at the pinned URL: said, the plugin kept, exit 0.
+    try testing.expect(try r.run(&fake, "remove", "rust"));
+    try r.tmp.dir.deleteTree(testing.io, ".local/share/swala/servers");
+    var bad: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index }, .{ "https://p/rust.tar.gz", gz }, .{ "https://p/ra.gz", "not it" } } };
+    try testing.expect(try r.run(&bad, "install", "rust"));
+    try testing.expectEqualStrings("installed rust 1.0.0\nra-test-599 couldn't be downloaded: it isn't the file its plugin pins\n", r.said());
+
+    // Downloads turned off: the payload not asked for.
+    try testing.expect(try r.run(&fake, "remove", "rust"));
+    r.download_servers = false;
+    var none: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index }, .{ "https://p/rust.tar.gz", gz } } };
+    try testing.expect(try r.run(&none, "install", "rust"));
+    try testing.expectEqualStrings("installed rust 1.0.0\n", r.said());
+
+    // Turned off: nothing fetched for it.
+    try testing.expect(try r.run(&fake, "remove", "rust"));
+    r.download_servers = true;
+    r.disabled = &.{"rust"};
+    try testing.expect(try r.run(&fake, "install", "rust"));
+    try testing.expectEqualStrings("installed rust 1.0.0\n", r.said());
+    r.disabled = &.{};
+    try testing.expect(try r.run(&fake, "remove", "rust"));
+    try testing.expect(try r.run(&none, "install", "rust"));
+    // An update pinning another build: downloaded beside it (#599 review).
+    const payload2 = try archive.testGzip(testing.allocator, "#!/bin/sh\n# 2\n");
+    defer testing.allocator.free(payload2);
+    var sum2: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(payload2, &sum2, .{});
+    const m2 = try serverManifestOf(testing.allocator, sum2, "1.1.0", "2.0");
+    defer testing.allocator.free(m2);
+    const gz2 = try archive.testArchive(testing.allocator, &.{.{ .name = "rust/plugin.json", .data = m2 }});
+    defer testing.allocator.free(gz2);
+    const index2 = try rustIndexOfVersion(testing.allocator, gz2, "1.1.0");
+    defer testing.allocator.free(index2);
+    var fake2: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index2 }, .{ "https://p/rust.tar.gz", gz2 }, .{ "https://p/ra.gz", payload2 } } };
+    try testing.expect(try r.run(&fake2, "update", "rust"));
+    try testing.expectEqualStrings("updated rust 1.0.0 to 1.1.0\ndownloaded ra-test-599 2.0 for rust\n", r.said());
 }
