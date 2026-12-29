@@ -152,7 +152,7 @@ has no download, as one of your own) keeps it from starting there.
 
 A download that fails or is cancelled is said once, in a notice with Try Again (and in the log), and isn't tried again
 until you press it, run `retry_server_downloads` or Reload Plugins, or start swala again; what it fetched so far is
-kept for that. The command line leaves Node.js, a catalog's server (ZLS) and plugins turned off to the window. The bar, when it asks, shows progress with Cancel; Not Now holds until swala
+kept for that. The command line leaves Node.js, a catalog's server and plugins turned off to the window. The bar, when it asks, shows progress with Cancel; Not Now holds until swala
 restarts.
 The file is checked against its SHA-256 again as it's unpacked. Once it's installed, the bar's notice says whether the
 server is running; one that didn't start (a folder mounted `noexec`, say) is said apart, with the log saying why.
@@ -177,12 +177,40 @@ nodejs.org, checked against its SHA-256) into `~/.local/share/swala/runtimes/`, 
 found on `PATH` runs as it is. swala's Node.js is nodejs.org's glibc build: on a musl system such as Alpine it isn't
 offered, and swala says to install Node.js 22.22.2 or later yourself. `node --version` is given 2 seconds.
 
-Instead of `download`, a server can name a `catalog` that swala asks which build fits when it's offered. The only
-catalog is `"zigtools"`: ZLS, the build that matches the Zig on `PATH` (`zig version`, run off the window's thread and
-given 5 seconds). swala checks that build against
-the catalog's SHA-256 and against its minisign signature under zigtools' key, which is pinned in swala. A signature
-for another file, such as an older release, is refused. When there's no Zig on `PATH`, or the catalog has no build for
-it, the bar says so. Try Again after a signature that didn't hold, or didn't come, asks the catalog afresh.
+Instead of `download`, a server can describe a `catalog` that swala asks which build fits when it's offered. The zig
+plugin's, for ZLS, picks the build that matches the Zig on `PATH`:
+
+```json
+"catalog": {
+  "ask": ["zig", "version"],
+  "url": "https://releases.zigtools.org/v1/zls/select-version?zig_version=${answer}&compatibility=only-runtime",
+  "build": { "url": "/${arch}-${os}/tarball", "sha256": "/${arch}-${os}/shasum", "size": "/${arch}-${os}/size",
+             "version": "/version", "message": "/message" },
+  "minisign": "RWR+9B91GBZ0zOjh6Lr17+zKf5BoSuFvrx2xSeDE57uIYvnKBGmMjOex",
+  "format": "tar.xz",
+  "program": "zls"
+}
+```
+
+- `ask` (optional): a program found on the folder's `PATH` and its arguments, run in the folder open, off the window's
+  thread, for at most 5 seconds. Its output, trimmed, is `${answer}`: 1 to 64 of `A-Z a-z 0-9 . _ + -`, else
+  nothing is asked. It isn't run in a folder you haven't trusted; with no folder open, only when you press Download.
+- `url`: the question, an `https://` URL whose host is written out (no variable in it). It takes `${answer}`
+  (percent-encoded; only with `ask`), `${os}` and `${arch}` (`linux`, `x86_64` or `aarch64`).
+- `build`: where the build is in the catalog's JSON answer, as JSON pointers (RFC 6901, `/a/b`; `${os}` and
+  `${arch}` in them): its `url` (`https://`), `sha256` (64 hex digits) and `size` (bytes, up to 512 MiB), and
+  optionally its `version` (its install folder's name, `<version>-<sha12>`) and `message` (a string there is the
+  catalog's "no build", said as it is).
+- `minisign`: the public key the builds are signed with, required. The build's signature is fetched from
+  `signature_url` (default `${url}.minisig`; it takes `${url}`, `${version}`, `${os}`, `${arch}`) and must hold
+  under that key, its trusted comment naming the file: a signature for another file, such as an older release, is
+  refused.
+- `format` and `program`: as a download's.
+
+A catalog described wrong is left out, warned with what's wrong, and the server is found on `PATH` alone. When the
+`ask` program isn't there, the catalog has no build, or its answer doesn't read, the bar says so. Try Again after a
+signature that didn't hold, or didn't come, asks the catalog afresh. The old `"catalog": "zigtools"` is still read
+this release as the object above, warned as old; it's refused from the next.
 
 A linter runs when a file opens, when it's saved, or both. Each line of its output (stdout, then stderr) that its
 `pattern` matches is a problem, shown in the Problems panel, the gutter and as an underline like a language server's.

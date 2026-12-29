@@ -542,7 +542,7 @@ test "wantsOf (#599): a pinned server whose program isn't there is wanted, once 
         .{ .name = "d", .language = "d", .file_types = &.{}, .command = try at(a, root, "onpath/v1-aaaaaaaaaaaa/onpath"), .download = dl },
         .{ .name = "e", .language = "e", .file_types = &.{}, .command = try at(a, root, "cat/.none/cat"), .download = blk: {
             var d = dl;
-            d.catalog = .zigtools;
+            d.catalog = @import("catalog.zig").zigForTest(undefined);
             break :blk d;
         } },
         .{ .name = "f", .language = "f", .file_types = &.{}, .command = &.{"plain"} },

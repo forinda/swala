@@ -13,7 +13,15 @@
     "language_servers": [
       { "name": "zls", "language": "zig", "file_types": [".zig", ".zon"],
         "command": ["zls"],
-        "catalog": "zigtools",
+        "catalog": {
+          "ask": ["zig", "version"],
+          "url": "https://releases.zigtools.org/v1/zls/select-version?zig_version=${answer}&compatibility=only-runtime",
+          "build": { "url": "/${arch}-${os}/tarball", "sha256": "/${arch}-${os}/shasum", "size": "/${arch}-${os}/size",
+                     "version": "/version", "message": "/message" },
+          "minisign": "RWR+9B91GBZ0zOjh6Lr17+zKf5BoSuFvrx2xSeDE57uIYvnKBGmMjOex",
+          "format": "tar.xz",
+          "program": "zls"
+        },
         "install_hint": "Install ZLS from https://github.com/zigtools/zls/releases, or your package manager" }
     ]
   }

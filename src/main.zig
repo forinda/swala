@@ -3198,6 +3198,8 @@ test "SWALA_STARTUP_EXIT: the run ends after the first frame shown, the start lo
     var env: std.process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("SWALA_FONT_DISCOVERY", "off");
+    // Not the machine's distribution plugins (an installed swala's).
+    try env.put("XDG_DATA_DIRS", "/nonexistent");
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
@@ -3222,6 +3224,8 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
     var env: std.process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("SWALA_FONT_DISCOVERY", "off");
+    // Not the machine's distribution plugins (an installed swala's).
+    try env.put("XDG_DATA_DIRS", "/nonexistent");
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
@@ -3722,6 +3726,8 @@ test "the theme follows the desktop's color scheme while swala runs, dark when i
     var env: std.process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("SWALA_FONT_DISCOVERY", "off");
+    // Not the machine's distribution plugins (an installed swala's).
+    try env.put("XDG_DATA_DIRS", "/nonexistent");
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;

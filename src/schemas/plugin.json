@@ -25,7 +25,7 @@
       "properties": {
         "settings": { "description": "Settings it declares, a JSON Schema subset under properties.", "type": "object" },
         "file_types": { "description": "File types for languages swala knows: \".ext\": \"language\".", "type": "object", "additionalProperties": { "type": "string" } },
-        "language_servers": { "description": "Language servers: name, language, file_types, command, settings, download.", "type": "array", "items": { "type": "object" } },
+        "language_servers": { "description": "Language servers: name, language, file_types, command, settings, download or catalog (an object: ask, url, build pointers, minisign, format, program).", "type": "array", "items": { "type": "object" } },
         "formatters": { "description": "Formatters: name, languages, command.", "type": "array", "items": { "type": "object" } },
         "linters": { "description": "Linters: a formatter's fields, when, pattern.", "type": "array", "items": { "type": "object" } },
         "debuggers": { "description": "Debug adapters: type, title, languages, command, configurations.", "type": "array", "items": { "type": "object" } },
