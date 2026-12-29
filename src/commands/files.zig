@@ -13,6 +13,20 @@ const Buffer = @import("../Buffer.zig");
 
 pub const commands = [_]Spec{
     .{
+        .name = "reload_from_disk",
+        .title = "File: Reload from Disk",
+        .description = "Read the file shown again from disk, as one undo step: unsaved edits dropped, Ctrl+Z brings them back (#567).",
+        .run = simple(reloadFromDisk),
+        // It drops the person's unsaved edits: theirs to ask for.
+        .who = .person,
+    },
+    .{
+        .name = "compare_with_disk",
+        .title = "File: Compare with Disk",
+        .description = "Show the file's text beside what's on disk now (#567).",
+        .run = simple(compareWithDisk),
+    },
+    .{
         .name = "reveal_in_file_manager",
         .title = "Reveal in File Manager",
         .description = "Show the file or folder in the desktop's file manager (the OpenURI portal). `path` (from the folder open, or absolute inside it) else the explorer's selected row while it has the keys, else the file shown.",
@@ -189,8 +203,10 @@ pub const commands = [_]Spec{
     .{
         .name = "toggle_secondary_side_bar",
         .title = "Toggle Secondary Side Bar",
-        .description = "Show or hide the secondary side bar, right of the editor; hidden, the text gets the keys. Its width and whether it shows are kept with the folder.",
+        .description = "Show or hide the secondary side bar, right of the editor, with the view it hid (#497); hidden, the text gets the keys. Its width and whether it shows are kept with the folder.",
         .run = simple(View.toggleSecondarySideBar),
+        // The terminal may live there (#497 review): the person's.
+        .who = .person,
         .in_fields = true,
         .over_terminal = true,
         .keys = &.{"ctrl+alt+b"},
@@ -368,4 +384,12 @@ fn noWindow(v: *View, c: Call, why: []const u8) Error!?[]const u8 {
 
 fn refused(a: std.mem.Allocator, why: []const u8) error{OutOfMemory}![]const u8 {
     return std.json.Stringify.valueAlloc(a, .{ .refused = why }, .{});
+}
+
+fn reloadFromDisk(v: *View) Error!void {
+    @import("../view/disk_watch.zig").act(v, v.openingSerial(), 0);
+}
+
+fn compareWithDisk(v: *View) Error!void {
+    @import("../view/disk_watch.zig").act(v, v.openingSerial(), 1);
 }

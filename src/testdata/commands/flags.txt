@@ -50,6 +50,7 @@ command undo	fields=false terminal=false edits=true
 command unique_selections	fields=false terminal=false edits=true
 command upper_case	fields=false terminal=false edits=true
 commit	fields=true terminal=false edits=false
+compare_with_disk	fields=false terminal=false edits=false
 continue_debugging	fields=false terminal=false edits=false
 continue_operation	fields=true terminal=false edits=false
 copy	fields=false terminal=false edits=true
@@ -91,6 +92,7 @@ markdown_preview_toggle	fields=true terminal=false edits=false
 mention_in_composer	fields=true terminal=false edits=false
 move_panel	fields=true terminal=true edits=false
 move_to_group	fields=true terminal=false edits=false
+move_view	fields=true terminal=true edits=false
 new_composer_session	fields=false terminal=false edits=false
 new_file	fields=true terminal=false edits=false
 new_file_in_explorer	fields=true terminal=false edits=false
@@ -129,6 +131,7 @@ quick_open	fields=true terminal=true edits=false
 rebase_list_toggle	fields=true terminal=false edits=false
 rebase_onto	fields=true terminal=false edits=false
 refresh_explorer	fields=true terminal=false edits=false
+reload_from_disk	fields=false terminal=false edits=false
 reload_plugins	fields=true terminal=false edits=false
 remove_all_breakpoints	fields=false terminal=false edits=false
 rename_file	fields=true terminal=false edits=false
@@ -189,6 +192,7 @@ toggle_outline	fields=true terminal=false edits=false
 toggle_output	fields=true terminal=true edits=false
 toggle_panel	fields=true terminal=true edits=false
 toggle_pin_tab	fields=true terminal=false edits=false
+toggle_primary_side_bar	fields=true terminal=true edits=false
 toggle_problems	fields=true terminal=true edits=false
 toggle_run_and_debug	fields=true terminal=false edits=false
 toggle_scm_counts	fields=true terminal=true edits=false

@@ -369,7 +369,7 @@ pub fn restore(v: *View) !bool {
     if (s.explorer and !v.explorer.shown) try v.toggleExplorer();
     // Search in the side bar (#488), its fields as they were, not focused.
     if (s.search) {
-        v.hideSideViews();
+        @import("view/places.zig").clearFor(v, .search);
         v.project.open = true;
     }
     if (s.sizes[0]) |x| v.explorer.fraction = x;

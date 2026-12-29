@@ -29,32 +29,21 @@ pub const State = struct {
 const Toggle = struct { icon: zui.icons.Icon, label: []const u8, action: keymap.Action };
 
 const toggles = [_]Toggle{
-    .{ .icon = zui.icons.lucide.panel_left, .label = "Toggle Primary Side Bar", .action = .toggle_explorer },
+    .{ .icon = zui.icons.lucide.panel_left, .label = "Toggle Primary Side Bar", .action = .toggle_primary_side_bar },
     .{ .icon = zui.icons.lucide.panel_bottom, .label = "Toggle Panel", .action = .toggle_panel },
     .{ .icon = zui.icons.lucide.panel_right, .label = "Toggle Secondary Side Bar", .action = .toggle_secondary_side_bar },
 };
 
 fn shown(v: *const View, i: usize) bool {
     return switch (i) {
-        // Any side view: the bar is there.
-        0 => v.explorer.shown or v.project.open or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown,
+        // Any view in it: the bar is there.
+        0 => @import("places.zig").inPlace(v, .primary) != null,
         1 => v.dock.open,
         else => v.secondary.shown,
     };
 }
 
 /// The buttons' width in a row `h` tall.
-/// The side view shown, as the action that shows it.
-fn sideView(v: *const View) keymap.Action {
-    if (v.project.open) return .open_project_search;
-    if (v.scm.shown) return .toggle_source_control;
-    if (v.outline_shown) return .toggle_outline;
-    if (v.plugins_shown) return .show_plugins;
-    if (v.debug_shown) return .toggle_run_and_debug;
-    if (v.composer_shown) return .toggle_composer;
-    return .toggle_explorer;
-}
-
 pub fn width(v: *const View, h: f32) f32 {
     var n: f32 = 0;
     if (v.options.chrome.title_buttons) n += toggles.len;
@@ -73,12 +62,8 @@ pub fn buttons(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
         const r: zui.DrawList.Rect = .{ .x = x, .y = rect.y, .w = side, .h = side };
         const b: zui.DrawList.Rect = .{ .x = r.x + inner, .y = r.y + inner, .w = r.w - 2 * inner, .h = r.h - 2 * inner };
         if (try zui.widgets.iconButton(f, @src(), b, t.icon, t.label, .{ .key = i, .variant = .flat })) {
-            // Any side view showing: the bar hidden, whichever it is, and
-            // that view the one shown again next (Search needs a folder).
-            if (i == 0 and shown(v, 0)) {
-                v.side_last = sideView(v);
-                v.hideSideViews();
-            } else v.menu_action = if (i == 0) (if (v.side_last == .open_project_search and v.project.root.len == 0) .toggle_explorer else v.side_last) else t.action;
+            // The side bars' toggles bring back the view they hid (#497).
+            v.menu_action = t.action;
             f.redrawIn(0);
         }
         const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];

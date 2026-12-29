@@ -89,6 +89,8 @@ with its description and a JSON Schema of its arguments.
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `open_keyboard_shortcuts`, `list_keybindings` | The settings at Keyboard Shortcuts ([Keyboard Shortcuts](keys.md#keyboard-shortcuts)); every binding and every action a key can run as JSON: title, action, keys, source (`built_in`, `shipped`, `machine`, `user`), `removed` (unbound by a keymap.json), conflicts |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
+| `reload_from_disk` | Reads the file shown again from disk as one undo step: unsaved edits dropped, Ctrl+Z brings them back |
+| `compare_with_disk` | Shows the file's text beside what's on disk now |
 | `cancel_server_download` | Stops the language server download running by itself; it isn't tried again until `retry_server_downloads`, Reload Plugins or a restart |
 | `retry_server_downloads` | Tries again the language server downloads that failed or were cancelled this run |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
@@ -120,7 +122,9 @@ with its description and a JSON Schema of its arguments.
 | `toggle_editor_title_actions` | Show or hide the buttons at the tab strip's end: Previous Change, Next Change, Open Changes (off without changes against HEAD), Split Editor, and a Markdown file's preview buttons (`editor.title_actions`) |
 | `toggle_explorer_tools`, `toggle_scm_counts` | Show or hide the explorer's header tools (`explorer.header_tools`) or Source Control's lines added and removed (`scm.counts`) |
 | `customize_layout` | A menu of the window's pieces, each checked while it shows, and the panel's position; a choice toggles it (View › Customize Layout…, the title row's button) |
-| `toggle_secondary_side_bar` | Show or hide the secondary side bar, right of the editor (View › Secondary Side Bar); hidden, the text gets the keys; whether it shows and its width come back with the folder |
+| `toggle_secondary_side_bar` | Show or hide the secondary side bar, right of the editor (View › Secondary Side Bar), with the view it hid; hidden, the text gets the keys; whether it shows and its width come back with the folder |
+| `toggle_primary_side_bar` | Hide the side bar left of the editor, or show the view it hid again (the Explorer at first); the title row's first button |
+| `move_view` | A view to a place: `view` `explorer`, `search`, `source_control`, `outline`, `run_and_debug`, `composer`, `plugins` or `terminal`; `place` `primary`, `secondary` or `panel` (the terminal and composer only), written as `layout.views` in your config.json; with neither, the palette asks for both (View › Move View…; an agent or remote client names them) |
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |

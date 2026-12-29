@@ -104,6 +104,7 @@ pub const menus = [_]Menu{
         sep,
         act("Panel", .toggle_panel),
         act("Panel Position…", .move_panel),
+        act("Move View…", .move_view),
         act("Problems", .toggle_problems),
         act("Output", .toggle_output),
         act("Debug Console", .toggle_debug_console),

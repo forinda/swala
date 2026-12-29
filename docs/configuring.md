@@ -192,6 +192,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "inlay_hints": true,                 // language servers' type and parameter hints
   "diff.layout": "unified",            // the diff view's: unified, split or guided (its switch writes it)
   "panel.position": "bottom",          // the panel's place: bottom, left or right of the editor (move_panel writes it)
+  "layout.views": {},                  // where views live, e.g. { "search": "secondary", "terminal": "primary" } (move_view writes it)
   "git.autofetch": false,              // true: fetch every remote every 3 minutes while a trusted repository folder is open
   "explorer.git_status": true,         // explorer rows colored and lettered by their Git status, folders holding changes colored
   "release_notes.show_on_update": true, // What's New opens once after an update (Help › What's New any time)

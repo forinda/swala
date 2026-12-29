@@ -570,6 +570,9 @@ pub fn main(init: std.process.Init) !u8 {
     view.plugin_panels.output = &out;
     // The project's session (#138): its tabs back; with no arguments and
     // none, the Welcome tab.
+    // Views where `layout.views` puts them first (#497 review), so the
+    // session's side views come back in their own places.
+    view.places = s.config.options.views;
     const restored = try @import("session.zig").restore(view);
     if (args.len < 2 and !restored) try view.showWelcome();
     // What's New after an update (#586): version.txt in the state folder
@@ -805,6 +808,8 @@ const App = struct {
     language: ?[]const u8,
     /// `panel.position` as `apply` last copied it into the view (#495).
     panel_seen: ?configMod.PanelPosition = null,
+    /// `layout.views` as `apply` last copied it into the view (#497).
+    views_seen: ?configMod.ViewPlaces = null,
     watch: ?*Watch = null,
     /// keymap.json's.
     watch_keys: ?*Watch = null,
@@ -1022,6 +1027,7 @@ const App = struct {
             // Another folder: its panel position in force whatever was
             // moved in the last (#556 review).
             app.panel_seen = null;
+            app.views_seen = null;
             app.project.deinit(app.io, app.gpa);
             if (now) |r| {
                 app.project.root = try app.gpa.dupe(u8, r);
@@ -1257,6 +1263,11 @@ const App = struct {
         if (app.panel_seen != app.config.options.panel_position) {
             app.panel_seen = app.config.options.panel_position;
             app.view.dock.position = app.config.options.panel_position;
+        }
+        // The views' places too (#497), each moved to where it lives now.
+        if (app.views_seen == null or !std.meta.eql(app.views_seen.?, app.config.options.views)) {
+            app.views_seen = app.config.options.views;
+            app.view.placeAll(app.config.options.views);
         }
         var o = app.config.options;
         o.tab_width = app.config.tabWidthFor(app.language);
@@ -1696,6 +1707,7 @@ const App = struct {
         try app.view.build(f);
         app.saveDiffLayout();
         app.savePanelPosition();
+        app.saveViewPlaces();
         app.saveChrome();
     }
 
@@ -1754,6 +1766,29 @@ const App = struct {
         }
     }
 
+    /// `move_view` moved a view (#497): every place kept as `layout.views`
+    /// in the user's config.json (those not at their defaults); in force
+    /// now unless a folder sets its own.
+    fn saveViewPlaces(app: *App) void {
+        if (!app.view.views_moved) return;
+        app.view.views_moved = false;
+        if (layoutAbove(app.config.from.views)) {
+            // ponytail: not written, so the folder's own map isn't copied
+            // into the user's; a move for every folder then goes through
+            // config.json by hand.
+            return app.view.say(.info, "This folder sets its own view places: the move is for this window only.", .{});
+        }
+        var aw: std.Io.Writer.Allocating = .init(app.gpa);
+        defer aw.deinit();
+        writeViews(&aw.writer, app.view.places) catch return;
+        @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "layout.views", aw.written()) catch |e| {
+            std.log.scoped(.swala).warn("layout.views not written: {t}", .{e});
+            return app.view.say(.warning, "The view moved, but config.json couldn't be written ({t}): it's back where it was next time.", .{e});
+        };
+        app.config.options.views = app.view.places;
+        app.views_seen = app.view.places;
+    }
+
     /// The diff view's layout switch moved (#418): kept as `diff.layout`
     /// in the user's config.json, for the next time it opens.
     fn saveDiffLayout(app: *App) void {
@@ -1778,6 +1813,18 @@ const App = struct {
             app.config.options.diff_layout = l;
             app.view.options.diff_layout = l;
         }
+    }
+
+    /// `places` as `layout.views`' value: the views away from their
+    /// defaults, `{}` with none.
+    fn writeViews(out: *std.Io.Writer, places: configMod.ViewPlaces) !void {
+        try out.writeAll("{");
+        var first = true;
+        for (std.enums.values(configMod.ViewId)) |id| if (places.get(id) != configMod.view_places_default.get(id)) {
+            try out.print("{s} \"{t}\": \"{t}\"", .{ if (first) "" else ",", id, places.get(id) });
+            first = false;
+        };
+        try out.writeAll(if (first) "}" else " }");
     }
 
     fn layoutAbove(k: ?@import("layers.zig").Kind) bool {
@@ -2564,6 +2611,38 @@ test "move_panel (#495): the position written to the user's config.json and in f
     try std.testing.expect(std.mem.indexOf(u8, text, "\"panel.position\": \"left\"") != null);
 }
 
+test "move_view (#497): the places written to the user's config.json, in force at once; layout.views read puts views there" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "{\n  // kept\n  \"tab_width\": 2\n}\n" });
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{ \"layout.views\": { \"outline\": \"secondary\" } }", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    try app.apply();
+    try std.testing.expectEqual(configMod.ViewPlace.secondary, view.places.get(.outline));
+    try std.testing.expect(!view.views_moved);
+    try @import("view/places.zig").move(&view, .search, .secondary);
+    app.saveViewPlaces();
+    try app.apply();
+    try std.testing.expectEqual(configMod.ViewPlace.secondary, view.places.get(.search));
+    try std.testing.expect(!view.views_moved);
+    var buf: [512]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "// kept") != null and std.mem.indexOf(u8, text, "\"tab_width\": 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"layout.views\": { \"search\": \"secondary\", \"outline\": \"secondary\" }") != null);
+    // Read back, the same places.
+    var back = try configMod.Config.parse(gpa, text, "config.json");
+    defer back.deinit();
+    try std.testing.expect(std.meta.eql(view.places, back.options.views));
+}
+
 test "move_panel (#556 review): a move in a folder that sets its own position doesn't follow into another folder setting the same" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
@@ -2928,8 +3007,10 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // TypeScript version, which picks a program (#537); a new window and
     // a folder in one, which start swala again (#552); the window's nine
     // pieces, written to the user's config.json (#533); a terminal split
-    // and the keys moved between splits (#585).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3, gated);
+    // and the keys moved between splits (#585); reloading from disk,
+    // which drops the person's edits (#567); the two side bars' toggles,
+    // which may show a terminal (#497).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
