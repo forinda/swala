@@ -217,7 +217,7 @@ fn zigRig(r: *LspRig, servers: *[1]LanguageServer) !void {
     r.config.language_servers = servers;
     r.config.download_servers = false; // the bar asking first
     r.fake.fail = error.NotFound;
-    // The rig's own text started the built-in zls: gone with the folder.
+    // The rig's own text started its zls: gone with the folder.
     try r.servers.setRoot(null, r.servers.root);
     try trustRoot(r);
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "const x = 1;\n" });

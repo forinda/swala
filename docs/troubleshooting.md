@@ -18,6 +18,10 @@ and your system in a few lines.
   bundled JetBrains Mono. A font it can't read is named in the log.
 - **Logs** go to stderr, or to `SWALA_LOG_FILE`, and to Output's `swala` channel (Ctrl+K Ctrl+H). A language
   server's own messages (its stderr) are in its channel there. `SWALA_LOG=debug` shows everything but the terminal's screen, whose scopes (`stream`, `osc`, `screen`, …) show errors only unless named (`SWALA_LOG=stream:debug`).
+- **Zig, TypeScript or JSON files have no language server:** swala runs none of its own (since 0.11.0); install the
+  `zig`, `typescript` or `json` plugin (`swala --plugin install zig`, or the suggestion bar's Install). A `zls` on
+  `PATH` isn't used without the zig plugin. An older swala's `share/swala/plugins/` left in its install prefix (an
+  archive unpacked over it) keeps loading its old copies and keeps the bar from offering the new ones: delete it.
 - **A downloaded language server misbehaves:** each one swala downloaded is in
   `~/.local/share/swala/servers/<plugin>/<program>/`, a folder per version and `current` naming the one that runs.
   Delete the program's folder (with swala closed) and the next file of its language downloads it again.

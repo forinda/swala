@@ -567,7 +567,8 @@ pub const LspRig = struct {
     pub fn initWith(r: *LspRig, text: []const u8, server_caps: []const u8) !void {
         const gpa = std.testing.allocator;
         r.tmp = std.testing.tmpDir(.{});
-        r.config = try config.Config.parse(gpa, "{}", "config.json");
+        // A Zig server as the zig plugin gives one (#612: none built in).
+        r.config = try config.Config.parse(gpa, "{\"language_servers\":{\"zig\":{\"command\":[\"zls\"]}}}", "config.json");
         r.set = .init(gpa, &@import("../theme.zig").Theme.dark);
         r.files = .{ .gpa = gpa, .io = std.testing.io, .dir = r.tmp.dir, .wake = .{ .ctx = r, .call = struct {
             fn call(_: *anyopaque) void {}

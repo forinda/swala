@@ -8,8 +8,18 @@
 //! without a plugins folder, "Download" opens the archive through the
 //! desktop. "Don't Suggest" keeps it from being suggested again (the
 //! state folder's `plugin-suggestions`); closing it is "not now". One bar
-//! at a time, each plugin at most once a run.
+//! at a time, each plugin at most once a run. #612: swala ships no
+//! language plugins, so a file swala knows with no server is offered its
+//! plugin, and the bar says when what swala downloaded for it is kept
+//! (`<data>/swala/servers/<id>/`); a plugin `plugins.enabled` names but
+//! isn't installed is offered once an index is here (`offerMissing`),
+//! with `plugins.suggest` off too (asked for by name).
 // ponytail: unpacked on the frame thread (at most `archive.max_unpacked`).
+// ponytail: an add-on (Emmet) is never offered by file (the index leaves
+// its languages out), only found in Plugins; offer it when its program is
+// on PATH once the index lists commands.
+// ponytail: a missing plugins.enabled plugin is offered only once an index
+// is cached or fetched: with no network on a first run, a later run.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -109,6 +119,11 @@ pub const State = struct {
     asked: usize = 0,
     /// The fetched index, waiting for no bar to borrow `index`.
     next: ?suggest.Index = null,
+    /// Ids `plugins.enabled` names that aren't installed (#612), offered
+    /// once an index is here; borrowed.
+    missing: []const []const u8 = &.{},
+    /// `missing` looked at with an index.
+    missing_done: bool = false,
     buf: [320]u8 = undefined,
     len: usize = 0,
     said: [200]u8 = undefined,
@@ -150,7 +165,8 @@ pub fn consider(v: *View, want: suggest.Want, skip: suggest.Skip, version: []con
     try s.shown.append(v.editor.gpa, try v.editor.gpa.dupe(u8, e.id));
     s.confirming = false;
     var w: std.Io.Writer = .fixed(&s.buf);
-    w.print("{s} files: the {s} plugin (", .{ e.name, e.name }) catch {};
+    const name = shortName(e);
+    w.print("{s} files: the {s} plugin (", .{ name, name }) catch {};
     var n: usize = 0;
     for (e.kinds) |k| {
         const word = if (std.mem.eql(u8, k, "grammars")) "grammar" else if (std.mem.eql(u8, k, "language_servers")) "language server" else continue;
@@ -158,12 +174,71 @@ pub fn consider(v: *View, want: suggest.Want, skip: suggest.Skip, version: []con
         n += 1;
     }
     if (n == 0) w.writeAll("colors") catch {};
-    w.writeAll(if (installable(s, e)) ") would help." else ") would help. Download it into ~/.local/share/swala/plugins/.") catch {};
-    // Not the plugins repo's (#104): said before Install is pressed.
-    if (!plugin_index.reviewed(e)) {
-        const host = plugin_index.hostOf(e.source);
-        if (host.len > 0) w.print(" Not reviewed: from {s}.", .{host}) catch {} else w.writeAll(" Not reviewed.") catch {};
-    }
+    w.writeAll(") would help.") catch {};
+    reviewed(e, &w);
+    if (!installable(s, e)) w.writeAll(" Download it into ~/.local/share/swala/plugins/.") catch {};
+    if (kept(s, e.id)) w.writeAll(" It used to come with swala; the server it downloaded is still there and is used once the plugin is installed.") catch {};
+    show(v, e, &w);
+}
+
+/// The plugins swala shipped before #612.
+const shipped = [_][]const u8{ "typescript", "emmet", "json", "zig", "claude" };
+
+/// What swala downloaded for plugin `id`, one it shipped, is there
+/// (#612): the servers folder beside the plugins folder.
+fn kept(s: *const State, id: []const u8) bool {
+    for (shipped) |x| {
+        if (std.mem.eql(u8, x, id)) break;
+    } else return false;
+    const p = s.plugins orelse return false;
+    const data = std.fs.path.dirname(p.root) orelse return false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}/servers/{s}", .{ data, id }) catch return false;
+    const st = std.Io.Dir.cwd().statFile(p.io, path, .{}) catch return false;
+    return st.kind == .directory;
+}
+
+/// The first of `s.missing` the index has (#612): "Install the Claude
+/// plugin: …", once.
+pub fn offerMissing(v: *View, version: []const u8) error{OutOfMemory}!void {
+    const s = &v.suggestion;
+    // Not `s.on`: plugins.enabled asked for these by name.
+    if (s.revealed or s.missing_done) return;
+    const index = s.index orelse return;
+    s.missing_done = true;
+    const skip: suggest.Skip = .{ .declined = @ptrCast(s.declined.items), .shown = @ptrCast(s.shown.items) };
+    const e = for (s.missing) |id| {
+        if (suggest.pickId(index.entries, id, skip, version)) |e| break e;
+    } else return;
+    try s.shown.append(v.editor.gpa, try v.editor.gpa.dupe(u8, e.id));
+    s.confirming = false;
+    var w: std.Io.Writer = .fixed(&s.buf);
+    w.print("plugins.enabled turns on the {s} plugin, but it isn't installed.", .{shortName(e)}) catch {};
+    reviewed(e, &w);
+    if (!installable(s, e)) w.writeAll(" Download it into ~/.local/share/swala/plugins/.") catch {};
+    show(v, e, &w);
+}
+
+/// An index's name, at most 64 bytes (whole characters) in the bar's text,
+/// so the sentences after it fit.
+fn shortName(e: *const suggest.Entry) []const u8 {
+    if (e.name.len <= 64) return e.name;
+    var n: usize = 64;
+    while (n > 0 and e.name[n] & 0xC0 == 0x80) n -= 1;
+    return e.name[0..n];
+}
+
+/// Not the plugins repo's (#104): said before Install is pressed, right
+/// after the offer, so a long text never cuts it off.
+fn reviewed(e: *const suggest.Entry, w: *std.Io.Writer) void {
+    if (plugin_index.reviewed(e)) return;
+    const host = plugin_index.hostOf(e.source);
+    if (host.len > 0) w.print(" Not reviewed: from {s}.", .{host}) catch {} else w.writeAll(" Not reviewed.") catch {};
+}
+
+/// The bar shown for `e`, its text `w`'s.
+fn show(v: *View, e: *const suggest.Entry, w: *std.Io.Writer) void {
+    const s = &v.suggestion;
     s.len = w.end;
     s.current = e;
     s.revealed = true;
@@ -183,7 +258,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         if (s.index) |*i| i.deinit();
         s.index = n;
         s.next = null;
+        s.missing_done = false; // a newer index may have them
     };
+    if (s.current == null) try offerMissing(v, @import("build_options").version);
     const e = s.current orelse return 0;
     if (!s.revealed) return 0;
     var dont_buf: [96]u8 = undefined;
@@ -290,6 +367,7 @@ pub fn retarget(v: *View, sources: []const []const u8) error{OutOfMemory}!void {
         if (s.index) |*i| i.deinit();
         s.index = s.next;
         s.next = null;
+        s.missing_done = false;
     }
 }
 
@@ -390,6 +468,7 @@ pub fn take(v: *View, fetched: []const zui.Ui.Fetched) void {
         if (s.index) |*i| i.deinit();
         s.index = n;
         s.next = null;
+        s.missing_done = false; // a newer index may have them
     };
     const i = s.installing orelse return;
     const got = for (fetched) |x| {
