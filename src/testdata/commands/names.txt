@@ -53,6 +53,7 @@ markdown_preview_toggle
 mention_in_composer
 move_panel
 move_to_group
+move_view
 new_composer_session
 new_file
 new_file_in_explorer
@@ -152,6 +153,7 @@ toggle_outline
 toggle_output
 toggle_panel
 toggle_pin_tab
+toggle_primary_side_bar
 toggle_problems
 toggle_run_and_debug
 toggle_scm_counts

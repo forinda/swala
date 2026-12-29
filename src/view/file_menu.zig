@@ -400,7 +400,7 @@ pub fn run(v: *View, item: Item, t: Target) !?[]const u8 {
             v.terminals.openIn(dir);
         },
         .find_in_folder => {
-            v.hideSideViews();
+            @import("places.zig").clearFor(v, .search);
             const p = &v.project;
             try p.show(gpa, v.editor);
             p.files.clearRetainingCapacity();

@@ -24,6 +24,8 @@ const top = [_]Item{
     // Only while a composer is on (#514).
     .{ .label = "Composer", .icon = zui.icons.lucide.bot, .action = .toggle_composer },
     .{ .label = "Plugins", .icon = zui.icons.lucide.blocks, .action = .show_plugins },
+    // Only while it lives in the primary side bar (#497).
+    .{ .label = "Terminal", .icon = zui.icons.lucide.terminal, .action = .toggle_terminal },
     .{ .label = "Problems", .icon = icons.ui(.problems), .action = .toggle_problems },
 };
 const bottom = [_]Item{
@@ -44,14 +46,28 @@ fn isOpen(v: *const View, a: keymap.Action) ?bool {
         .toggle_composer => v.composer_shown,
         .show_plugins => v.plugins_shown,
         .open_project_search => v.project.open,
+        .toggle_terminal => v.terminals.shown,
         .toggle_problems => v.problems.open,
         .open_settings => v.settings_shown,
         else => null,
     };
 }
 
+fn viewOf(a: keymap.Action) ?@import("../config.zig").ViewId {
+    return switch (a) {
+        .toggle_explorer => .explorer,
+        .open_project_search => .search,
+        .toggle_source_control => .source_control,
+        .toggle_run_and_debug => .run_and_debug,
+        .toggle_composer => .composer,
+        .show_plugins => .plugins,
+        .toggle_terminal => .terminal,
+        else => null,
+    };
+}
+
 /// A count in the theme's badge color (#357), else the accent.
-fn countBadge(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, count: usize, label: []const u8) !void {
+pub fn countBadge(v: *const View, f: *zui.Ui.Frame, r: zui.DrawList.Rect, count: usize, label: []const u8) !void {
     var scope: @import("../region.zig").Scope = undefined;
     scope.begin(f, .{ .active = v.regions.get(.activity_bar).badge });
     defer scope.end(f);
@@ -73,6 +89,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
     var slots: usize = 0;
     for (top, 0..) |it, i| {
         if (it.action == .toggle_composer and !@import("composer.zig").available(v)) continue;
+        // The primary side bar's views only (#497): one moved elsewhere
+        // is reached by its keys and its side bar's header.
+        if (viewOf(it.action)) |id| if (v.places.get(id) != .primary) continue;
         const r: zui.DrawList.Rect = .{ .x = rect.x, .y = rect.y + @as(f32, @floatFromInt(slots)) * size, .w = size, .h = size };
         slots += 1;
         if (try button(v, f, r, it, i)) chosen = it.action;

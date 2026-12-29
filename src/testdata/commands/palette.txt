@@ -65,6 +65,7 @@ markdown_preview	Open Markdown Preview to the Side
 markdown_preview_toggle	Toggle Markdown Preview
 mention_in_composer	Mention in Composer
 move_panel	Panel Position…
+move_view	Move View…
 new_composer_session	New Composer Session
 new_file	New File
 new_file_in_explorer	Explorer: New File
@@ -195,6 +196,7 @@ toggle_outline	Toggle Outline
 toggle_output	Toggle Output
 toggle_panel	Toggle Panel
 toggle_pin_tab	Pin or Unpin Tab
+toggle_primary_side_bar	Toggle Primary Side Bar
 toggle_problems	Toggle Problems
 toggle_run_and_debug	Toggle Run and Debug
 toggle_scm_counts	Toggle Source Control Counts

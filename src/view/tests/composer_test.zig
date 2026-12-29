@@ -946,3 +946,40 @@ test "composer (#556 review): Mention in Composer after a word puts a space firs
     const uri = if (blocks[0].uri) |u| u else blocks[0].resource.?.uri;
     try testing.expect(std.mem.endsWith(u8, uri, "/src/a%20b.txt"));
 }
+
+test "composer (#497): moved to the panel mid-turn, then to the secondary side bar: the same session, the agent's reply landing after each move" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    r.h.w.inject(.{ .text = .init("fix the bug") });
+    try r.frames(1);
+    r.h.key(.enter, .{});
+    try r.frames(3);
+    try testing.expectEqual(.prompting, r.h.view.composer.?.session.state);
+    const kept = r.h.view.composer.?;
+    try testing.expectEqualStrings("s1", kept.session.session_id.items);
+    _ = try r.run(Buffer.local, "move_view", "{\"view\": \"composer\", \"place\": \"panel\"}");
+    try r.frames(2);
+    try testing.expect(r.h.view.dock.open and r.h.view.composer_shown);
+    _ = r.node(.tab, "Composer") orelse return error.TestNoTab;
+    try r.update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"On it\"}}");
+    try testing.expectEqual(.prompting, r.h.view.composer.?.session.state);
+    try testing.expect(harness.nodeWith(&r.h.ui, .list_item, "On it") != null);
+    const box = r.node(.text_input, "Message Fake") orelse return error.TestNoBox;
+    const d = r.h.view.dock.rect;
+    try testing.expect(box.bounds.y >= d.y and box.bounds.y < d.y + d.h);
+    _ = try r.run(Buffer.local, "move_view", "{\"view\": \"composer\", \"place\": \"secondary\"}");
+    try r.frames(2);
+    try testing.expect(!r.h.view.dock.open and r.h.view.secondary.shown);
+    try r.update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\" and done\"}}");
+    try testing.expect(harness.nodeWith(&r.h.ui, .list_item, "On it and done") != null);
+    // The same session, still running: its id and state as before.
+    try testing.expectEqual(kept, r.h.view.composer.?);
+    try testing.expectEqualStrings("s1", kept.session.session_id.items);
+    try testing.expectEqual(.prompting, kept.session.state);
+}
