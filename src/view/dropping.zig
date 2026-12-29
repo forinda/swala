@@ -10,7 +10,7 @@
 //!   first). On the outer quarter of a side of the text (#609,
 //!   `groups.zoneOf`), in a new group there; the half it'd take tinted
 //!   and said as a status.
-//! - A tab dragged out of its strip (zui's `tab_kind`, its tag the
+//! - A tab dragged out of its strip (zui's `tab_drag_kind`, its tag the
 //!   file's serial or the page's kind): to another group's text or strip,
 //!   moved there; to a side, into a new group there; Ctrl copies a
 //!   file's (a page always moves); Escape (zui's) cancels.
@@ -40,17 +40,10 @@ const View = @import("../view.zig").View;
 const file_menu = @import("file_menu.zig");
 const groups = @import("groups.zig");
 
-/// A tab dragged out of a zui strip (#609): zui's `tab_kind` and
-/// `TabDrag`, as its tabs.zig makes them.
-// ponytail: zui v0.17.1 keeps these to itself (widgets/tabs.zig); mirrored
-// here until zui exports them, then use zui.widgets' own.
-const TabDrag = extern struct { strip: u64, tab: u64, tag: u64 };
-const tab_kind = "zui/tab";
-
-fn tabDragOf(p: zui.drag.Payload) ?TabDrag {
-    if (!std.mem.eql(u8, p.kind, tab_kind) or p.data.len != @sizeOf(TabDrag)) return null;
-    return std.mem.bytesToValue(TabDrag, p.data);
-}
+/// A tab dragged out of a zui strip (#609): zui's own (z-ui#1071).
+const TabDrag = zui.widgets.TabDrag;
+const tab_kind = zui.widgets.tab_drag_kind;
+const tabDragOf = zui.widgets.tabDragOf;
 
 /// Most paths one drop takes.
 pub const max_dropped = 64;

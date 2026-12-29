@@ -25,6 +25,9 @@ const std = @import("std");
 const env_probe = @import("../env_probe.zig");
 const tool_path = @import("../tool_path.zig");
 const builtin = @import("builtin");
+/// zui watches fds here, handles on Windows (z-ui#1064), where language
+/// servers don't run.
+const posix_fds = builtin.os.tag != .windows;
 const zui = @import("zui");
 const Client = @import("Client.zig");
 const position = @import("position.zig");
@@ -535,9 +538,11 @@ fn closeOn(s: *Servers, sv: *Server, doc: *Document) void {
 /// out.
 fn stopServer(s: *Servers, sv: *Server, sources: ?*zui.Sources, ms: u32) void {
     if (sources) |src| {
-        if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
-        if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
-        if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
+        if (comptime posix_fds) {
+            if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
+            if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
+            if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
+        }
         if (sv.timer) |t| src.removeTimer(t);
     }
     for (sv.docs.items) |*e| {
@@ -587,7 +592,7 @@ pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         s.start(sv);
     };
     var heard: std.ArrayList(Client.Heard) = .empty;
-    for (f.fds) |fd| for (s.servers.items) |sv| {
+    if (comptime posix_fds) for (f.fds) |fd| for (s.servers.items) |sv| {
         if (fd.fd == sv.watched_from and sv.client.state != .dead) {
             heard.clearRetainingCapacity();
             try sv.client.readable(f.arena, &heard);
@@ -1724,6 +1729,7 @@ fn watch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
 /// still read each frame, it only wakes no frame then). A watch that
 /// failed isn't recorded, so the next frame tries again.
 fn watchIn(sources: *zui.Sources, sv: *Server) void {
+    if (comptime !posix_fds) return;
     if (sv.client.state == .dead) return;
     if (sv.watched_from != sv.client.from) {
         if (sources.watchFd(sv.client.from, .{ .readable = true })) |_| {
@@ -1758,11 +1764,11 @@ fn watchIn(sources: *zui.Sources, sv: *Server) void {
 
 fn unwatch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     _ = s;
-    if (f.sources) |sources| {
+    if (comptime posix_fds) if (f.sources) |sources| {
         if (sv.watched_from >= 0) sources.unwatchFd(sv.watched_from);
         if (sv.watched_to >= 0) sources.unwatchFd(sv.watched_to);
         if (sv.watched_err >= 0) sources.unwatchFd(sv.watched_err);
-    }
+    };
     sv.watched_from = -1;
     sv.watched_to = -1;
     sv.watched_err = -1;

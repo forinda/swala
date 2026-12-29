@@ -1106,6 +1106,8 @@ pub fn flush(v: *View, f: *zui.Ui.Frame) void {
 }
 
 fn watch(sources: *zui.Sources, at: *i32, fd: i32, how: zui.Sources.Ready) void {
+    // zui watches handles on Windows (z-ui#1064); agents run on Linux only.
+    if (comptime builtin.os.tag == .windows) return;
     if (at.* == fd) return;
     if (at.* >= 0) sources.unwatchFd(at.*);
     at.* = -1;
