@@ -1036,11 +1036,12 @@ pub const Terminals = struct {
         f.focus(p.grid_id);
     }
 
-    pub fn copy(p: *Terminals, f: *zui.Ui.Frame) !bool {
-        const t = p.current() orelse return false;
-        const text = try t.screen.selectionText(f.arena) orelse return false;
-        _ = try f.copy(text);
-        return true;
+    /// The selection copied: where it went (zui's `Copied`), null with
+    /// nothing selected.
+    pub fn copy(p: *Terminals, f: *zui.Ui.Frame) !?zui.Ui.Clipboard.Copied {
+        const t = p.current() orelse return null;
+        const text = try t.screen.selectionText(f.arena) orelse return null;
+        return try f.copy(text);
     }
 
     /// A mouse event at (`x`, `y`) for the program, when it asked for
@@ -1301,7 +1302,11 @@ pub const Terminals = struct {
             if (p.shift_menu) pick = try zui.widgets.popupMenu(f, p.grid_id, p.shift_menu_at, &p.shift_menu, &items, .{ .label = "Terminal" });
         }
         if (pick) |got| switch (got.item) {
-            0 => p.menu_said = if (try p.copy(f)) "Copied the selection" else "Nothing selected to copy",
+            0 => p.menu_said = if (try p.copy(f)) |went| switch (went) {
+                .published => "Copied the selection",
+                .local => "Copied the selection, for swala only: the desktop's clipboard didn't take it",
+                .failed => "Couldn't copy the selection: there's no clipboard",
+            } else "Nothing selected to copy",
             1 => p.menu_paste = true,
             2 => t.screen.selectAll(),
             3 => {

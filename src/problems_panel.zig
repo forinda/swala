@@ -109,6 +109,18 @@ pub const ProblemsPanel = struct {
         return std.fmt.allocPrint(gpa, "Copied {d} line{s} of {s}", .{ lines, if (lines == 1) "" else "s", what });
     }
 
+    /// What a copy of `text` from `what` did, in words: copied (and how
+    /// much), only into swala, or not at all (#606 review: zui's `copy`
+    /// says where it went).
+    pub fn copyWords(gpa: std.mem.Allocator, went: zui.Ui.Clipboard.Copied, text: []const u8, what: []const u8) ![]const u8 {
+        if (text.len == 0) return "Nothing to copy";
+        return switch (went) {
+            .published => copiedText(gpa, text, what),
+            .local => std.fmt.allocPrint(gpa, "{s}, for swala only: the desktop's clipboard didn't take it", .{try copiedText(gpa, text, what)}),
+            .failed => std.fmt.allocPrint(gpa, "Couldn't copy {s}: there's no clipboard", .{what}),
+        };
+    }
+
     /// Output's actions in the dock's strip (#369), right-aligned in
     /// `rect`: the channel, Copy All, Clear. Returns what a button did,
     /// in words, for a toast (in `f.arena`).
@@ -134,8 +146,7 @@ pub const ProblemsPanel = struct {
         var said: ?[]const u8 = null;
         if (bw > 0) {
             if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) {
-                _ = try f.copy(got.text);
-                said = try copiedText(f.arena, got.text, name);
+                said = try copyWords(f.arena, try f.copy(got.text), got.text, name);
             }
             x += bw + gap;
             if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) {
@@ -493,6 +504,16 @@ test "problems: errors, warnings and infos of every source, by place; columns in
     try testing.expectEqualStrings(
         \\[{"path":"a.zig","line":1,"column":2,"severity":"error","message":"e","source":"agent"},{"path":"a.zig","line":2,"column":4,"severity":"warning","message":"w more","source":"lsp:zig"}]
     , try json(arena.allocator(), rows));
+}
+
+test "copyWords (#606 review): published says what was copied; local and failed say so" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("Copied 2 lines of swala", try ProblemsPanel.copyWords(a, .published, "a\nb\n", "swala"));
+    try std.testing.expectEqualStrings("Copied 2 lines of swala, for swala only: the desktop's clipboard didn't take it", try ProblemsPanel.copyWords(a, .local, "a\nb\n", "swala"));
+    try std.testing.expectEqualStrings("Couldn't copy swala: there's no clipboard", try ProblemsPanel.copyWords(a, .failed, "a\nb\n", "swala"));
+    try std.testing.expectEqualStrings("Nothing to copy", try ProblemsPanel.copyWords(a, .failed, "", "swala"));
 }
 
 test "filterLines (#491): the lines that match, joined; their count; a bad pattern says so" {

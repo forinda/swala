@@ -34,8 +34,8 @@ pub fn actions(v: *View, f: *zui.Ui.Frame, r: zui.DrawList.Rect) !void {
     const bh = r.h - @round(4 * s);
     var x = r.x + r.w - 2 * bw - gap;
     if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) {
-        _ = try f.copy(text);
-        _ = v.toasts.show(try @import("../problems_panel.zig").ProblemsPanel.copiedText(f.arena, text, "the Debug Console"), .{});
+        const went = if (text.len > 0) try f.copy(text) else .failed;
+        _ = v.toasts.show(try @import("../problems_panel.zig").ProblemsPanel.copyWords(f.arena, went, text, "the Debug Console"), .{});
     }
     x += bw + gap;
     if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) {

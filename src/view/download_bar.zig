@@ -152,7 +152,17 @@ pub fn pump(v: *View, f: anytype) !void {
     const s = &v.server_download;
     const servers = v.servers orelse return;
     if (!byItself(v, servers)) return;
-    if (s.server != null or s.id != null or s.step != .file) return;
+    if (s.id != null or s.step != .file or s.probe != null) return;
+    // The bar's offer from while downloads asked first (#606 review):
+    // nothing under way for it yet, so started now.
+    if (s.server) |sv| {
+        if (s.why_len > 0 or sv.declined or s.hasFailed(keyOf(servers, sv))) return;
+        if (!(sv.wants_download or sv.wants_runtime or sv.wants_update)) return;
+        s.part = 0;
+        s.more = false;
+        s.serial +%= 1;
+        return start(v, f, sv);
+    }
     const sv = for (servers.servers.items) |x| {
         if ((x.wants_download or x.wants_runtime or x.wants_update) and !x.declined and !s.hasFailed(keyOf(servers, x))) break x;
     } else return;

@@ -878,6 +878,27 @@ test "#599: an update its plugin pins downloads by itself beside the one running
     try testing.expectEqual(0, again.url_len);
 }
 
+test "#599 (#606 review): the bar's offer made while downloads asked first starts once they go by themselves" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    r.config.download_servers = false;
+    r.view.server_download.manual = false;
+    try r.frame();
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .status, "ra isn't installed") orelse return error.TestNoBar;
+    try testing.expect(r.view.server_download.server != null);
+    r.config.download_servers = true;
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", net.url());
+}
+
 test "#599 review: in a folder not trusted nothing downloads by itself; the bar asks" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const level = testing.log_level;
