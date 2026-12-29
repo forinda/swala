@@ -41,10 +41,16 @@ fn checkOne(v: *View, o: *Files.Open) error{OutOfMemory}!void {
         if (e == error.FileNotFound) d.deleted = true;
         return;
     };
+    // A folder, a link or a device where the file was isn't the file back:
+    // still deleted, so its text counts as unsaved.
+    if (st.kind != .file) {
+        d.deleted = true;
+        return;
+    }
     d.deleted = false;
     const now: Document.Disk = .of(st);
     // A chmod moves no stamp: kept for a deleted file made again.
-    if (st.kind == .file and st.inode == d.disk.inode) d.permissions = st.permissions;
+    if (st.inode == d.disk.inode) d.permissions = st.permissions;
     if (std.meta.eql(now, d.disk)) return;
     // Clean (edits undone back to the save too, #606 review): read again,
     // unless a reload of this change failed (past `max_reload`).

@@ -148,6 +148,28 @@ test "plugins out (#612): a plugin plugins.enabled names but isn't installed is 
     try std.testing.expect(!s.revealed);
 }
 
+test "plugins out (#606 review): two missing plugins: the second offered once the first is closed" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(std.testing.allocator, moved_index);
+    s.missing = &.{ "claude", "zig" };
+    try h.w.resize(900, 300, 1);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "the Claude plugin") != null);
+    h.clickNode(.button, "Close");
+    try h.frame();
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "the Zig plugin, but it isn't installed") != null);
+    h.clickNode(.button, "Close");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!s.revealed and s.missing_done);
+}
+
 test "plugins out (#612 review): a missing plugin is offered with suggestions off, once a later index has it; never once declined" {
     var h: Harness = undefined;
     try h.init("x");

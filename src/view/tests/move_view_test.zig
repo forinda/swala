@@ -216,6 +216,38 @@ test "#497: Move View… in the palette: the view, then the place, its current o
     try testing.expect(h.view.views_moved);
 }
 
+test "#497 (#606 review): the palette's choice of place builds the moved view once, as the menu's does" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try run(&h, a, Buffer.local, "toggle_terminal", null);
+    try frames(&h, 2);
+    _ = try run(&h, a, Buffer.local, "toggle_explorer", null);
+    try testing.expect(h.view.terminals.shown and places.isShown(&h.view, .explorer));
+    _ = try run(&h, a, Buffer.local, "move_view", null);
+    h.w.inject(.{ .text = .init("Terminal") });
+    try frames(&h, 1);
+    h.key(.enter, .{});
+    try frames(&h, 3);
+    h.w.inject(.{ .text = .init("Primary") });
+    try frames(&h, 1);
+    h.key(.enter, .{});
+    try frames(&h, 1);
+    var buf: [8]zui.semantics.Node = undefined;
+    try testing.expectEqual(1, splitNodes(&h, &buf).len);
+    try frames(&h, 2);
+    try testing.expectEqual(places.Place.primary, places.placeOf(&h.view, .terminal));
+    try testing.expectEqual(1, splitNodes(&h, &buf).len);
+}
+
 test "#497: the Move to… button's menu offers the other places; a choice moves the view" {
     var h: Harness = undefined;
     var p: ProjectFixture = undefined;

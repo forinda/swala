@@ -1525,7 +1525,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             const label = try std.fmt.allocPrint(f.arena, "Move {s} to", .{places.titleOf(id)});
             const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items[0..n], .{ .label = label, .placeholder = "Select where it goes", .return_focus = v.palette_return, .initial = now }) orelse return false;
             v.move_view_pick = null;
-            places.moveShown(v, id, to[chosen]) catch |e| v.say(.warning, "{s} couldn't move: {s}", .{ places.titleOf(id), places.whyOf(e) });
+            // Moved next frame (`places.sync`), as the Move to… menu's: this
+            // frame built the view where it was already, and the side bars
+            // are built after the palette.
+            v.move_pending = .{ .view = id, .to = to[chosen] };
             f.redrawIn(0);
             return false;
         },

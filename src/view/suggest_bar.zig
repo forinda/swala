@@ -205,11 +205,14 @@ pub fn offerMissing(v: *View, version: []const u8) error{OutOfMemory}!void {
     // Not `s.on`: plugins.enabled asked for these by name.
     if (s.revealed or s.missing_done) return;
     const index = s.index orelse return;
-    s.missing_done = true;
     const skip: suggest.Skip = .{ .declined = @ptrCast(s.declined.items), .shown = @ptrCast(s.shown.items) };
+    // Each offered once (`shown`); done only when none is left to offer.
     const e = for (s.missing) |id| {
         if (suggest.pickId(index.entries, id, skip, version)) |e| break e;
-    } else return;
+    } else {
+        s.missing_done = true;
+        return;
+    };
     try s.shown.append(v.editor.gpa, try v.editor.gpa.dupe(u8, e.id));
     s.confirming = false;
     var w: std.Io.Writer = .fixed(&s.buf);

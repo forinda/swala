@@ -134,6 +134,20 @@ test "#567 review: a deleted file counts as unsaved and Ctrl+S makes it again" {
     try testing.expect(!r.view.document.?.deleted and !r.view.document.?.modified());
 }
 
+test "#567 (#606 review): a folder where a deleted file was keeps it deleted, so closing still asks" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    try openB(&r, "kept\n");
+    try r.tmp.dir.deleteFile(testing.io, "b.txt");
+    try watch.check(&r.view);
+    try r.tmp.dir.createDir(testing.io, "b.txt", .default_dir);
+    try watch.check(&r.view);
+    try testing.expect(r.view.document.?.deleted and r.view.document.?.modified());
+}
+
 test "#567 review: a refused save says why with Reload; Reload's edits come back with undo; commands" {
     // The rig's server runs over Linux pipes.
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;

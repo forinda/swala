@@ -264,13 +264,23 @@ pub fn answer(a: std.mem.Allocator, base: Download, body: []const u8, system: []
     sv.version = version;
     const sig = fill(&sbuf, c.signature_url, sv) catch return .{ .bad = "its signature's URL is too long" };
     if (!std.mem.startsWith(u8, sig, "https://") or !printable(sig)) return .{ .bad = "its signature's URL isn't https://" };
-    const file = url[(std.mem.lastIndexOfScalar(u8, url, '/') orelse 0) + 1 ..];
+    const file = try signedName(a, url);
     var d = base;
     d.url = url;
     d.sha256 = sha;
     d.size = size;
     d.version = version;
     return .{ .found = .{ .download = d, .signature = try a.dupe(u8, sig), .file = file } };
+}
+
+/// The file name a signature for `url` names: its path's last segment,
+/// the query and fragment left out, percent-decoded (minisign's trusted
+/// comment says `file:<name>`).
+pub fn signedName(a: std.mem.Allocator, url: []const u8) error{OutOfMemory}![]const u8 {
+    const path = url[0 .. std.mem.indexOfAny(u8, url, "?#") orelse url.len];
+    const last = path[(std.mem.lastIndexOfScalar(u8, path, '/') orelse 0) + 1 ..];
+    if (std.mem.indexOfScalar(u8, last, '%') == null) return last;
+    return std.Uri.percentDecodeInPlace(try a.dupe(u8, last));
 }
 
 /// `c` with its own copies of its strings, for `free`.
@@ -366,6 +376,16 @@ test "catalog (#611): the zig plugin's catalog against a release-worker answer; 
     const said = (try answer(a, base, "{\"code\":1,\"message\":\"ZLS has no builds\\u202e for\\n Zig 0.99\"}", "linux-x86_64")).none;
     try testing.expect(std.mem.indexOf(u8, said, "\u{202e}") == null and std.mem.indexOfScalar(u8, said, '\n') == null);
     try testing.expect(std.mem.endsWith(u8, said, "Zig 0.99"));
+}
+
+test "catalog (#606 review): the signed file's name from the URL's path, not its query or fragment" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("tool.tar.xz", try signedName(a, "https://cdn.example/tool.tar.xz?token=a/b"));
+    try testing.expectEqualStrings("tool.tar.xz", try signedName(a, "https://cdn.example/d/tool.tar.xz#x/y"));
+    try testing.expectEqualStrings("my tool.zip", try signedName(a, "https://cdn.example/my%20tool.zip"));
+    try testing.expectEqualStrings("zls.tar.xz", try signedName(a, "https://cdn.example/zls.tar.xz"));
 }
 
 test "catalog (#611): answers that don't read refused in words; every prefix of one read safely" {
