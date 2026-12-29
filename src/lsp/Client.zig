@@ -1750,6 +1750,9 @@ pub fn spawn(io: std.Io, argv: []const []const u8, env: ?*const std.process.Envi
 /// `spawn`, its stderr swala's (`inherit`) or piped (`pipe`, #361: the
 /// Output panel's channel), nonblocking too.
 pub fn spawnWith(io: std.Io, argv: []const []const u8, env: ?*const std.process.Environ.Map, errors: enum { inherit, pipe }) LaunchError!Pipes {
+    // ponytail: pipes as Linux fds only; Windows' handles and
+    // overlapped reads are #614's language servers story.
+    if (builtin.os.tag != .linux) return error.Failed;
     const child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = if (errors == .pipe) .pipe else .inherit }) catch |e| return switch (e) {
         error.FileNotFound => error.NotFound,
         error.OutOfMemory => error.OutOfMemory,
