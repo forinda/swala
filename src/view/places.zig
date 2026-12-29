@@ -193,10 +193,21 @@ pub fn focus(v: *View, id: ViewId) void {
 }
 
 /// `move_view`: `id` lives at `to` from now on, shown there when it
-/// showed; the app writes `layout.views` (`View.views_moved`).
+/// showed; the app writes `layout.views` (`View.views_moved`). The keys
+/// stay where they were: an agent's move, or `layout.views` read from a
+/// folder's config, never gives a shell or the composer's box the keys
+/// (#497 review); the person's `moveShown` gives them after.
 pub fn move(v: *View, id: ViewId, to: Place) MoveError!void {
     if (!allowed(id, to)) return error.NotAllowed;
     if (placeOf(v, id) == to) return;
+    const kept = .{ v.group_focus, v.terminals.focus_grid, if (v.composer) |c| c.focus_input else false, v.explorer.focus_list, v.project.focus_query };
+    defer {
+        v.group_focus = kept[0];
+        v.terminals.focus_grid = kept[1];
+        if (v.composer) |c| c.focus_input = kept[2];
+        v.explorer.focus_list = kept[3];
+        v.project.focus_query = kept[4];
+    }
     const was = isShown(v, id);
     // Off the old place first: a side bar it leaves closes with it.
     if (was) hide(v, id);

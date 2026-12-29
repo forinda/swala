@@ -488,3 +488,25 @@ test "#497 review: Toggle Primary Side Bar with no folder shows the Explorer's O
     try testing.expect(h.view.explorer.shown);
     try testing.expectEqual(places.ViewId.explorer, places.inPlace(&h.view, .primary).?);
 }
+
+test "#497 review: layout.views read again (a folder's config) moves a shown terminal without giving its shell the keys" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.key(.grave, .{ .ctrl = true });
+    try frames(&h, 2);
+    h.view.group_focus = true;
+    try frames(&h, 2);
+    try testing.expect(try textHasKeys(&h));
+    var to = h.view.places;
+    to.set(.terminal, .secondary);
+    h.view.placeAll(to);
+    try frames(&h, 2);
+    try testing.expect(h.view.terminals.shown and second(&h) != null);
+    try testing.expect(try textHasKeys(&h));
+}

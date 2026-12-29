@@ -45,16 +45,10 @@ fn moveView(v: *View, c: Call) Error!?[]const u8 {
     // it, the keys left where they are (a shell or the composer's box
     // never given them by an agent).
     const person = c.author == Buffer.local;
-    const kept = .{ v.group_focus, v.terminals.focus_grid, if (v.composer) |cm| cm.focus_input else false };
     (if (person) places.moveShown(v, id, to) else places.move(v, id, to)) catch |e| switch (e) {
         error.NotAllowed => return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = try std.fmt.allocPrint(c.arena, "The {s} can't go in the panel: only the Terminal and the Composer do.", .{places.titleOf(id)}) }, .{}),
         else => |x| return x,
     };
-    if (!person) {
-        v.group_focus = kept[0];
-        v.terminals.focus_grid = kept[1];
-        if (v.composer) |cm| cm.focus_input = kept[2];
-    }
     return null;
 }
 
