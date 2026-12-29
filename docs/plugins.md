@@ -334,39 +334,51 @@ dots as nested objects) and is told of a change (`workspace/didChangeConfigurati
 the `setting(key_ptr, key_len, out_ptr, out_cap)` import (the value as JSON, its length returned; -1 for a key it
 hasn't), and its optional `settings_changed` export is called when they change.
 
-## Built-in plugins
+## Language plugins
 
-swala comes with five plugins, installed with it in `share/swala/plugins/`:
+swala itself colors JSON, Markdown and Zig, and runs no language server or composer of its own. Language support
+comes from plugins in the [index](https://github.com/forinda/swala-plugins), installed from the Plugins view or with
+`swala --plugin install <id>`. When you open a file swala knows but has no server for (a `.zig`, a `.json`), or one
+it can't color (a `.ts`), the suggestion bar offers its plugin. These five used to come with swala and live in the
+index now:
 
 - **TypeScript** (`typescript`): `typescript-language-server` for `.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.mjs`,
-  `.cjs` and `.jsx` files. It uses the project's own TypeScript from `node_modules`, else TypeScript 5.9.3 downloaded
-  with it. It also brings TypeScript 7's own language server (`tsc --lsp`, its servers named `typescript-7`,
-  `typescript-7-tsx`, `typescript-7-js` and `typescript-7-jsx`): picked per language
-  (`"typescript": "typescript:typescript-7"`), or through TypeScript: Select TypeScript Version…, it runs TypeScript
-  7.1.2's native `tsc`, downloaded on Linux (x86_64 and aarch64) and needing no Node.js; elsewhere a `tsc7` on `PATH`
-  or the server's `binary.path`. The status bar shows the TypeScript in use ("TS 5.9.3"), its description where it
-  comes from (the project's, swala's, the settings'); pressed, the versions.
-- **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS, Less, SVG and XML.
+  `.cjs` and `.jsx` files, and their colors (TypeScript and TSX). It uses the project's own TypeScript from
+  `node_modules`, else TypeScript 5.9.3 downloaded with it. It also brings TypeScript 7's own language server
+  (`tsc --lsp`, its servers named `typescript-7`, `typescript-7-tsx`, `typescript-7-js` and `typescript-7-jsx`):
+  picked per language (`"typescript": "typescript:typescript-7"`), or through TypeScript: Select TypeScript
+  Version…, it runs TypeScript 7.1.2's native `tsc`, downloaded on Linux (x86_64 and aarch64) and needing no Node.js;
+  elsewhere a `tsc7` on `PATH` or the server's `binary.path`. The status bar shows the TypeScript in use ("TS 5.9.3"),
+  its description where it comes from (the project's, swala's, the settings'); pressed, the versions.
+- **Emmet** (`emmet`): `emmet-language-server`, its abbreviations offered as completions in HTML, CSS, SCSS, Less,
+  SVG and XML. It isn't suggested by file (it adds to each language's own server): install it from the Plugins view.
 - **JSON** (`json`): VS Code's JSON language server for `.json` and `.jsonc` files: each checked against its
   `$schema` or a `json.schemas` entry, with completion and hover from the schema, and formatting. swala's own files
-  get swala's schemas ([Configuring › JSON schemas](configuring.md#json-schemas)). Installed with npm
-  (`npm install -g vscode-langservers-extracted`), as its install hint says, needing Node.js on `PATH`.
-- **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first. Otherwise swala offers to
-  download the ZLS build that matches your Zig from zigtools, checked by its signature, into
-  `~/.local/share/swala/servers/zig/bin/`. Zig itself isn't downloaded yet.
+  get swala's schemas ([Configuring › JSON schemas](configuring.md#json-schemas)).
+- **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first.
+  Otherwise swala offers to download the ZLS build that matches your Zig from zigtools, checked by its signature.
+  From swala 0.11.0, no ZLS runs without the plugin, even one on `PATH`.
 - **Claude** (`claude`), off by default: Claude as a composer, through Claude's Agent Client Protocol adapter
   (`claude-agent-acp`, from npm: `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2`, Node.js 22 or
-  later). Turn it on with its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`.
+  later). Turn it on with its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`. A
+  `plugins.enabled` naming a plugin that isn't installed has the suggestion bar offer it, once the index is
+  fetched (even with `plugins.suggest` off: you named it).
 
 Each server is found on `PATH` first. If typescript-language-server isn't there, swala offers to download its pinned
-release from npm, with TypeScript 5.9.3 for projects that have none, into
-`~/.local/share/swala/servers/typescript/bin/`, and then Node.js too if there's none on `PATH`
+release from npm, with TypeScript 5.9.3 for projects that have none, and then Node.js too if there's none on `PATH`
 (version 22.22.2 or later). Emmet's and the JSON server come with libraries of their own, so they are installed
 with npm (`npm install -g @olrtg/emmet-language-server`, `npm install -g vscode-langservers-extracted`), as their
 install hints say, and need Node.js and npm on `PATH`.
 
-Turn either off like any plugin (`"plugins": { "disabled": ["emmet"] }`). A plugin of the same id in your plugins
-folder replaces the built-in one.
+What swala downloaded for these before they moved, in `~/.local/share/swala/servers/<id>/`, is kept: install the
+plugin again from the index and it uses that download until swala fetches the version the plugin pins.
+
+### Distribution plugins
+
+A distribution may still ship plugins in `share/swala/plugins/` (each folder of `$XDG_DATA_DIRS`); a plugin of the
+same id in your plugins folder replaces one. `swala --plugin check --shipped <folder>` checks one as a
+distribution's. An archive of an older swala unpacked over the same prefix leaves its `share/swala/plugins/` behind:
+delete it, or those old copies keep loading.
 
 ## Installing plugins
 

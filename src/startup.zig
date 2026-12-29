@@ -704,6 +704,16 @@ pub const Startup = struct {
             if (std.mem.eql(u8, e.id, p.id)) break true;
         } else false };
         s.view.suggestion.installed = list;
+        // #612: what plugins.enabled names that isn't here (Claude, once
+        // swala shipped it), offered from the index; one off wins.
+        var missing: std.ArrayList([]const u8) = .empty;
+        const pa = s.plugins.arena.allocator();
+        for (c.plugins_on) |id| {
+            if (s.plugins.get(id) != null or configMod.Config.contains(c.plugins_off, id)) continue;
+            try missing.append(pa, try pa.dupe(u8, id));
+        }
+        s.view.suggestion.missing = missing.items;
+        s.view.suggestion.missing_done = false;
     }
 
     /// Plugins scanned again (#100), the set before kept aside.

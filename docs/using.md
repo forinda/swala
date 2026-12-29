@@ -249,9 +249,9 @@ limits); its height and the explorer's width come back with the folder. `toggle_
 Panel Size) gives it the text's room, and back. View › Panel Position… (`move_panel`) puts the panel left or right of
 the editor instead, its whole height, the divider beside it moved with Left and Right (its width kept apart from its
 height); the choice is written as `panel.position`.
-Zig files get `zls` when it is on your `PATH`; others are set in `config.json` (`language_servers`, below). A server
-runs with your rights and may run the project's own code: `zls` builds the project's `build.zig` to find its
-packages. In a folder you don't trust, set `"zig": null` first. TypeScript and JavaScript files there run swala's own
+Language servers come from plugins ([Plugins › Language plugins](plugins.md#language-plugins): Zig files get `zls`
+with the zig plugin), or are set in `config.json` (`language_servers`, below). A server runs with your rights and may
+run the project's own code: `zls` builds the project's `build.zig` to find its packages. In a folder you don't trust, set `"zig": null` first. TypeScript and JavaScript files there run swala's own
 TypeScript, not the project's `node_modules/typescript` (the status bar says "swala's (the folder isn't trusted)"):
 trusting the folder starts them again on the project's (or swala's when the project has none), or the version Select
 TypeScript Version… picked. That holds for the typescript plugin's servers; a `language_servers` entry of your own
@@ -283,7 +283,7 @@ A server's `binary` says where its program is and how it runs, over what its `co
 }
 ```
 
-Set alone in a layer, `binary` is laid over the server a lower layer (or a plugin, or Zig's built-in zls) sets. The
+Set alone in a layer, `binary` is laid over the server a lower layer (or a plugin) sets; with none below, it's left out. The
 program is, first to last: `binary.path` (a folder's own, once you trust it, then yours), the program found on the
 `PATH` above, then a plugin's own copy; `ignore_system_path` skips the `PATH`. A `binary.path` that isn't a program is
 said in the window and the server isn't started: no other program is tried in its place. `${env:NAME}`,
@@ -425,8 +425,8 @@ at a time; an external terminal asked for runs in a tab too.
 ## Composer
 
 The composer is an agent in the side bar: it reads, edits and runs code in the folder you have open, when you ask it
-to. It is there only while a plugin brings one and is turned on: Claude comes with swala, off until you turn it on
-(its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`), and needs Claude's Agent Client Protocol
+to. It is there only while a plugin brings one and is turned on: the claude plugin (install it from the Plugins view),
+off until you turn it on (its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`), and needs Claude's Agent Client Protocol
 adapter (`npm install -g @agentclientprotocol/claude-agent-acp`). Then `Ctrl+Alt+I`, View › Composer or the activity
 bar's robot shows it.
 

@@ -308,7 +308,7 @@ pub fn free(gpa: std.mem.Allocator, c: Catalog) void {
 
 const testing = std.testing;
 
-/// The zig plugin's catalog (`assets/plugins/zig/plugin.json`), for tests.
+/// The zig plugin's catalog (swala-plugins: `plugins/zig/plugin.json`), for tests.
 pub fn zigForTest(key: minisign.PublicKey) Catalog {
     return .{
         .ask = &.{ "zig", "version" },

@@ -302,7 +302,7 @@ pub fn migrateKeeping(io: Io, legacy: []const u8, home: []const u8, name: []cons
 
 /// This process's id (0 where there's none to read).
 pub fn ownPid() u32 {
-    return if (@import("builtin").os.tag == .linux) @intCast(std.os.linux.getpid()) else 0;
+    return @import("../syntax/crash.zig").ownPid();
 }
 
 /// A download a server still needs (#599): its home and program, or
