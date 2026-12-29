@@ -426,7 +426,8 @@ index now:
   get swala's schemas ([Configuring › JSON schemas](configuring.md#json-schemas)).
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first.
   Otherwise swala offers to download the ZLS build that matches your Zig from zigtools, checked by its signature.
-  From swala 0.11.0, no ZLS runs without the plugin, even one on `PATH`.
+  From swala 0.11.0, no ZLS runs without the plugin, even one on `PATH`, unless your own `language_servers`
+  sets one (`"zig": { "command": ["zls"] }`, [Configuring](configuring.md)).
 - **Claude** (`claude`), off by default: Claude as a composer, through Claude's Agent Client Protocol adapter
   (`claude-agent-acp`, from npm: `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2`, Node.js 22 or
   later). Turn it on with its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`. A
@@ -439,15 +440,17 @@ release from npm, with TypeScript 5.9.3 for projects that have none, and then No
 with npm (`npm install -g @olrtg/emmet-language-server`, `npm install -g vscode-langservers-extracted`), as their
 install hints say, and need Node.js and npm on `PATH`.
 
-What swala downloaded for these before they moved, in `~/.local/share/swala/servers/<id>/`, is kept: install the
+What swala downloaded for these before they moved, in `$XDG_DATA_HOME/swala/servers/<id>/` (else
+`~/.local/share/swala/servers/<id>/`), is kept: install the
 plugin again from the index and it uses that download until swala fetches the version the plugin pins.
 
 ### Distribution plugins
 
 A distribution may still ship plugins in `share/swala/plugins/` (each folder of `$XDG_DATA_DIRS`); a plugin of the
 same id in your plugins folder replaces one. `swala --plugin check --shipped <folder>` checks one as a
-distribution's. An archive of an older swala unpacked over the same prefix leaves its `share/swala/plugins/` behind:
-delete it, or those old copies keep loading.
+distribution's. A newer swala's archive unpacked over an older one's prefix leaves the older one's
+`share/swala/plugins/` behind: delete it, or those old copies keep loading (swala notices the folder go, as it
+notices any plugin folder come or go).
 
 ## Installing plugins
 
