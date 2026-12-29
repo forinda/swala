@@ -18,6 +18,9 @@ and your system in a few lines.
   bundled JetBrains Mono. A font it can't read is named in the log.
 - **Logs** go to stderr, or to `SWALA_LOG_FILE`, and to Output's `swala` channel (Ctrl+K Ctrl+H). A language
   server's own messages (its stderr) are in its channel there. `SWALA_LOG=debug` shows everything but the terminal's screen, whose scopes (`stream`, `osc`, `screen`, …) show errors only unless named (`SWALA_LOG=stream:debug`).
+- **A downloaded language server misbehaves:** each one swala downloaded is in
+  `~/.local/share/swala/servers/<plugin>/<program>/`, a folder per version and `current` naming the one that runs.
+  Delete the program's folder (with swala closed) and the next file of its language offers the download again.
 - **No syntax colors for a language:** a grammar that crashed swala (loading its library, compiling its queries or
   parsing) is turned off, for its files and where other files embed it; **Reload Plugins** (`reload_plugins`) tries it
   again (it deletes the flags, `crashed-<language>-*` in `~/.local/state/swala`, of swalas no longer running, and

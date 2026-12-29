@@ -3379,6 +3379,7 @@ test {
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
+    _ = @import("lsp/installs.zig");
     _ = @import("lsp/schemas.zig");
     _ = @import("schemas.zig");
     _ = @import("lsp/minisign.zig");

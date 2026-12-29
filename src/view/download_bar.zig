@@ -20,6 +20,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const View = @import("../view.zig").View;
+const installs = @import("../lsp/installs.zig");
 const Servers = @import("../lsp/Servers.zig");
 const download = @import("../lsp/download.zig");
 const catalog = @import("../lsp/catalog.zig");
@@ -116,9 +117,24 @@ pub const State = struct {
     }
 };
 
-/// What a download is for: the program's folder and name, and the
-/// download; for a server wanting Node (#259), swala's own Node.
-const Target = struct { bin: []const u8, name: []const u8, dl: download.Download };
+/// What a download is for: the folder it goes into and the program's
+/// name, and the download; for a server wanting Node (#259), swala's own
+/// Node. A server's (#603): a partial folder of its home
+/// (`installs.partialName`), made its version whole once installed.
+const Target = struct {
+    bin: []const u8,
+    name: []const u8,
+    dl: download.Download,
+    /// The server's home (`<data>/swala/servers/<plugin>/<program>`),
+    /// null for Node.
+    home: ?[]const u8 = null,
+    version_buf: [installs.max_name]u8 = undefined,
+    version_len: usize = 0,
+
+    fn version(t: *const Target) []const u8 {
+        return t.version_buf[0..t.version_len];
+    }
+};
 
 fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server, buf: []u8) ?Target {
     if (sv.wants_runtime) return .{
@@ -126,7 +142,23 @@ fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server,
         .name = "node",
         .dl = servers.node_download orelse return null,
     };
-    return .{ .bin = std.fs.path.dirname(ownOf(sv)) orelse return null, .name = nameOf(sv), .dl = s.downloadOf(sv) };
+    const dl = s.downloadOf(sv);
+    const home = std.fs.path.dirname(std.fs.path.dirname(ownOf(sv)) orelse return null) orelse return null;
+    var t: Target = .{ .bin = "", .name = nameOf(sv), .dl = dl, .home = home };
+    const v = installs.versionName(&t.version_buf, dl);
+    t.version_len = v.len;
+    var pb: [installs.max_name + 32]u8 = undefined;
+    const partial = installs.partialName(&pb, installs.ownPid(), v) catch return null;
+    t.bin = std.fmt.bufPrint(buf, "{s}/{s}", .{ home, partial }) catch return null;
+    return t;
+}
+
+/// Test-only: where `sv`'s download goes (its partial folder), and where
+/// its program is once installed (#603).
+pub fn pathsFor(v: *View, sv: *const Servers.Server, partial: []u8, program: []u8) ?struct { []const u8, []const u8 } {
+    const t = targetOf(&v.server_download, v.servers orelse return null, sv, partial) orelse return null;
+    const prog = std.fmt.bufPrint(program, "{s}/{s}/{s}", .{ t.home orelse return null, t.version(), t.name }) catch return null;
+    return .{ t.bin, prog };
 }
 
 /// The plugin's own program: in a folder not trusted, the one its
@@ -209,6 +241,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         severity = .@"error";
     } else if (sv.wants_runtime) {
         w.print("{s} needs Node.js {s} or later, which isn't installed. Download Node.js {s} ({d:.1} MB)?", .{ nameOf(sv), runtime.min_text, runtime.node_version, @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
+        actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
+    } else if (sv.wants_update and !sv.wants_download) {
+        var size = dl.size;
+        for (dl.with) |p| size += p.size;
+        w.print("{s} {s} is out ({d:.1} MB). Download it?", .{ name, if (dl.version.len > 0) dl.version else "update", @as(f64, @floatFromInt(size)) / 1e6 }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     } else if (dl.catalog != null) {
         w.print("{s} isn't installed, so {s} files have no language server. Download the build that fits your Zig?", .{ name, sv.language }) catch {};
@@ -461,6 +498,25 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
             else => s.fail("it couldn't be unpacked ({t})", .{e}),
         };
         log.info("{s}: installed in {s}", .{ t.name, bin_path });
+        // #603: the partial made its version whole, `current` moved; the
+        // version running (an update's old one) kept.
+        if (t.home) |home_path| {
+            var home = std.Io.Dir.cwd().openDir(io, home_path, .{ .iterate = true }) catch |e| return s.fail("{t}", .{e});
+            defer home.close(io);
+            const running = std.fs.path.basename(std.fs.path.dirname(ownOf(sv)) orelse "");
+            installs.commit(io, home, std.fs.path.basename(bin_path), t.version(), running, @import("../syntax/crash.zig").procAlive) catch |e| return s.fail("it couldn't be put in place ({t})", .{e});
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            const program = std.fmt.bufPrint(&pb, "{s}/{s}/{s}", .{ home_path, t.version(), t.name }) catch return s.fail("its path is too long", .{});
+            if (!std.mem.eql(u8, program, ownOf(sv))) {
+                if (!sv.wants_download) {
+                    // An update beside the one running: used from the next start.
+                    v.say(.info, "{s} {s} is installed; it's used once swala starts again.", .{ t.name, if (t.dl.version.len > 0) t.dl.version else t.version() });
+                    sv.wants_update = false;
+                    return s.reset();
+                }
+                servers.pointAt(sv, program) catch return s.fail("out of memory", .{});
+            }
+        }
         // Installed, then started: a launch that fails (a folder
         // mounted noexec, a build for another libc) said apart.
         if (sv.wants_runtime) {

@@ -23,9 +23,10 @@ sets for now (formatters and linters come later):
       { "name": "rust-analyzer", "language": "rust", "file_types": [".rs"],
         "command": ["rust-analyzer"],  // on PATH, or "bin/<name>" in the plugin's folder
         "install_hint": "rustup component add rust-analyzer", // said once when it isn't there
-        "download": {                    // offered when it isn't on PATH or in bin/
+        "download": {                    // offered when it isn't on PATH or installed
           "linux-x86_64": { "url": "https://github.com/rust-lang/rust-analyzer/releases/download/2025-01-06/rust-analyzer-x86_64-unknown-linux-gnu.gz",
-                            "sha256": "<64 hex digits>", "size": 18000000, "format": "gz" } },
+                            "sha256": "<64 hex digits>", "size": 18000000, "format": "gz",
+                            "version": "2025-01-06" } },  // optional: names its folder, said in the offer
         "settings": { "checkOnSave": true } }
     ],
     "linters": [
@@ -100,16 +101,25 @@ system (`linux-x86_64`, `linux-aarch64`; on a musl system, such as Alpine withou
 `linux-aarch64-musl` only, since a glibc build can't start there: with no such entry nothing is offered and the
 server's `install_hint` is said), a bar over the editor offers it the first time a file of its language opens:
 "rust-analyzer isn't installed. Download it (18.0 MB)?". The download is checked against its `sha256` and is never
-larger than `size`. The program is taken out of it by `format` and put in the plugin's `bin/`, then the server starts:
+larger than `size`. The program is taken out of it by `format` and put in a folder of its version, then the server
+starts:
 
 - `gz`: one gzipped file.
 - `tar.gz`, `tar.xz`: the regular file at `program` in the archive.
 - `zip`: the entry named `program`, stored or deflated.
 - `none`: the download is the program.
 
+Downloads live apart from the plugin, in `$XDG_DATA_HOME/swala/servers/<plugin>/<program>/` (else
+`~/.local/share/swala/...`; with neither, nothing is offered): a folder per version, `<version>-<sha256's first 12
+digits>` (only the digits without a `version`), and a file `current` naming the one that runs. A download goes into a
+folder of its own first and becomes a version once it's whole, so one cut short never runs. When a plugin update pins
+another version, the bar offers it ("rust-analyzer 2025-02-03 is out (18.0 MB). Download it?"); it's put beside the
+one running, which keeps going, and is used once swala starts again. Older versions are deleted at the next start
+unless another swala still runs them. A plugin's old `bin/` from before swala 0.11 is moved into a version once.
+
 A Node.js server published on npm whose script needs the files beside it says `"unpack": "all"` with a `tar.gz`:
-the whole package is unpacked into `bin/<name>.pkg/`, without its top folder (npm's `package/`), and `bin/<name>` is
-a link to `program` in it (`"program": "langserver.index.js"`). A package installed again replaces the old one whole.
+the whole package is unpacked into the version's `<name>.pkg/`, without its top folder (npm's `package/`), and
+`<name>` is a link to `program` in it (`"program": "langserver.index.js"`). A package installed again replaces the old one whole.
 An archive of up to 512 MiB, 1 GiB unpacked and 65,536 entries is taken; paths that leave the folder are refused.
 
 A server that needs other packages beside it lists them in `with` (at most 4), each a gzipped tar with its own
@@ -121,7 +131,7 @@ A server that needs other packages beside it lists them in `with` (at most 4), e
 ```
 
 They're downloaded first, one after another ("Downloading typescript-language-server (1 of 2, typescript)…"), each unpacked whole into
-`bin/<name>.with/<package>/`, and then the program. The offer counts all of them in its size. In the server's
+the version's `<name>.with/<package>/`, and then the program. The offer counts all of them in its size. In the server's
 `settings`, `${download:<package>}` is that package's folder, so a server can be told where it is:
 `"settings": { "tsserver": { "fallbackPath": "${download:typescript}/lib/tsserver.js" } }`. When the plugin's own copy
 is what would run and a package isn't there (it was installed before the plugin brought one), the download is offered
