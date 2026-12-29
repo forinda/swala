@@ -565,6 +565,15 @@ test "#359: a server's packages downloaded first, each said, then its program un
     try r.frame();
     // The offer counts both.
     _ = harness.nodeWith(&r.ui, .status, "Download it (22.0 MB)?") orelse return error.TestNotSaid;
+    // Where the scan points a pinned server (#603): its version's folder.
+    {
+        var pb0: [std.fs.max_path_bytes]u8 = undefined;
+        var gb0: [std.fs.max_path_bytes]u8 = undefined;
+        const prog = bar.pathsFor(&r.view, sv, &pb0, &gb0).?[1];
+        const new = try testing.allocator.dupe(u8, prog);
+        r.servers.gpa.free(sv.argv[0]);
+        sv.argv[0] = new;
+    }
     var net: Net = .{};
     try bar.begin(&r.view, &net, sv);
     try testing.expectEqualStrings("https://registry.example/typescript.tgz", net.url());

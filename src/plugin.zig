@@ -2185,6 +2185,11 @@ fn ownHomes(a: std.mem.Allocator, io: Io, p: Plugin, places: layers.Places) erro
             s.download = null;
             continue;
         }
+        // ponytail: keyed by plugin id alone, so a plugin replacing
+        // another of the same id (a user's over a distribution's, another
+        // index's) finds its `current` and runs it until it updates to its
+        // own pin; key by source and index once plugins say where they're
+        // from (#611).
         var hb: [std.fs.max_path_bytes]u8 = undefined;
         const home = std.fmt.bufPrint(&hb, "{s}/servers/{s}/{s}", .{ root, p.id, n }) catch continue;
         var vb: [installs.max_name]u8 = undefined;

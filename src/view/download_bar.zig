@@ -514,6 +514,14 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
                     sv.wants_update = false;
                     return s.reset();
                 }
+                // Only a catalog's build lands where it wasn't known (a
+                // pinned one's path is its version's from the scan); with
+                // packages, settings filled from the old folder would be
+                // stale: those wait for the next start.
+                if (dl.with.len > 0) {
+                    v.say(.info, "{s} is installed; it's used once swala starts again.", .{t.name});
+                    return s.reset();
+                }
                 servers.pointAt(sv, program) catch return s.fail("out of memory", .{});
             }
         }
