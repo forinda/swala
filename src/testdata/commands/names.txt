@@ -1,6 +1,7 @@
 abort_operation
 add_watch
 cancel_composer
+cancel_server_download
 clear_debug_console
 close_all_tabs
 close_other_tabs
@@ -96,6 +97,7 @@ rename_symbol
 reopen_closed_tab
 restart_debugging
 restrict_folder
+retry_server_downloads
 reveal_in_explorer
 reveal_in_file_manager
 revert_change

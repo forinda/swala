@@ -89,6 +89,8 @@ with its description and a JSON Schema of its arguments.
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `open_keyboard_shortcuts`, `list_keybindings` | The settings at Keyboard Shortcuts ([Keyboard Shortcuts](keys.md#keyboard-shortcuts)); every binding and every action a key can run as JSON: title, action, keys, source (`built_in`, `shipped`, `machine`, `user`), `removed` (unbound by a keymap.json), conflicts |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
+| `cancel_server_download` | Stops the language server download running by itself; it isn't tried again until `retry_server_downloads`, Reload Plugins or a restart |
+| `retry_server_downloads` | Tries again the language server downloads that failed or were cancelled this run |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
 | `select_font` | The installed monospaced families in the palette ("Preferences: Editor Font"), the one in use highlighted, `monospace` first: Enter writes `font` to the user's config.json, its fallback kept |
 | `select_ui_font` | The installed font families in the palette ("Preferences: Interface Font"), the one in use highlighted, Inter (default) first: Enter writes `ui_font` to the user's config.json |
@@ -112,7 +114,7 @@ with its description and a JSON Schema of its arguments.
 | `new_window` | Start another swala window with nothing open (the Welcome tab), a process of its own; only from swala's own window, not for agents or `--remote`; Linux only |
 | `open_folder_in_new_window` | Open a folder in a new swala window: `path` (absolute or inside the folder open), else the explorer menu's folder row, else the folder dialog; the folder this window has open is refused; only from swala's own window; Linux only |
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
-| `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab. With no folder open it shows an Open Folder button |
 | `toggle_activity_bar`, `toggle_status_bar`, `toggle_menu_bar`, `toggle_tabs` | Show or hide the activity bar, the status bar, the menu bar (hidden, the palette has its items) or the tab strip (hidden, the title names the file shown; its editor title actions and tab menu go with it); each written to your config.json (`activity_bar`, `status_bar`, `menu_bar`, `tabs`); Customize Layout… lists them checked |
 | `toggle_title_buttons`, `toggle_customize_button` | Show or hide the title row's layout buttons (side bar, panel, secondary side bar) or its Customize Layout button (`layout.title_buttons`, `layout.customize_button`) |
 | `toggle_editor_title_actions` | Show or hide the buttons at the tab strip's end: Previous Change, Next Change, Open Changes (off without changes against HEAD), Split Editor, and a Markdown file's preview buttons (`editor.title_actions`) |

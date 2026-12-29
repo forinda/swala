@@ -362,11 +362,22 @@ fn waitRemote(gpa: std.mem.Allocator, io: std.Io, path: []const u8, paths: std.j
     }
 }
 
+/// The process's arguments as NUL-terminated UTF-8 strings, on every system.
+fn argvOf(arena: std.mem.Allocator, args: std.process.Args) ![]const [*:0]const u8 {
+    if (builtin.os.tag != .windows) return args.vector;
+    const all = try args.toSlice(arena);
+    const out = try arena.alloc([*:0]const u8, all.len);
+    for (all, out) |a, *o| o.* = a.ptr;
+    return out;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const env = init.environ_map;
-    const argv = init.minimal.args.vector;
+    // Every system's arguments as UTF-8 (Windows hands over one UTF-16
+    // command line, `args.vector` isn't argv there).
+    const argv = try argvOf(init.arena.allocator(), init.minimal.args);
     // #580: glibc or musl, before any plugin is read (their downloads).
     @import("lsp/download.zig").libc = @import("lsp/download.zig").detectLibc(io, "");
     if (argv.len >= 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--remote")) {
@@ -599,7 +610,7 @@ pub fn main(init: std.process.Init) !u8 {
     } else null;
     var title_buf: [256]u8 = undefined;
     const title = if (view.welcome_shown or shown == null) "swala" else shown.?.doc.title(&title_buf) catch "swala";
-    var diag: zui.Window.Diagnostics = .{};
+    var diag: WindowDiagnostics = .{};
     var window = zui.Window.openFromEnv(gpa, env, title, &diag) catch |e| {
         var err_buf: [512]u8 = undefined;
         var err_out = std.Io.File.stderr().writer(io, &err_buf);
@@ -2217,6 +2228,8 @@ const App = struct {
             const n = try fs.retryGrammars(&back);
             for (back[0..n]) |l| if (app.view.crashes_said.fetchRemove(l.names[0])) |kv| app.gpa.free(kv.key);
         }
+        // Downloads that failed this run tried again too (#599).
+        @import("view/download_bar.zig").retryFailed(app.view);
         _ = try app.followPlugins(true);
     }
 
@@ -3145,7 +3158,11 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
 /// `zui.Window.openFromEnv` in `env`): what's wrong on one line, what to
 /// do on the next. zui's `NoDisplay` and `ConnectionRefused` each cover two
 /// cases, told apart here by the environment and the socket's path.
-fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.process.Environ.Map, diag: zui.Window.Diagnostics) !void {
+/// What zui says about a window it couldn't open: Wayland's and X11's
+/// details; nothing on Windows.
+const WindowDiagnostics = if (@hasDecl(zui.Window, "Diagnostics")) zui.Window.Diagnostics else struct {};
+
+fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.process.Environ.Map, diag: WindowDiagnostics) !void {
     const runtime_dir = env.get("XDG_RUNTIME_DIR");
     const display = env.get("WAYLAND_DISPLAY");
     var buf: [108]u8 = undefined;
@@ -3248,6 +3265,8 @@ fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Env
         .get = net.getter(),
         .out = &out.interface,
         .confirm = &in.interface,
+        .download_servers = config.download_servers,
+        .path = env.get("PATH") orelse "",
     }, cmd, id);
 }
 
@@ -3379,6 +3398,7 @@ test {
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
+    _ = @import("lsp/installs.zig");
     _ = @import("lsp/schemas.zig");
     _ = @import("schemas.zig");
     _ = @import("lsp/minisign.zig");
@@ -3468,7 +3488,7 @@ test "the desktop entry names swala's app id, its icon and the files it opens" {
 /// Opens a window as `main` does, in `env`, and gives the message for
 /// the error it fails with.
 fn noWindowFor(buf: []u8, env: *const std.process.Environ.Map) ![]const u8 {
-    var diag: zui.Window.Diagnostics = .{};
+    var diag: WindowDiagnostics = .{};
     var w = zui.Window.openFromEnv(std.testing.allocator, env, "t", &diag) catch |e| {
         var out: std.Io.Writer = .fixed(buf);
         try noWindow(&out, std.testing.io, e, env, diag);

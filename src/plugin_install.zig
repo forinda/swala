@@ -121,6 +121,10 @@ const fs = struct {
 /// whether it is a crash (`dead`: nothing changes from then on).
 var fault: struct { at: usize = std.math.maxInt(usize), crash: bool = false, n: usize = 0, dead: bool = false } = .{};
 
+// ponytail: since #603 swala's downloads live in `servers/<id>/` and a
+// plugin's own `bin/` is moved there at the first scan; this keep-bin
+// path only covers an update landing before that scan. Delete it once
+// no release before 0.11 is in use.
 /// In an update's staging: its `bin/` is the old copy's, moved over, so
 /// `cleanup` gives it back if the update is cut short.
 const kept_bin_file = ".kept-bin";

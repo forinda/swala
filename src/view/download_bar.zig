@@ -20,6 +20,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const View = @import("../view.zig").View;
+const installs = @import("../lsp/installs.zig");
 const Servers = @import("../lsp/Servers.zig");
 const download = @import("../lsp/download.zig");
 const catalog = @import("../lsp/catalog.zig");
@@ -62,13 +63,22 @@ pub const State = struct {
     part: usize = 0,
     /// A package is in: the next part starts on the next frame.
     more: bool = false,
+    /// Tests drive `pump` with their own `f`: the frame's `build` starts
+    /// nothing by itself.
+    manual: bool = false,
+    /// `cancel_server_download` (#599), done in the next frame.
+    cancel_asked: bool = false,
+    /// #599: the downloads that failed or were cancelled this run, by
+    /// `keyOf`: not tried again until Try Again or Reload Plugins.
+    failed: [max_failed]u64 = undefined,
+    failed_len: usize = 0,
 
     const Found = @FieldType(catalog.Answer, "found");
 
     /// Back to no offer, `serial` kept.
     pub fn reset(s: *State) void {
         if (s.arena) |*a| a.deinit();
-        s.* = .{ .serial = s.serial, .probe = s.probe, .probe_stale = s.probe != null };
+        s.* = .{ .serial = s.serial, .probe = s.probe, .probe_stale = s.probe != null, .manual = s.manual, .failed = s.failed, .failed_len = s.failed_len };
     }
 
     /// `reset`, and a probe still running waited for and freed.
@@ -100,6 +110,21 @@ pub const State = struct {
         return dl;
     }
 
+    /// `key` kept among the failures (the oldest let go past `max_failed`).
+    fn remember(s: *State, key: u64) void {
+        if (s.hasFailed(key)) return;
+        if (s.failed_len == max_failed) {
+            std.mem.copyForwards(u64, s.failed[0 .. max_failed - 1], s.failed[1..]);
+            s.failed_len -= 1;
+        }
+        s.failed[s.failed_len] = key;
+        s.failed_len += 1;
+    }
+
+    fn hasFailed(s: *const State, key: u64) bool {
+        return std.mem.indexOfScalar(u64, s.failed[0..s.failed_len], key) != null;
+    }
+
     fn why(s: *const State) []const u8 {
         return s.why_buf[0..s.why_len];
     }
@@ -116,9 +141,121 @@ pub const State = struct {
     }
 };
 
-/// What a download is for: the program's folder and name, and the
-/// download; for a server wanting Node (#259), swala's own Node.
-const Target = struct { bin: []const u8, name: []const u8, dl: download.Download };
+/// At most this many failures remembered (the oldest dropped).
+pub const max_failed = 32;
+
+/// #599: the next download wanted started, when downloads go by
+/// themselves (`plugins.download_servers`): one at a time, a server
+/// whose download failed this run passed over. `f` as `start`'s.
+pub fn pump(v: *View, f: anytype) !void {
+    const s = &v.server_download;
+    const servers = v.servers orelse return;
+    if (!byItself(v, servers)) return;
+    if (s.server != null or s.id != null or s.step != .file) return;
+    const sv = for (servers.servers.items) |x| {
+        if ((x.wants_download or x.wants_runtime or x.wants_update) and !x.declined and !s.hasFailed(keyOf(servers, x))) break x;
+    } else return;
+    s.server = sv;
+    s.why_len = 0;
+    s.part = 0;
+    s.more = false;
+    s.serial +%= 1;
+    try start(v, f, sv);
+}
+
+/// #599: whether downloads go by themselves: `plugins.download_servers`,
+/// and a folder open and trusted. A server starts once downloaded,
+/// and some run the project's code (ZLS its `build.zig`): in a folder
+/// not trusted the bar asks first.
+pub fn byItself(v: *const View, servers: *const Servers) bool {
+    if (!servers.config.download_servers) return false;
+    // No folder open: files from anywhere, none of them trusted as a
+    // folder is; the bar asks (#599 security review).
+    return v.project.root.len > 0 and v.trust.trusts(v.project.root);
+}
+
+/// #599: the downloads that failed tried again (Try Again, Reload Plugins).
+pub fn retryFailed(v: *View) void {
+    v.server_download.failed_len = 0;
+}
+
+/// What a failure is remembered by: the program (or Node) and its pin.
+fn keyOf(servers: *const Servers, sv: *const Servers.Server) u64 {
+    var h = std.hash.Wyhash.init(0);
+    if (sv.wants_runtime) {
+        h.update("node");
+        if (servers.node_download) |d| h.update(&d.sha256);
+    } else {
+        h.update(ownOf(sv));
+        if (sv.download) |d| h.update(&d.sha256);
+    }
+    return h.final();
+}
+
+/// #599: what's downloading by itself, for the status bar ("Downloading
+/// ra 41%"); null when nothing is.
+pub fn progress(v: *View, f: *zui.Ui.Frame, buf: []u8) ?[]const u8 {
+    const s = &v.server_download;
+    const servers = v.servers orelse return null;
+    if (!byItself(v, servers)) return null;
+    const sv = s.server orelse return null;
+    const name = if (sv.wants_runtime) "Node.js" else nameOf(sv);
+    if (s.step == .version or (s.id != null and s.step == .catalog)) return std.fmt.bufPrint(buf, "Asking which {s} fits…", .{name}) catch null;
+    const id = s.id orelse return null;
+    var w: std.Io.Writer = .fixed(buf);
+    w.print("Downloading {s}", .{name}) catch {};
+    if (f.progressOf(id)) |p| if (p.fraction()) |x| w.print(" {d}%", .{@as(u32, @intFromFloat(x * 100))}) catch {};
+    return w.buffered();
+}
+
+/// #599: the download running by itself cancelled (the status bar's
+/// button): a failure for the run, said once.
+pub fn cancel(v: *View, f: anytype) void {
+    const s = &v.server_download;
+    if (s.id) |id| {
+        f.cancel(id);
+        if (s.step == .signature) s.forgetCatalog();
+        s.fail("cancelled", .{});
+    } else if (s.step == .version) {
+        s.cancelProbe();
+        s.fail("cancelled", .{});
+    }
+}
+
+/// #599: a download that failed by itself said once (Try Again on the
+/// notice) and remembered, the state cleared for the next.
+fn sayFailed(v: *View, servers: *const Servers, sv: *const Servers.Server) void {
+    const s = &v.server_download;
+    s.remember(keyOf(servers, sv));
+    const name = if (sv.wants_runtime) "Node.js" else nameOf(sv);
+    log.warn("{s}: not downloaded: {s}", .{ name, s.why() });
+    // Asked for: what it leaves, not a warning.
+    if (std.mem.eql(u8, s.why(), "cancelled"))
+        v.say(.info, "Stopped downloading {s}; {s} files have no language server until you try again.", .{ name, sv.language })
+    else
+        v.say(.warning, "{s} couldn't be downloaded: {s}.", .{ name, s.why() });
+    v.notice.retry = true;
+    s.reset();
+}
+
+/// What a download is for: the folder it goes into and the program's
+/// name, and the download; for a server wanting Node (#259), swala's own
+/// Node. A server's (#603): a partial folder of its home
+/// (`installs.partialName`), made its version whole once installed.
+const Target = struct {
+    bin: []const u8,
+    name: []const u8,
+    dl: download.Download,
+    /// The server's home (`<data>/swala/servers/<plugin>/<program>`),
+    /// null for Node.
+    home: ?[]const u8 = null,
+    version_buf: [installs.max_name]u8 = undefined,
+    version_len: usize = 0,
+
+    fn version(t: *const Target) []const u8 {
+        return t.version_buf[0..t.version_len];
+    }
+};
 
 fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server, buf: []u8) ?Target {
     if (sv.wants_runtime) return .{
@@ -126,7 +263,23 @@ fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server,
         .name = "node",
         .dl = servers.node_download orelse return null,
     };
-    return .{ .bin = std.fs.path.dirname(ownOf(sv)) orelse return null, .name = nameOf(sv), .dl = s.downloadOf(sv) };
+    const dl = s.downloadOf(sv);
+    const home = std.fs.path.dirname(std.fs.path.dirname(ownOf(sv)) orelse return null) orelse return null;
+    var t: Target = .{ .bin = "", .name = nameOf(sv), .dl = dl, .home = home };
+    const v = installs.versionName(&t.version_buf, dl);
+    t.version_len = v.len;
+    var pb: [installs.max_name + 32]u8 = undefined;
+    const partial = installs.partialName(&pb, installs.ownPid(), v) catch return null;
+    t.bin = std.fmt.bufPrint(buf, "{s}/{s}", .{ home, partial }) catch return null;
+    return t;
+}
+
+/// Test-only: where `sv`'s download goes (its partial folder), and where
+/// its program is once installed (#603).
+pub fn pathsFor(v: *View, sv: *const Servers.Server, partial: []u8, program: []u8) ?struct { []const u8, []const u8 } {
+    const t = targetOf(&v.server_download, v.servers orelse return null, sv, partial) orelse return null;
+    const prog = std.fmt.bufPrint(program, "{s}/{s}/{s}", .{ t.home orelse return null, t.version(), t.name }) catch return null;
+    return .{ t.bin, prog };
 }
 
 /// The plugin's own program: in a folder not trusted, the one its
@@ -160,6 +313,14 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     try answered(v, f, f.fetched);
     try take(v, f.downloaded);
     try proceed(v, f);
+    if (byItself(v, servers)) {
+        // #599: by itself, no bar; a failure said once.
+        if (s.cancel_asked) cancel(v, f);
+        s.cancel_asked = false;
+        if (live(s, servers, f)) |sv| if (s.why_len > 0) sayFailed(v, servers, sv);
+        if (!s.manual) try pump(v, f);
+        return 0;
+    }
     const sv = s.server orelse servers.offer() orelse return 0;
     if (s.server != sv) {
         // A new offer: its own bar.
@@ -209,6 +370,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         severity = .@"error";
     } else if (sv.wants_runtime) {
         w.print("{s} needs Node.js {s} or later, which isn't installed. Download Node.js {s} ({d:.1} MB)?", .{ nameOf(sv), runtime.min_text, runtime.node_version, @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
+        actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
+    } else if (sv.wants_update and !sv.wants_download) {
+        var size = dl.size;
+        for (dl.with) |p| size += p.size;
+        w.print("{s} {s} is out ({d:.1} MB). Download it?", .{ name, if (dl.version.len > 0) dl.version else "update", @as(f64, @floatFromInt(size)) / 1e6 }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     } else if (dl.catalog != null) {
         w.print("{s} isn't installed, so {s} files have no language server. Download the build that fits your Zig?", .{ name, sv.language }) catch {};
@@ -461,17 +627,56 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
             else => s.fail("it couldn't be unpacked ({t})", .{e}),
         };
         log.info("{s}: installed in {s}", .{ t.name, bin_path });
+        // #603: the partial made its version whole, `current` moved; the
+        // version running (an update's old one) kept.
+        if (t.home) |home_path| {
+            var home = std.Io.Dir.cwd().openDir(io, home_path, .{ .iterate = true }) catch |e| return s.fail("{t}", .{e});
+            defer home.close(io);
+            const running = std.fs.path.basename(std.fs.path.dirname(ownOf(sv)) orelse "");
+            installs.commit(io, home, std.fs.path.basename(bin_path), t.version(), running, @import("../syntax/crash.zig").procAlive) catch |e| return s.fail("it couldn't be put in place ({t})", .{e});
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            const program = std.fmt.bufPrint(&pb, "{s}/{s}/{s}", .{ home_path, t.version(), t.name }) catch return s.fail("its path is too long", .{});
+            if (!std.mem.eql(u8, program, ownOf(sv))) {
+                if (!sv.wants_download) {
+                    // An update beside the one running: used from the next start.
+                    v.say(.info, "{s} {s} is installed; it's used once swala starts again.", .{ t.name, if (t.dl.version.len > 0) t.dl.version else t.version() });
+                    sv.wants_update = false;
+                    Servers.decline(sv);
+                    return s.reset();
+                }
+                // Only a catalog's build lands where it wasn't known (a
+                // pinned one's path is its version's from the scan); with
+                // packages, settings filled from the old folder would be
+                // stale: those wait for the next start.
+                if (dl.with.len > 0) {
+                    v.say(.info, "{s} is installed; it's used once swala starts again.", .{t.name});
+                    // Not downloaded again meanwhile (#599 review).
+                    sv.wants_download = false;
+                    Servers.decline(sv);
+                    return s.reset();
+                }
+                servers.pointAt(sv, program) catch return s.fail("out of memory", .{});
+            }
+        }
         // Installed, then started: a launch that fails (a folder
         // mounted noexec, a build for another libc) said apart.
         if (sv.wants_runtime) {
             if (servers.runtimeInstalled())
                 v.say(.info, "Node.js {s} is installed; {s} is running.", .{ runtime.node_version, nameOf(sv) })
-            else
+            else {
                 v.say(.warning, "Node.js {s} is installed, but {s} didn't start; the log says why.", .{ runtime.node_version, nameOf(sv) });
+                // Not downloaded again by itself (#599 review).
+                s.remember(keyOf(servers, sv));
+                Servers.decline(sv);
+            }
         } else if (servers.installed(sv)) {
             v.say(.info, "{s} is installed and running.", .{nameOf(sv)});
         } else {
             v.say(.warning, "{s} is installed, but it didn't start; the log says why.", .{nameOf(sv)});
+            // A launch that fails again (noexec) isn't downloaded again
+            // by itself, over and over (#599 review).
+            s.remember(keyOf(servers, sv));
+            Servers.decline(sv);
         }
         s.reset();
     };

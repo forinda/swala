@@ -44,6 +44,17 @@ fn shown(v: *const View, i: usize) bool {
 }
 
 /// The buttons' width in a row `h` tall.
+/// The side view shown, as the action that shows it.
+fn sideView(v: *const View) keymap.Action {
+    if (v.project.open) return .open_project_search;
+    if (v.scm.shown) return .toggle_source_control;
+    if (v.outline_shown) return .toggle_outline;
+    if (v.plugins_shown) return .show_plugins;
+    if (v.debug_shown) return .toggle_run_and_debug;
+    if (v.composer_shown) return .toggle_composer;
+    return .toggle_explorer;
+}
+
 pub fn width(v: *const View, h: f32) f32 {
     var n: f32 = 0;
     if (v.options.chrome.title_buttons) n += toggles.len;
@@ -61,17 +72,20 @@ pub fn buttons(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
     if (v.options.chrome.title_buttons) for (toggles, 0..) |t, i| {
         const r: zui.DrawList.Rect = .{ .x = x, .y = rect.y, .w = side, .h = side };
         const b: zui.DrawList.Rect = .{ .x = r.x + inner, .y = r.y + inner, .w = r.w - 2 * inner, .h = r.h - 2 * inner };
-        const off: ?[]const u8 = if (i == 0 and !shown(v, 0) and !v.hasProject()) "no folder open" else null;
-        if (try zui.widgets.iconButton(f, @src(), b, t.icon, t.label, .{ .key = i, .variant = .flat, .disabled = off != null }) and off == null) {
-            // Any side view showing: the bar hidden, whichever it is.
-            if (i == 0 and shown(v, 0)) v.hideSideViews() else v.menu_action = t.action;
+        if (try zui.widgets.iconButton(f, @src(), b, t.icon, t.label, .{ .key = i, .variant = .flat })) {
+            // Any side view showing: the bar hidden, whichever it is, and
+            // that view the one shown again next (Search needs a folder).
+            if (i == 0 and shown(v, 0)) {
+                v.side_last = sideView(v);
+                v.hideSideViews();
+            } else v.menu_action = if (i == 0) (if (v.side_last == .open_project_search and v.project.root.len == 0) .toggle_explorer else v.side_last) else t.action;
             f.redrawIn(0);
         }
         const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
         node.role = .toggle_button;
         node.state.pressed = shown(v, i);
         const tip = try tipOf(v, f, t.label, @tagName(t.action));
-        node.description = if (off) |why| try std.fmt.allocPrint(f.arena, "{s}: {s}", .{ tip, why }) else tip;
+        node.description = tip;
         // Pressed: an accent bar under it, as the editor actions mark theirs.
         if (node.state.pressed) try f.draw(.{ .rect = .{ .bounds = .{ .x = b.x, .y = b.y + b.h, .w = b.w, .h = @round(2 * f.scale) }, .color = f.theme.colors.accent } });
         try zui.widgets.tooltip(f, @src(), r, node.description, .{ .key = i });
