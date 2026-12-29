@@ -50,6 +50,7 @@ command undo	fields=false terminal=false edits=true
 command unique_selections	fields=false terminal=false edits=true
 command upper_case	fields=false terminal=false edits=true
 commit	fields=true terminal=false edits=false
+compare_with_disk	fields=false terminal=false edits=false
 continue_debugging	fields=false terminal=false edits=false
 continue_operation	fields=true terminal=false edits=false
 copy	fields=false terminal=false edits=true
@@ -129,6 +130,7 @@ quick_open	fields=true terminal=true edits=false
 rebase_list_toggle	fields=true terminal=false edits=false
 rebase_onto	fields=true terminal=false edits=false
 refresh_explorer	fields=true terminal=false edits=false
+reload_from_disk	fields=false terminal=false edits=false
 reload_plugins	fields=true terminal=false edits=false
 remove_all_breakpoints	fields=false terminal=false edits=false
 rename_file	fields=true terminal=false edits=false

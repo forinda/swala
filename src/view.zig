@@ -199,6 +199,8 @@ pub const View = struct {
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
     was_focused: bool = true,
+    /// When the open files' stamps were last looked at (#567).
+    disk_checked_ms: i64 = 0,
     /// The activity bar (#164) and the status bar (#139) are shown.
     // ponytail: no setting or menu item hides them yet (#149).
     activity_bar_shown: bool = true,
@@ -671,6 +673,9 @@ pub const View = struct {
         use: ?Use = null,
         /// A server's download that failed by itself (#599): Try Again.
         retry: bool = false,
+        /// The opening of a file changed on disk under unsaved edits
+        /// (#567): Reload, Compare.
+        disk: ?u64 = null,
 
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
@@ -1510,10 +1515,11 @@ pub const View = struct {
         const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
         const use: []const zui.Action = &.{ .{ .name = "use", .label = "Use" }, .{ .name = "not_now", .label = "Not Now" } };
         const retry: []const zui.Action = &.{.{ .name = "retry", .label = "Try Again" }};
+        const disk: []const zui.Action = &.{ .{ .name = "reload", .label = "Reload" }, .{ .name = "compare", .label = "Compare" } };
         const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.client.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
-            .actions = if (n.output != null) show_output else if (n.use != null) use else if (n.retry) retry else &.{},
+            .actions = if (n.output != null) show_output else if (n.use != null) use else if (n.retry) retry else if (n.disk != null) disk else &.{},
         });
         for (r.pressed) |k| {
             if (n.output) |channel| v.problems.showOutput(channel);
@@ -1522,6 +1528,7 @@ pub const View = struct {
                 v.use_chosen = u;
             };
             if (n.retry) @import("view/download_bar.zig").retryFailed(v);
+            if (n.disk) |serial| @import("view/disk_watch.zig").act(v, serial, k);
             n.revealed = false;
         }
         if (n.card_h != r.height) f.redrawIn(0); // placed by it next frame
@@ -1554,6 +1561,7 @@ pub const View = struct {
         n.output = null;
         n.use = null;
         n.retry = false;
+        n.disk = null;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
@@ -1905,6 +1913,8 @@ pub const View = struct {
             // Files come or gone outside swala, told to the servers (#262).
             try @import("view/lsp_info.zig").focusBack(v);
         }
+        // Open files changed on disk (#567).
+        try @import("view/disk_watch.zig").frame(v, f, f.focused and !v.was_focused);
         // Away: the files as they are, for the focus back to compare.
         if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
@@ -2348,6 +2358,7 @@ test {
     _ = @import("view/tests/terminal_test.zig");
     _ = @import("view/tests/terminal_split_test.zig");
     _ = @import("view/tests/context_menu_test.zig");
+    _ = @import("view/tests/disk_watch_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");
     _ = @import("view/status_bar.zig");

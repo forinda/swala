@@ -52,6 +52,9 @@ pub const Files = struct {
         /// Pinned (#532): first in its strip, a pin for its icon and no
         /// close button, left by Close Others, to the Right, Saved, All.
         pinned: bool = false,
+        /// The stamp a change on disk under unsaved edits was said for
+        /// (#567): said once per change.
+        disk_said: ?@import("Document.zig").Disk = null,
         /// Made because the view needs a document, not asked for (#411):
         /// no file shown (at startup, the last tab closed). Never a tab;
         /// the view shows an empty page over it, and it goes once a

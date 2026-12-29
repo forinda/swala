@@ -35,7 +35,11 @@ pub fn saveDoc(v: *View, d: *Document) bool {
     }
     d.save() catch |err| {
         switch (err) {
-            error.ChangedOnDisk => log.warn("{s} changed on disk since it was opened; not saved", .{d.path}),
+            error.ChangedOnDisk => {
+                log.warn("{s} changed on disk since it was opened; not saved", .{d.path});
+                // Said, with Reload and Compare (#567).
+                if (v.files) |fs| for (fs.list.items) |o| if (&o.doc == d) @import("disk_watch.zig").sayChanged(v, o);
+            },
             else => log.err("saving {s}: {t}", .{ d.path, err }),
         }
         return false;

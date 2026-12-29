@@ -138,7 +138,9 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
         const base = if (o.doc.isUntitled()) "Untitled" else std.fs.path.basename(o.doc.path);
         // Merge conflicts left (#429): "a.zig (2 conflicts)".
         const left = conflictsIn(v, o);
-        const name = if (left == 0) base else try std.fmt.allocPrint(f.arena, "{s} ({d} conflict{s})", .{ base, left, if (left == 1) "" else "s" });
+        const named = if (left == 0) base else try std.fmt.allocPrint(f.arena, "{s} ({d} conflict{s})", .{ base, left, if (left == 1) "" else "s" });
+        // Gone from disk (#567): "a.zig (deleted)", its text kept.
+        const name = if (o.doc.deleted) try std.fmt.allocPrint(f.arena, "{s} (deleted)", .{named}) else named;
         l.* = name;
         m.* = o.doc.modified();
         if (v.md_preview_shown and v.document == &o.doc) l.* = try std.fmt.allocPrint(f.arena, "Preview {s}", .{name});

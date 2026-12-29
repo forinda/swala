@@ -19,6 +19,7 @@ collapse	Keep First Selection
 collapse_explorer	Explorer: Collapse All
 commit	Git: Commit
 compare_conflict	Merge Conflict: Compare Current and Incoming
+compare_with_disk	File: Compare with Disk
 continue_debugging	Continue
 continue_operation	Git: Continue
 copy_breadcrumbs_path	Copy Breadcrumbs Path
@@ -120,6 +121,7 @@ rebase_list_toggle	Git: Toggle Rebase Todo List
 rebase_onto	Git: Rebase onto…
 redo	Redo
 refresh_explorer	Explorer: Refresh
+reload_from_disk	File: Reload from Disk
 reload_plugins	Developer: Reload Plugins
 remove_all_breakpoints	Remove All Breakpoints
 rename_file	Rename File…

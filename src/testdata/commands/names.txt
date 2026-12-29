@@ -11,6 +11,7 @@ close_tabs_to_right
 code_actions
 collapse_explorer
 commit
+compare_with_disk
 continue_debugging
 continue_operation
 copy
@@ -90,6 +91,7 @@ quick_open
 rebase_list_toggle
 rebase_onto
 refresh_explorer
+reload_from_disk
 reload_plugins
 remove_all_breakpoints
 rename_file

@@ -522,7 +522,14 @@ instead. A grammar that crashed swala isn't run again until you delete its flag 
 ## Files
 
 - **Saving:** Ctrl+S. An untitled document asks where, in the desktop's save dialog.
-- **Changed on disk:** swala refuses to save over a file another program changed since you opened it, and says so.
+- **Changed on disk:** a file another program changes (an agent, a formatter, `git checkout`) is read again when you
+  have no unsaved edits in it, as one undo step, so Ctrl+Z brings back what you saw. With unsaved edits it isn't: a
+  notice says so once, with Reload (drop your edits; Ctrl+Z still has them) and Compare (yours beside the disk's), and
+  saving refuses to overwrite the newer file (and says so, with the same two). A file over 4 MiB is said the same
+  way rather than read again at once. A file deleted on disk keeps its tab and text, marked "(deleted)" and counted
+  as unsaved; saving makes it again. swala looks when its window gets the focus back and every two seconds while it
+  has it. File: Reload from Disk (`reload_from_disk`) and File: Compare with Disk (`compare_with_disk`) do the same
+  any time.
 - **`.gitattributes`:** a new line gets the file's `eol` (`lf` or `crlf`), else LF. A file marked `binary` or `-text`
   opens with a warning that editing it may damage it.
 - **Large files** open at once, whatever their size: they're mapped, not read, and their lines counted in the
