@@ -85,6 +85,8 @@ pub const Options = struct {
     diff_layout: DiffLayout = .unified,
     /// Where the panel is (`panel.position`, #495).
     panel_position: PanelPosition = .bottom,
+    /// Where each view lives (`layout.views`, #497).
+    views: ViewPlaces = view_places_default,
     /// Every remote fetched every 3 minutes while a repository's folder is
     /// open (`git.autofetch`, #451).
     git_autofetch: bool = false,
@@ -244,6 +246,44 @@ pub const Pipe = enum { off, user, agents };
 /// each other, or beside each other with bands joining each change.
 pub const DiffLayout = enum { unified, split, guided };
 
+/// The views that can move (#497): the side bars' and the terminal.
+pub const ViewId = enum { explorer, search, source_control, outline, run_and_debug, composer, plugins, terminal };
+/// Where a view lives: the side bar left of the editor, the one right
+/// of it, or the panel.
+pub const ViewPlace = enum { primary, secondary, panel };
+pub const ViewPlaces = std.EnumArray(ViewId, ViewPlace);
+/// Every side view on the left, the terminal in the panel.
+pub const view_places_default: ViewPlaces = .initDefault(.primary, .{ .terminal = .panel });
+
+/// Whether `id` may live at `p`: the panel takes the terminal and the
+/// composer only.
+// ponytail: the side views stay out of the panel and the panel's own
+// (Problems, Output, References, Debug Console, plugin panels) in it;
+// they share `ProblemsPanel`'s one open flag and tab, split per view
+// to let them out.
+pub fn viewAllowed(id: ViewId, p: ViewPlace) bool {
+    return p != .panel or id == .terminal or id == .composer;
+}
+
+/// `layout.views`' value over the defaults: null when it isn't an
+/// object; an entry naming no view, no place or one the view can't go
+/// to warned and left out.
+pub fn viewPlacesOf(value: std.json.Value, file: []const u8) ?ViewPlaces {
+    if (value != .object) return null;
+    var out = view_places_default;
+    var it = value.object.iterator();
+    while (it.next()) |e| {
+        const id = std.meta.stringToEnum(ViewId, e.key_ptr.*);
+        const p = if (e.value_ptr.* == .string) std.meta.stringToEnum(ViewPlace, e.value_ptr.string) else null;
+        if (id == null or p == null or !viewAllowed(id.?, p.?)) {
+            log.warn("{s}: layout.views: {s}: not a view and a place it can go (primary, secondary, panel); left out", .{ file, e.key_ptr.* });
+            continue;
+        }
+        out.set(id.?, p.?);
+    }
+    return out;
+}
+
 /// Where the panel (the dock) is laid out (#495).
 pub const PanelPosition = enum { bottom, left, right };
 
@@ -267,6 +307,7 @@ pub const From = struct {
     terminal_default_profile: ?layersMod.Kind = null,
     diff_layout: ?layersMod.Kind = null,
     panel_position: ?layersMod.Kind = null,
+    views: ?layersMod.Kind = null,
     /// Each of `Options.chrome_keys` (#533).
     chrome: [Options.chrome_keys.len]?layersMod.Kind = @splat(null),
 };
@@ -673,6 +714,11 @@ pub const Config = struct {
                     'p' => "not bottom, left or right",
                     else => "not true or false",
                 } });
+            } else if (std.mem.eql(u8, key, "layout.views")) {
+                if (viewPlacesOf(v, file)) |p| {
+                    c.options.views = p;
+                    c.from.views = c.kind;
+                } else log.warn("{s}: layout.views: not an object of views and places; left out", .{file});
             } else if (Options.chromeIndex(key) != null and std.mem.eql(u8, key, Options.chrome_keys[Options.chromeIndex(key).?][1])) {
                 if (c.options.set(key, v)) {
                     c.from.chrome[Options.chromeIndex(key).?] = c.kind;
@@ -1660,7 +1706,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1674,7 +1720,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2911,6 +2957,7 @@ test "git.autofetch (#451): a bool, off by default" {
 test "set_option's names (its schema lists Options' fields): each one known to Options.set" {
     for (std.meta.fieldNames(Options)) |name| {
         if (std.mem.eql(u8, name, "chrome")) continue; // named by its switches (#533)
+        if (std.mem.eql(u8, name, "views")) continue; // move_view sets them (#497)
         var o: Options = .{};
         o.set(name, .null) catch |e| try std.testing.expect(e != error.UnknownOption);
     }
@@ -3029,4 +3076,29 @@ test "plugins.download_servers (#599): true by default; the user's false; a fold
     c.kind = .project;
     try c.apply(testing.allocator, "{ \"plugins\": { \"download_servers\": true } }", "project");
     try testing.expect(!c.download_servers);
+}
+
+test "layout.views (#497): each view's place over the defaults; what isn't one left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"layout.views\": { \"search\": \"secondary\", \"terminal\": \"primary\", \"composer\": \"panel\" } }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(ViewPlace.secondary, c.options.views.get(.search));
+    try std.testing.expectEqual(ViewPlace.primary, c.options.views.get(.terminal));
+    try std.testing.expectEqual(ViewPlace.panel, c.options.views.get(.composer));
+    try std.testing.expectEqual(ViewPlace.primary, c.options.views.get(.explorer));
+    try std.testing.expect(c.from.views != null);
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    for ([_][]const u8{
+        "{ \"layout.views\": { \"explorer\": \"panel\" } }",
+        "{ \"layout.views\": { \"nope\": \"primary\" } }",
+        "{ \"layout.views\": { \"search\": \"left\" } }",
+        "{ \"layout.views\": { \"search\": { \"a\": 1 } } }",
+        "{ \"layout.views\": 3 }",
+    }) |text| {
+        var d = try Config.parse(gpa, text, "config.json");
+        defer d.deinit();
+        for (std.enums.values(ViewId)) |id| try std.testing.expectEqual(view_places_default.get(id), d.options.views.get(id));
+    }
 }

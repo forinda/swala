@@ -203,8 +203,10 @@ pub const commands = [_]Spec{
     .{
         .name = "toggle_secondary_side_bar",
         .title = "Toggle Secondary Side Bar",
-        .description = "Show or hide the secondary side bar, right of the editor; hidden, the text gets the keys. Its width and whether it shows are kept with the folder.",
+        .description = "Show or hide the secondary side bar, right of the editor, with the view it hid (#497); hidden, the text gets the keys. Its width and whether it shows are kept with the folder.",
         .run = simple(View.toggleSecondarySideBar),
+        // The terminal may live there (#497 review): the person's.
+        .who = .person,
         .in_fields = true,
         .over_terminal = true,
         .keys = &.{"ctrl+alt+b"},

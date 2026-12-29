@@ -529,17 +529,19 @@ fn channel(arena: std.mem.Allocator, b: config.ComposerOf) error{OutOfMemory}![]
 /// `toggle_composer`: shown in the side bar (the others hidden), the
 /// box given the keys; or hidden.
 pub fn toggle(v: *View) error{OutOfMemory}!void {
-    if (v.composer_shown) {
-        v.composer_shown = false;
-        return;
-    }
+    if (v.composer_shown) return @import("places.zig").hide(v, .composer);
     try show(v);
 }
 
 pub fn show(v: *View) error{OutOfMemory}!void {
     if (!available(v)) return v.say(.info, "No composer is on: turn on a plugin that brings one (Claude, in the Plugins view)", .{});
-    v.hideSideViews();
-    v.composer_shown = true;
+    const places = @import("places.zig");
+    if (places.placeOf(v, .composer) == .panel) {
+        @import("dock.zig").show(v, .composer);
+    } else {
+        places.clearFor(v, .composer);
+        v.composer_shown = true;
+    }
     (try of(v)).focus_input = true;
 }
 

@@ -26,7 +26,12 @@ const View = @import("../view.zig").View;
 const ProblemsPanel = @import("../problems_panel.zig").ProblemsPanel;
 
 /// A panel of the dock.
-pub const Tab = enum { problems, references, output, terminal, debug_console, plugin };
+pub const Tab = enum { problems, references, output, terminal, debug_console, plugin, composer };
+
+/// Whether `id` lives in the panel (#497): else its flag isn't the dock's.
+fn here(v: *const View, id: @import("../config.zig").ViewId) bool {
+    return v.places.get(id) == .panel;
+}
 
 /// What the session keeps of the dock's tab: a plugin's panel by its
 /// plugin's id and its index among that plugin's panels.
@@ -57,6 +62,7 @@ pub fn writeSaved(s: Saved, out: *std.Io.Writer) std.Io.Writer.Error!void {
 const Flags = struct {
     problems: ?ProblemsPanel.Tab = null,
     terminal: bool = false,
+    composer: bool = false,
     plugin: ?usize = null,
 };
 
@@ -128,7 +134,8 @@ fn setPlugin(d: *Dock, id: []const u8, index: usize) void {
 fn flags(v: *const View) Flags {
     return .{
         .problems = if (v.problems.open) v.problems.tab else null,
-        .terminal = v.terminals.shown,
+        .terminal = v.terminals.shown and here(v, .terminal),
+        .composer = v.composer_shown and here(v, .composer),
         .plugin = v.plugin_panels.shown,
     };
 }
@@ -157,6 +164,7 @@ pub fn current(v: *const View) ?Tab {
     const fl = flags(v);
     if (fl.problems) |t| return ofProblems(t);
     if (fl.terminal) return .terminal;
+    if (fl.composer) return .composer;
     if (fl.plugin != null) return .plugin;
     return null;
 }
@@ -169,7 +177,8 @@ pub fn shows(v: *const View, t: Tab) bool {
 /// Every panel's flag down but `keep`'s; nothing given back.
 fn closeOthers(v: *View, keep: Tab) void {
     if (problemsTab(keep) == null) v.problems.open = false;
-    if (keep != .terminal) v.terminals.shown = false;
+    if (keep != .terminal and here(v, .terminal)) v.terminals.shown = false;
+    if (keep != .composer and here(v, .composer)) v.composer_shown = false;
     if (keep != .plugin) v.plugin_panels.shown = null;
 }
 
@@ -186,6 +195,7 @@ pub fn sync(v: *View) void {
     if (now.plugin) |i| if (d.last.plugin != i) {
         pick = .plugin;
     };
+    if (now.composer and !d.last.composer) pick = .composer;
     if (now.terminal and !d.last.terminal) pick = .terminal;
     if (pick) |t| {
         // A panel holding the keys hidden by one that opened itself
@@ -215,6 +225,8 @@ pub fn show(v: *View, t: Tab) void {
 /// `show`, its panel given the keys only when `focus` (the strip's
 /// arrows keep them on the tabs).
 fn showFocus(v: *View, t: Tab, focus: bool) void {
+    // Living in a side bar (#497): shown there.
+    if (t == .terminal and !here(v, .terminal)) return @import("places.zig").showTerminal(v);
     switch (t) {
         .problems, .references => {
             v.problems.open = true;
@@ -231,6 +243,11 @@ fn showFocus(v: *View, t: Tab, focus: bool) void {
         .plugin => if (v.plugin_panels.list.len > 0) {
             v.plugin_panels.show(pluginPos(v) orelse 0);
         } else return,
+        .composer => {
+            if (!here(v, .composer)) return;
+            v.composer_shown = true;
+            if (v.composer) |c| c.focus_input = focus;
+        },
     }
     if (!focus) {
         v.problems.focus_list = false;
@@ -249,7 +266,8 @@ fn showFocus(v: *View, t: Tab, focus: bool) void {
 /// they hold (a search's results, the shells).
 pub fn hide(v: *View) void {
     v.problems.open = false;
-    v.terminals.shown = false;
+    if (here(v, .terminal)) v.terminals.shown = false;
+    if (here(v, .composer)) v.composer_shown = false;
     v.plugin_panels.shown = null;
     sync(v);
     v.dock.give_back = true;
@@ -257,6 +275,7 @@ pub fn hide(v: *View) void {
 
 /// `t` hidden when it shows, else shown.
 pub fn toggle(v: *View, t: Tab) void {
+    if (t == .terminal and !here(v, .terminal)) return @import("places.zig").toggle(v, .terminal) catch {};
     if (shows(v, t) and (t != .plugin or v.plugin_panels.shown == pluginPos(v))) hide(v) else show(v, t);
 }
 
@@ -274,6 +293,8 @@ fn listedNow(v: *const View, t: Tab) bool {
         .references => (if (v.servers) |sv| sv.refs.places.len else 0) > 0,
         .debug_console => if (v.debugging) |dg| dg.console_listed else false,
         .plugin => pluginPos(v) != null,
+        .terminal => here(v, .terminal),
+        .composer => here(v, .composer) and @import("composer.zig").available(v),
         else => true,
     };
 }
@@ -298,14 +319,14 @@ pub fn restore(v: *View, s: Saved) void {
 const Item = struct { tab: Tab, plugin: usize = 0 };
 
 /// Most tabs: the fixed ones and each plugin's panel.
-pub const max_items = 5 + max_plugin_tabs;
+pub const max_items = 6 + max_plugin_tabs;
 /// Plugin panels listed as tabs at most (a plugin's many panels past it
 /// reached through the palette's "Show <title>").
 pub const max_plugin_tabs = 16;
 
 fn listed(v: *const View, buf: *[max_items]Item) []Item {
     var n: usize = 0;
-    for ([_]Tab{ .problems, .references, .output, .terminal, .debug_console }) |t| if (listedNow(v, t)) {
+    for ([_]Tab{ .problems, .references, .output, .terminal, .debug_console, .composer }) |t| if (listedNow(v, t)) {
         buf[n] = .{ .tab = t };
         n += 1;
     };
@@ -382,6 +403,7 @@ fn labelOf(arena: std.mem.Allocator, v: *const View, it: Item, problems: usize) 
         .terminal => "Terminal",
         .debug_console => "Debug Console",
         .plugin => v.plugin_panels.list[it.plugin].title,
+        .composer => "Composer",
     };
 }
 
@@ -439,7 +461,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, problems: usiz
             _ = v.toasts.show(said, .{});
         },
         .debug_console => try @import("debug_console.zig").actions(v, f, own),
-        .terminal => try terminalActions(v, f, own),
+        .terminal => {
+            try terminalActions(v, f, .{ .x = own.x, .y = own.y, .w = @max(0, own.w - ch), .h = own.h });
+            try @import("places.zig").moveButton(v, f, @src(), .{ .x = own.x + own.w - ch, .y = own.y, .w = ch, .h = ch }, .terminal);
+        },
+        .composer => try @import("places.zig").moveButton(v, f, @src(), .{ .x = own.x + own.w - ch, .y = own.y, .w = ch, .h = ch }, .composer),
         else => {},
     };
     const max_label = if (v.dock.maximized) "Restore Panel Size" else "Maximize Panel Size";
@@ -456,7 +482,8 @@ fn ownWidth(v: *const View, f: *const zui.Ui.Frame, ch: f32) f32 {
     return if (!v.dock.open) 0 else switch (v.dock.tab) {
         .output => @round(240 * s) + 2 * @round(96 * s) + @round(8 * s),
         .debug_console => 2 * @round(96 * s) + @round(8 * s),
-        .terminal => (if (v.terminals.profiles.len > 0) profile_w * s else 0) + 3 * ch + @round(8 * s),
+        .terminal => (if (v.terminals.profiles.len > 0) profile_w * s else 0) + 4 * ch + @round(8 * s),
+        .composer => ch + @round(8 * s),
         else => 0,
     };
 }
@@ -468,7 +495,7 @@ const profile_w = 140;
 /// VS Code's launch profile, its value "Profile…" until one is chosen),
 /// New, Split, Kill, right-aligned in `r`; the dropdown left out first
 /// where there's no room.
-fn terminalActions(v: *View, f: *zui.Ui.Frame, r: zui.DrawList.Rect) !void {
+pub fn terminalActions(v: *View, f: *zui.Ui.Frame, r: zui.DrawList.Rect) !void {
     const ch = r.h;
     const p = &v.terminals;
     const pw = @round(profile_w * f.scale);

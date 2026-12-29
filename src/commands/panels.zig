@@ -25,6 +25,33 @@ fn movePanel(v: *View, c: Call) Error!?[]const u8 {
     return null;
 }
 
+fn moveView(v: *View, c: Call) Error!?[]const u8 {
+    const cfg = @import("../config.zig");
+    const places = @import("../view/places.zig");
+    var it = c.args.iterator();
+    while (it.next()) |e| if (!std.mem.eql(u8, e.key_ptr.*, "view") and !std.mem.eql(u8, e.key_ptr.*, "place")) return error.BadArguments;
+    const view = c.args.get("view") orelse std.json.Value.null;
+    const place = c.args.get("place") orelse std.json.Value.null;
+    if ((view != .null and view != .string) or (place != .null and place != .string)) return error.BadArguments;
+    if (view == .null or place == .null) {
+        if (c.author != Buffer.local) return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = "Name a view (explorer, search, source_control, outline, run_and_debug, composer, plugins, terminal) and a place (primary, secondary, panel)." }, .{});
+        v.move_view_pick = if (view == .string) std.meta.stringToEnum(cfg.ViewId, view.string) orelse return error.BadArguments else null;
+        v.openPalette(if (v.move_view_pick == null) .move_view else .move_view_place) catch return error.OutOfMemory;
+        return null;
+    }
+    const id = std.meta.stringToEnum(cfg.ViewId, view.string) orelse return error.BadArguments;
+    const to = std.meta.stringToEnum(cfg.ViewPlace, place.string) orelse return error.BadArguments;
+    // The person's: shown there and given the keys. An agent's moves
+    // it, the keys left where they are (a shell or the composer's box
+    // never given them by an agent).
+    const person = c.author == Buffer.local;
+    (if (person) places.moveShown(v, id, to) else places.move(v, id, to)) catch |e| switch (e) {
+        error.NotAllowed => return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = try std.fmt.allocPrint(c.arena, "The {s} can't go in the panel: only the Terminal and the Composer do.", .{places.titleOf(id)}) }, .{}),
+        else => |x| return x,
+    };
+    return null;
+}
+
 pub const commands = [_]Spec{
     .{
         .name = "search_project",
@@ -103,6 +130,27 @@ pub const commands = [_]Spec{
         .args = spec.schema(struct { position: ?@import("../config.zig").PanelPosition = null }),
         .run = movePanel,
         .opens_palette = true,
+        .in_fields = true,
+        .over_terminal = true,
+    },
+    .{
+        .name = "move_view",
+        .title = "Move View…",
+        .description = "Move a view to a place: `view` explorer, search, source_control, outline, run_and_debug, composer, plugins or terminal; `place` primary (the side bar left of the editor), secondary (right of it) or panel (the terminal and composer only). Kept as `layout.views` in the user's config.json; it keeps what it holds (results, shells, a running session). With none, the palette asks (the person's window only: an agent or remote client names both).",
+        .args = spec.schema(struct { view: ?@import("../config.zig").ViewId = null, place: ?@import("../config.zig").ViewPlace = null }),
+        .run = moveView,
+        .opens_palette = true,
+        .in_fields = true,
+        .over_terminal = true,
+    },
+    .{
+        .name = "toggle_primary_side_bar",
+        .title = "Toggle Primary Side Bar",
+        .description = "Hide the side bar left of the editor, or show the view it hid again (the Explorer at first).",
+        .run = simple(View.togglePrimarySideBar),
+        // The terminal may live there: a shell given the keys is the
+        // person's alone, as toggle_terminal (#497 review).
+        .who = .person,
         .in_fields = true,
         .over_terminal = true,
     },

@@ -68,7 +68,7 @@ pub fn toggle(v: *View) void {
 
 /// The view shown (the other side bar views hidden).
 pub fn show(v: *View) void {
-    v.hideSideViews();
+    @import("places.zig").clearFor(v, .run_and_debug);
     v.debug_shown = true;
 }
 

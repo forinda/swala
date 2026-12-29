@@ -131,11 +131,12 @@ pub const commands = [_]Spec{
 };
 
 /// The options `set_option` names: `Options`' fields, its `chrome`
-/// switches each by field (#533) in that struct's place.
-fn optionNames() [std.meta.fieldNames(Options).len - 1 + Options.chrome_keys.len][]const u8 {
-    var out: [std.meta.fieldNames(Options).len - 1 + Options.chrome_keys.len][]const u8 = undefined;
+/// switches each by field (#533) in that struct's place; not `views`,
+/// which `move_view` sets (#497).
+fn optionNames() [std.meta.fieldNames(Options).len - 2 + Options.chrome_keys.len][]const u8 {
+    var out: [std.meta.fieldNames(Options).len - 2 + Options.chrome_keys.len][]const u8 = undefined;
     var n: usize = 0;
-    for (std.meta.fieldNames(Options)) |f| if (!std.mem.eql(u8, f, "chrome")) {
+    for (std.meta.fieldNames(Options)) |f| if (!std.mem.eql(u8, f, "chrome") and !std.mem.eql(u8, f, "views")) {
         out[n] = f;
         n += 1;
     };

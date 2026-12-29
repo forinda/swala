@@ -92,6 +92,7 @@ markdown_preview_toggle	fields=true terminal=false edits=false
 mention_in_composer	fields=true terminal=false edits=false
 move_panel	fields=true terminal=true edits=false
 move_to_group	fields=true terminal=false edits=false
+move_view	fields=true terminal=true edits=false
 new_composer_session	fields=false terminal=false edits=false
 new_file	fields=true terminal=false edits=false
 new_file_in_explorer	fields=true terminal=false edits=false
@@ -191,6 +192,7 @@ toggle_outline	fields=true terminal=false edits=false
 toggle_output	fields=true terminal=true edits=false
 toggle_panel	fields=true terminal=true edits=false
 toggle_pin_tab	fields=true terminal=false edits=false
+toggle_primary_side_bar	fields=true terminal=true edits=false
 toggle_problems	fields=true terminal=true edits=false
 toggle_run_and_debug	fields=true terminal=false edits=false
 toggle_scm_counts	fields=true terminal=true edits=false

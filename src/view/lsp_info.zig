@@ -213,7 +213,7 @@ pub fn toggleOutline(v: *View) Editor.Error!void {
         v.outline_shown = false;
         return;
     }
-    v.hideSideViews();
+    @import("places.zig").clearFor(v, .outline);
     v.outline_shown = true;
     v.outline_for = null;
 }

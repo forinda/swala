@@ -131,6 +131,11 @@ pub const State = struct {
     ask_open: bool = false,
     /// The tab a tab's menu opened on (#532), by its file's serial.
     tab: ?u64 = null,
+    /// The page tab the strip's menu is on (#608), when on one.
+    page: ?@import("tabs.zig").Page = null,
+    /// The group whose strip `page` is in (its key): each group's strip
+    /// reads and clears only its own.
+    page_group: u32 = 0,
     /// Copy Breadcrumbs Path waiting for the symbols (#532): the file's
     /// serial and the symbols' serial when asked.
     crumbs: ?struct { serial: u64, symbols: u64, id: u64 } = null,
@@ -400,7 +405,7 @@ pub fn run(v: *View, item: Item, t: Target) !?[]const u8 {
             v.terminals.openIn(dir);
         },
         .find_in_folder => {
-            v.hideSideViews();
+            @import("places.zig").clearFor(v, .search);
             const p = &v.project;
             try p.show(gpa, v.editor);
             p.files.clearRetainingCapacity();
