@@ -31,7 +31,7 @@ const log = std.log.scoped(.swala);
 
 /// The strip's height: none without open files to show, or fonts.
 /// The tabs that aren't files, before them in the strip.
-const Page = enum { welcome, about, settings, plugin };
+pub const Page = enum { welcome, about, settings, plugin };
 
 /// How many merge conflicts file `o` holds (#429): the shown one's as the
 /// text found them, another's counted again when its text changed.
@@ -179,7 +179,7 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
     }
     // A file tab's menu (#532): a right press on it, or Shift+F10 and the
     // Menu key on the strip (the shown tab's).
-    if (list.len > 0) if (try tabMenu(v, f, rect, list, off, first_node)) return true;
+    if (list.len + off > 0) if (try tabMenu(v, f, rect, list, pages[0..off], labels[0..off], first_node)) return true;
     // Region lines (#169): under the strip, after each tab.
     try divider.horizontal(f, rect.x, rect.y + rect.h - @max(1, @round(f.scale)), rect.w);
     var tabs_end = rect.x;
@@ -360,7 +360,8 @@ pub fn closeTabNow(v: *View, o: *Files.Open) !void {
     }
     const was_shown = v.document == &o.doc;
     const n = v.tabs.items.len;
-    const group_gone = n == 1 and v.groups.items.len > 1;
+    // A group holding page tabs stays (#608 review): a stand-in behind them.
+    const group_gone = n == 1 and v.groups.items.len > 1 and !hasPages(v);
     if (group_gone) {
         // The group's last: the group goes, its neighbour has the keys.
         v.tabs.clearRetainingCapacity();
@@ -449,8 +450,28 @@ pub fn closeAll(v: *View) !void {
 
 /// The commands: on the tab shown.
 pub fn closeOtherTabs(v: *View) !void {
+    // A page shown (#608): it kept, the other pages and the files closed.
+    if (pageShownNow(v)) |p| return closeAround(v, p, .close_others);
     const i = shownIndex(v) orelse return;
+    closePagesBut(v, null);
     try closeOthers(v, v.tabs.items[i]);
+}
+
+/// Close Others or Close to the Right on page `p`: the pages it names
+/// and every file closed, `p` shown again unless Save Changes? asks
+/// about a file (that file shown).
+fn closeAround(v: *View, p: Page, x: TabItem) !void {
+    var buf: [4]Page = undefined;
+    const open = pagesOpen(v, &buf);
+    const at = std.mem.indexOfScalar(Page, open, p) orelse return;
+    if (x == .close_others) closePagesBut(v, p) else for (open[at + 1 ..]) |q| closePage(v, q);
+    try closeEach(v, v.tabs.items);
+    if (v.closing_tab == null and !v.close_dialog) try revealPage(v, p) else {
+        v.welcome_shown = false;
+        v.about_shown = false;
+        v.settings_shown = false;
+        v.plugin_tab_shown = false;
+    }
 }
 
 pub fn closeTabsToRight(v: *View) !void {
@@ -460,6 +481,7 @@ pub fn closeTabsToRight(v: *View) !void {
 
 pub fn closeAllTabs(v: *View) !void {
     if (v.files == null) return;
+    closePagesBut(v, null); // the pages too (#608)
     try closeAll(v);
 }
 
@@ -597,27 +619,40 @@ fn inRect(r: zui.DrawList.Rect, x: f32, y: f32) bool {
 /// The strip's one menu: on the file tab a right press was on, else
 /// (Shift+F10, Menu, a press beside the tabs) the shown one. True when
 /// the tabs changed.
-fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *Files.Open, off: usize, first_node: usize) !bool {
+fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *Files.Open, pages: []const Page, page_labels: []const []const u8, first_node: usize) !bool {
     const fm = &v.file_menu;
-    const shown_at = if (shownIndex(v)) |i| @min(i, list.len - 1) else 0;
-    // A page tab (Welcome, About, Settings, a plugin's) has no menu: this
-    // frame's press or key on one leaves it closed (#532 review).
-    var page = false;
+    const off = pages.len;
+    const shown_at = if (shownIndex(v)) |i| @min(i, list.len -| 1) else 0;
+    // A page tab (Welcome, About, Settings, a plugin's) gets the tab
+    // items that apply to it (#608): this frame's press or key on one.
+    const here = groups.keyOf(v);
     for (f.events) |e| if (e == .pointer_button and e.pointer_button.button == .right and e.pointer_button.pressed) {
         const b = e.pointer_button;
         if (!inRect(rect, b.x, b.y)) continue;
-        fm.tab = list[shown_at].serial;
+        fm.page_group = here;
+        fm.page = pageShownNow(v);
+        if (fm.page == null and list.len > 0) fm.tab = list[shown_at].serial;
         var k: usize = 0;
         for (f.semantics.nodes.items[first_node..]) |n| if (n.role == .tab) {
             defer k += 1;
             if (!inRect(n.bounds, b.x, b.y)) continue;
-            if (k < off) page = true else if (k - off < list.len) fm.tab = list[k - off].serial;
+            if (k < off) fm.page = pages[k] else if (k - off < list.len) {
+                fm.page = null;
+                fm.tab = list[k - off].serial;
+            }
         };
     } else if (e == .key and e.key.pressed and ((e.key.sym == .menu and !e.key.mods.shift) or (e.key.sym == .f10 and e.key.mods.shift))) {
-        fm.tab = list[shown_at].serial;
-        if (v.pageShown()) page = true;
+        fm.page_group = here;
+        fm.page = pageShownNow(v);
+        if (fm.page == null and list.len > 0) fm.tab = list[shown_at].serial;
     };
-    if (page) return false;
+    if (fm.page_group == here) if (fm.page) |p| for (pages, page_labels) |q, l| {
+        if (q == p) return pageMenu(v, f, rect, p, l, list);
+    } else {
+        fm.page = null; // closed since
+    };
+    // Pages alone: the menu still there for the first press on one.
+    if (list.len == 0) return pageMenu(v, f, rect, pages[0], page_labels[0], list);
     const i = for (list, 0..) |o, k| {
         if (fm.tab != null and o.serial == fm.tab.?) break k;
     } else shown_at;
@@ -667,7 +702,7 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
             },
         };
     }
-    const pick = try zui.widgets.contextMenu(f, @src(), rect, &items, .{ .label = std.fs.path.basename(if (o.doc.isUntitled()) "Untitled" else o.doc.path), .keys = true }) orelse return false;
+    const pick = try stripMenu(v, f, rect, &items, std.fs.path.basename(if (o.doc.isUntitled()) "Untitled" else o.doc.path)) orelse return false;
     switch (menu_rows[pick.item]) {
         .sep => return false,
         .file => |x| {
@@ -682,10 +717,17 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
         .tab => |x| {
             switch (x) {
                 .close => _ = try v.closeTab(o),
-                .close_others => try closeOthers(v, o),
+                .close_others => {
+                    // The page tabs too (#608), as VS Code's.
+                    closePagesBut(v, null);
+                    try closeOthers(v, o);
+                },
                 .close_right => try closeToRight(v, o),
                 .close_saved => try closeSavedTabs(v),
-                .close_all => try closeAll(v),
+                .close_all => {
+                    closePagesBut(v, null);
+                    try closeAll(v);
+                },
                 .keep_open => keepOpen(v, o),
                 .pin => togglePin(v, o),
                 .split_right => {
@@ -699,6 +741,84 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
             return true;
         },
     }
+}
+
+/// The strip's menu, a file tab's or a page tab's: one widget, so the
+/// right press zui routes by last frame's area finds it either way.
+// Keyed by group: each group's strip its own menu.
+fn stripMenu(v: *const View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, items: []const zui.widgets.MenuItem, label: []const u8) !@typeInfo(@typeInfo(@TypeOf(zui.widgets.contextMenu)).@"fn".return_type.?).error_union.payload {
+    return zui.widgets.contextMenu(f, @src(), rect, items, .{ .label = label, .keys = true, .key = groups.keyOf(v) });
+}
+
+/// The tab items a page tab's menu has (#608).
+const page_rows = [_]?TabItem{ .close, .close_others, .close_right, .close_all, null, .split_right, .move_to_group };
+
+/// Page `p`'s menu, labelled `label`; true when the tabs changed.
+fn pageMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, p: Page, label: []const u8, list: []const *Files.Open) !bool {
+    var buf: [4]Page = undefined;
+    const open = pagesOpen(v, &buf);
+    const at = std.mem.indexOfScalar(Page, open, p) orelse return false;
+    var closable_files = false;
+    for (list) |o| if (!o.pinned) {
+        closable_files = true;
+    };
+    const n_groups = groups.count(v);
+    const subs = try f.arena.alloc(zui.widgets.MenuItem, n_groups);
+    var sub_to = try f.arena.alloc(usize, n_groups);
+    var ns: usize = 0;
+    for (0..n_groups) |g| if (g != v.group) {
+        subs[ns] = .{ .label = try std.fmt.allocPrint(f.arena, "Group {d}", .{g + 1}) };
+        sub_to[ns] = g + 1;
+        ns += 1;
+    };
+    subs[ns] = .{ .label = "New Group Right", .disabled = n_groups >= groups.max or !fileBehind(v) };
+    sub_to[ns] = 0;
+    ns += 1;
+    var items: [page_rows.len]zui.widgets.MenuItem = undefined;
+    for (page_rows, &items) |row, *it| {
+        const x = row orelse {
+            it.* = .{ .separator = true };
+            continue;
+        };
+        var kb: [64]u8 = undefined;
+        it.* = .{
+            .label = switch (x) {
+                .close => "Close",
+                .close_others => "Close Others",
+                .close_right => "Close to the Right",
+                .close_all => "Close All",
+                .split_right => "Split Right",
+                else => "Move to Group",
+            },
+            // The keys only where the command does what the item does
+            // on a page (#608 review).
+            .shortcut = switch (x) {
+                .close_others, .close_all => try f.arena.dupe(u8, v.keymap.shortcut(&kb, x.command()) orelse ""),
+                else => "",
+            },
+            .disabled = switch (x) {
+                .close_others => open.len < 2 and !closable_files,
+                .close_right => at + 1 >= open.len and !closable_files,
+                .split_right => n_groups >= groups.max or !fileBehind(v),
+                else => false,
+            },
+            .items = if (x == .move_to_group) subs[0..ns] else &.{},
+        };
+    }
+    const pick = try stripMenu(v, f, rect, &items, label) orelse return false;
+    v.file_menu.page = null;
+    switch (page_rows[pick.item] orelse return false) {
+        .close => closePage(v, p),
+        .close_others, .close_right => |x| try closeAround(v, p, x),
+        .close_all => {
+            closePagesBut(v, null);
+            try closeAll(v);
+        },
+        .split_right => _ = try movePage(v, p, 0),
+        .move_to_group => _ = try movePage(v, p, sub_to[pick.sub orelse return false]),
+        else => return false,
+    }
+    return true;
 }
 
 /// Why a tab item can't act on `o` (at `i` of `n`); null when it can.
@@ -789,6 +909,119 @@ pub fn moveToGroup(v: *View, o: *Files.Open, g: usize) !bool {
     const to = v.groups.items[v.group].key;
     groups.activate(v, groupAt(v, from));
     try v.closeTabNow(o);
+    groups.focus(v, groupAt(v, to));
+    return true;
+}
+
+/// The pages open in the active group, in the strip's order.
+fn pagesOpen(v: *const View, out: *[4]Page) []Page {
+    var n: usize = 0;
+    for ([_]struct { Page, bool }{ .{ .welcome, v.welcome }, .{ .about, v.about }, .{ .settings, v.settings_tab }, .{ .plugin, v.plugin_tab } }) |x| if (x[1]) {
+        out[n] = x[0];
+        n += 1;
+    };
+    return out[0..n];
+}
+
+/// The page shown in the active group, if one is.
+fn pageShownNow(v: *const View) ?Page {
+    if (v.welcome_shown) return .welcome;
+    if (v.about_shown) return .about;
+    if (v.settings_shown) return .settings;
+    if (v.plugin_tab_shown) return .plugin;
+    return null;
+}
+
+/// A file of the group's behind its pages: not the stand-in (#411), nor
+/// an untitled one nobody typed in (a new group needs one of its own).
+fn fileBehind(v: *const View) bool {
+    for (v.tabs.items) |o| if (!o.stand_in and !(o.doc.isUntitled() and !o.doc.modified())) return true;
+    return false;
+}
+
+/// Whether the active group has a page tab open.
+pub fn hasPages(v: *const View) bool {
+    return v.welcome or v.about or v.settings_tab or v.plugin_tab;
+}
+
+/// Page `p`'s tab closed (#608).
+pub fn closePage(v: *View, p: Page) void {
+    switch (p) {
+        .welcome => {
+            v.welcome = false;
+            v.welcome_shown = false;
+        },
+        .about => v.closeAbout(),
+        .settings => v.closeSettings(),
+        .plugin => v.closePluginTab(),
+    }
+}
+
+/// Page `p` shown, as its tab chosen.
+fn revealPage(v: *View, p: Page) !void {
+    switch (p) {
+        .welcome => try v.showWelcome(),
+        .about => v.revealAbout(),
+        .settings => v.showSettings(),
+        .plugin => v.showPluginTab(),
+    }
+}
+
+/// Every page of the active group but `keep` closed.
+fn closePagesBut(v: *View, keep: ?Page) void {
+    var buf: [4]Page = undefined;
+    for (pagesOpen(v, &buf)) |p| if (keep == null or p != keep.?) closePage(v, p);
+}
+
+/// Move to Group and Split Right on a page tab (#608): page `p` to group
+/// `g` (1-based; 0 a new group right), with what it shows (About or
+/// What's New, the plugin and whether it's kept), gone from this one.
+/// False when `g` is this group, or there's no room for a new one.
+// ponytail: a new group made for a page carries the file behind it, as
+// split does (groups.split needs one); Split Right moves a page rather
+// than copying it: Settings and About keep one state for the window. A
+// group has one slot per kind: a page moved onto one of its kind there
+// replaces it (About over What's New, one plugin's details over
+// another's).
+pub fn movePage(v: *View, p: Page, g: usize) !bool {
+    if (g > groups.count(v) or g == v.group + 1) return false;
+    if (g == 0 and (groups.count(v) >= groups.max or !fileBehind(v))) return false;
+    _ = try groups.active(v);
+    const about_page = v.about_page;
+    var id_buf: [64]u8 = undefined;
+    var name_buf: [128]u8 = undefined;
+    const id = id_buf[0..v.plugin_tab_id_len];
+    @memcpy(id, v.pluginTabId());
+    const name = name_buf[0..v.plugin_tab_name_len];
+    @memcpy(name, v.pluginTabTitle());
+    const pinned = v.plugin_tab_pinned;
+    const from = v.groups.items[v.group].key;
+    const was = pageShownNow(v);
+    if (g == 0) {
+        // split refuses over a page: the file behind it for a moment.
+        v.welcome_shown = false;
+        v.about_shown = false;
+        v.settings_shown = false;
+        v.plugin_tab_shown = false;
+        if (!try groups.split(v)) {
+            if (was) |w| try revealPage(v, w);
+            return false;
+        }
+    } else groups.activate(v, g - 1);
+    switch (p) {
+        .welcome => try v.showWelcome(),
+        .about => {
+            v.about = true;
+            v.about_page = about_page;
+            v.revealAbout();
+        },
+        .settings => v.showSettings(),
+        .plugin => v.showPluginDetails(id, name, pinned),
+    }
+    const to = v.groups.items[v.group].key;
+    groups.activate(v, groupAt(v, from));
+    if (was) |w| if (w != p) try revealPage(v, w);
+    closePage(v, p);
     groups.focus(v, groupAt(v, to));
     return true;
 }
