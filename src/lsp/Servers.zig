@@ -373,6 +373,10 @@ pub const Server = struct {
     /// plugin's own program, beside which the packages they name must be,
     /// whichever program runs; owned.
     untrusted: ?[]u8 = null,
+    /// The version folder its settings' packages (`${download:…}`) were
+    /// filled from: marked in use with its program's (#606 review: a
+    /// `binary.path` elsewhere keeps them all the same); owned.
+    packages_in: ?[]u8 = null,
     client: Client,
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
@@ -565,6 +569,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     freeVars(s.gpa, sv.tool.env);
     for (sv.argv) |a| s.gpa.free(a);
     s.gpa.free(sv.argv);
+    if (sv.packages_in) |p| s.gpa.free(p);
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
@@ -1377,15 +1382,18 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     // #359: `${download:<name>}` the folder of a package the download
     // brings, beside the program it puts in place: the command's, never
     // `binary.path`'s (#379 review: the packages stay where it put them).
+    var packages_in: ?[]u8 = null;
+    errdefer if (packages_in) |p| s.gpa.free(p);
     if (init_options) |*o| if (set.download) |d| if (d.with.len > 0 and set.command.len > 0) {
         const program = set.command[0];
         try download.fillPackages(o.arena.allocator(), &o.value, std.fs.path.dirname(program) orelse ".", std.fs.path.basename(program), d.with);
+        if (std.fs.path.isAbsolute(program)) packages_in = try s.gpa.dupe(u8, std.fs.path.dirname(program).?);
     };
     const hint = try s.gpa.dupe(u8, set.install_hint);
     errdefer s.gpa.free(hint);
     const dl: ?Download = if (set.download) |d| try download.copy(s.gpa, d) else null;
     errdefer if (dl) |d| download.free(s.gpa, d);
-    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .json_schemas = set.json_schemas, .client = .init(s.gpa), .tool = .{
+    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .json_schemas = set.json_schemas, .packages_in = packages_in, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -1622,17 +1630,27 @@ fn start(s: *Servers, sv: *Server) void {
 /// #603: a downloaded server running from its version folder marks it in
 /// use (kept while it runs), and is offered the version its plugin pins
 /// when that's another.
-fn noteVersion(s: *Servers, sv: *Server) void {
-    const d = sv.download orelse return;
-    if (!sv.tool.bundled or !std.fs.path.isAbsolute(sv.argv[0])) return;
-    const dir = std.fs.path.dirname(sv.argv[0]) orelse return;
-    // Only a program in a version folder its home names `current`.
-    const io = s.files.io;
-    var home = std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(dir) orelse return, .{}) catch return;
+/// Whether `dir` is a version folder of an install: its home has a
+/// `current` that reads.
+fn versionFolder(io: std.Io, dir: []const u8) bool {
+    if (!installs.validName(std.fs.path.basename(dir))) return false;
+    var home = std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(dir) orelse return false, .{}) catch return false;
     defer home.close(io);
     var cb: [128]u8 = undefined;
-    const current = installs.readCurrent(io, home, &cb) orelse return;
-    if (!std.mem.eql(u8, current, std.fs.path.basename(dir))) return;
+    return installs.readCurrent(io, home, &cb) != null;
+}
+
+fn noteVersion(s: *Servers, sv: *Server) void {
+    const d = sv.download orelse return;
+    const io = s.files.io;
+    // The packages its settings name, wherever its program is
+    // (`binary.path`'s too, #606 review).
+    if (sv.packages_in) |p| if (versionFolder(io, p)) installs.markInUseWith(io, p, installs.ownPid(), @import("../syntax/crash.zig").procAlive);
+    if (!sv.tool.bundled or !std.fs.path.isAbsolute(sv.argv[0])) return;
+    const dir = std.fs.path.dirname(sv.argv[0]) orelse return;
+    // A program in a version folder of an install, `current` or not: one
+    // another swala moved `current` past still runs here (#606 review).
+    if (!versionFolder(io, dir)) return;
     installs.markInUseWith(io, dir, installs.ownPid(), @import("../syntax/crash.zig").procAlive);
     if (d.catalog != null) return;
     var vb: [installs.max_name]u8 = undefined;

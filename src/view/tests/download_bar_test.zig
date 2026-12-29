@@ -612,6 +612,39 @@ test "#359: a server's packages downloaded first, each said, then its program un
     try testing.expectEqual(launches + 1, r.fake.launches);
 }
 
+test "#603 (#606 review): a server with packages runs the version its scan named, marked in use though another swala moved current past it" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    for ([_][]const u8{ "v1-000000000000", "v2-000000000000" }) |ver| {
+        var pb: [96]u8 = undefined;
+        try r.tmp.dir.createDirPath(testing.io, try std.fmt.bufPrint(&pb, "servers/rust/ra/{s}/ra.with/ts", .{ver}));
+        try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&pb, "servers/rust/ra/{s}/ra", .{ver}), .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    }
+    // Another swala's update moved current to v2 after this one's scan.
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "servers/rust/ra/current", .data = "v2-000000000000\n" });
+    const cmd = try a.alloc([]const u8, 1);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/rust/ra/v1-000000000000/ra", .{root});
+    const with = try a.alloc(@import("../../lsp/download.zig").Package, 1);
+    with[0] = .{ .name = "ts", .url = "https://127.0.0.1:1/ts.tgz", .sha256 = @splat(0), .size = 1 };
+    var servers: [1]LanguageServer = .{.{ .language = "rust", .command = cmd, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://127.0.0.1:1/ra.gz", .sha256 = @splat(0), .size = 1_000_000, .format = .gz, .version = "v1", .with = with } }};
+    r.config.language_servers = &servers;
+    r.config.download_servers = false;
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.rs", .data = "fn main() {}\n" });
+    _ = try r.view.openFile("b.rs");
+    try r.frame();
+    try r.frame();
+    var mb: [64]u8 = undefined;
+    _ = try r.tmp.dir.statFile(testing.io, try std.fmt.bufPrint(&mb, "servers/rust/ra/v1-000000000000/.in-use-{d}", .{@import("../../lsp/installs.zig").ownPid()}), .{});
+}
+
 test "#603: a server running an older version than its plugin pins is marked in use and offered the update, installed beside it for the next start" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const level = testing.log_level;
