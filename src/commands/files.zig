@@ -17,6 +17,8 @@ pub const commands = [_]Spec{
         .title = "File: Reload from Disk",
         .description = "Read the file shown again from disk, as one undo step: unsaved edits dropped, Ctrl+Z brings them back (#567).",
         .run = simple(reloadFromDisk),
+        // It drops the person's unsaved edits: theirs to ask for.
+        .who = .person,
     },
     .{
         .name = "compare_with_disk",

@@ -38,6 +38,9 @@ shown_anyway: bool = false,
 /// Its file was deleted on disk (#567): the text kept, counted as
 /// unsaved, a save makes the file again.
 deleted: bool = false,
+/// The file's permissions as last read or written: a deleted file made
+/// again by a save gets them, not the default (#567 review).
+permissions: ?std.Io.File.Permissions = null,
 
 /// How much of a file's start is read to tell binary from text (git's
 /// `buffer_is_binary` reads as much).
@@ -117,6 +120,7 @@ pub fn openCounted(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []
         .target = target,
         .editor = editor,
         .disk = .of(stat),
+        .permissions = stat.permissions,
         .saved = saved,
     };
 }
@@ -180,6 +184,7 @@ pub fn saveAs(d: *Document, path: []const u8) SaveError!void {
     d.path = owned;
     d.target = target;
     d.disk = .of(stat);
+    d.permissions = stat.permissions;
     d.saved = mark;
 }
 
@@ -272,7 +277,7 @@ pub fn prepareSave(d: *Document) SaveError!PendingSave {
     const mark = try b.mark(Buffer.local);
     if (b.text.truncated()) return error.Truncated;
     return .{
-        .file = try b.text.write(d.io, d.dir, d.target, if (stat) |st| .{ .permissions = st.permissions } else .{}),
+        .file = try b.text.write(d.io, d.dir, d.target, if (stat) |st| .{ .permissions = st.permissions } else .{ .permissions = d.permissions }),
         .mark = mark,
         .disk = d.disk,
     };
@@ -317,6 +322,7 @@ pub fn reload(d: *Document) !void {
     defer d.gpa.free(text);
     try d.setText(text);
     d.disk = .of(stat);
+    d.permissions = stat.permissions;
     d.saved = try d.editor.buffer.mark(Buffer.local);
     try d.redoKind();
 }

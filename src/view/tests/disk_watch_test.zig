@@ -175,3 +175,21 @@ test "#567 review: a big clean file is said, not read in the frame; a FIFO in it
     try r.frame();
     _ = harness.nodeWith(&r.ui, .alert, "isn't a regular file") orelse return error.TestNotSaid;
 }
+
+test "#567 security review: a deleted file made again keeps its permissions; reload_from_disk is the person's" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.txt", .data = "secret\n", .flags = .{ .permissions = .fromMode(0o600) } });
+    try testing.expect(try r.view.openFile("b.txt"));
+    try r.frame();
+    try r.tmp.dir.deleteFile(testing.io, "b.txt");
+    try watch.check(&r.view);
+    try r.view.document.?.save();
+    const st = try r.tmp.dir.statFile(testing.io, "b.txt", .{});
+    try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectError(error.NotAllowed, @import("../../commands.zig").run(&r.view, arena.allocator(), 7, "reload_from_disk", null));
+}
