@@ -1372,9 +1372,7 @@ pub const View = struct {
     /// The views each put where `p` says (#497: `layout.views` read
     /// again), each shown one shown in its new place.
     pub fn placeAll(v: *View, p: @import("config.zig").ViewPlaces) void {
-        for (std.enums.values(@import("config.zig").ViewId)) |id| if (v.places.get(id) != p.get(id)) {
-            places.move(v, id, p.get(id)) catch {};
-        };
+        places.placeAll(v, p);
         v.views_moved = false;
     }
 
@@ -1556,8 +1554,10 @@ pub const View = struct {
                 v.use_chosen = u;
             };
             if (n.retry) @import("view/download_bar.zig").retryFailed(v);
+            const was = n.serial;
             if (n.disk) |serial| @import("view/disk_watch.zig").act(v, serial, k);
-            n.revealed = false;
+            // One it put in its place (a failure said) stays (#606 review).
+            if (n.serial == was) n.revealed = false;
         }
         if (n.card_h != r.height) f.redrawIn(0); // placed by it next frame
         n.card_h = r.height;
@@ -2662,7 +2662,8 @@ fn buildSideView(v: *View, f: *zui.Ui.Frame, id: places.ViewId, r: zui.DrawList.
         },
         .explorer => {
             if (v.project.root.len == 0) {
-                if (try @import("view/empty_page.zig").explorer(f, r)) {
+                // Its button the side bar's F6 stop (#606 review).
+                if (try @import("view/empty_page.zig").explorer(f, r, &v.explorer.list_id, &v.explorer.focus_list)) {
                     v.menu_action = .open_folder;
                     f.redrawIn(0);
                 }

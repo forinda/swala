@@ -642,8 +642,10 @@ test "#603: a server running an older version than its plugin pins is marked in 
     try bar.take(&r.view, &.{.{ .id = 9, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
     var vb: [64]u8 = undefined;
     const v2 = @import("../../lsp/installs.zig").versionName(&vb, sv.download.?);
+    // Two buffers: one shared would make the two sides one (#606 review).
+    var want_b: [80]u8 = undefined;
     var cb: [80]u8 = undefined;
-    try testing.expectEqualStrings(try std.fmt.bufPrint(&cb, "{s}\n", .{v2}), try r.tmp.dir.readFile(testing.io, "servers/rust/ra/current", &cb));
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want_b, "{s}\n", .{v2}), try r.tmp.dir.readFile(testing.io, "servers/rust/ra/current", &cb));
     _ = try r.tmp.dir.statFile(testing.io, "servers/rust/ra/v1-000000000000/ra", .{});
     try testing.expect(std.mem.endsWith(u8, sv.argv[0], "/v1-000000000000/ra"));
     try testing.expect(r.servers.offer() == null);
@@ -959,4 +961,48 @@ test "#599 security review: no folder open, the file's folder not trusted: nothi
     var net: Net = .{};
     try bar.pump(&r.view, &net);
     try testing.expectEqual(0, net.url_len);
+}
+
+test "#599 (#606 review): retrying hides the failure said; a new package pin isn't the failure; a cancel asked while nothing downloads doesn't stop a later one" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    const commands = @import("../../commands.zig");
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try bar.take(&r.view, &.{.{ .id = net.next, .result = error.Checksum }});
+    try r.frame();
+    try testing.expect(r.view.notice.revealed and r.view.notice.retry);
+    // An info refused while it shows carries no actions of its own.
+    r.view.notice.use = null;
+    @import("../save.zig").sayAboutSave(&r.view, .info, "Saved", .{});
+    try testing.expect(!r.view.notice.about_save);
+    // A new package pin: not the failed download.
+    const sv = for (r.servers.servers.items) |x| {
+        if (x.download != null) break x;
+    } else return error.TestNoServer;
+    var pins = [_]@import("../../lsp/download.zig").Package{.{ .name = "ts", .url = "https://127.0.0.1:1/ts.tgz", .sha256 = @splat(7), .size = 1 }};
+    sv.download.?.with = &pins;
+    var pinned: Net = .{};
+    try bar.pump(&r.view, &pinned);
+    try testing.expect(pinned.url_len > 0);
+    sv.download.?.with = &.{};
+    try bar.take(&r.view, &.{.{ .id = pinned.next, .result = error.Checksum }});
+    try r.frame();
+    // retry_server_downloads: the failure's notice goes.
+    _ = try commands.run(&r.view, arena.allocator(), @import("../../Buffer.zig").local, "retry_server_downloads", null);
+    try testing.expect(!r.view.notice.retry or !r.view.notice.revealed);
+    // A cancel asked with nothing downloading: forgotten, not kept for the next.
+    r.view.server_download.failed_len = 0;
+    _ = try commands.run(&r.view, arena.allocator(), @import("../../Buffer.zig").local, "cancel_server_download", null);
+    r.config.download_servers = false; // the bar's frames consume it too
+    try r.frame();
+    try testing.expect(!r.view.server_download.cancel_asked);
 }

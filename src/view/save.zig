@@ -324,8 +324,10 @@ pub fn tryAgain(v: *const View, buf: []u8) []const u8 {
 
 /// `say`, for a save: a later save that works closes it.
 pub fn sayAboutSave(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
+    const was = v.notice.serial;
     v.say(severity, fmt, args);
-    v.notice.about_save = true;
+    // Refused (a download's Try Again shows): not this one's (#606 review).
+    if (v.notice.serial != was) v.notice.about_save = true;
 }
 
 /// Saves `doc` as `path` (the save dialog's answer, absolute). A file

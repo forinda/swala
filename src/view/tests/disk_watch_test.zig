@@ -224,3 +224,39 @@ test "#567 security review: a chmod while open is what a deleted file is made ag
     const st = try r.tmp.dir.statFile(testing.io, "b.txt", .{});
     try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
 }
+
+test "#567 (#606 review): a deleted file put back and reloaded isn't deleted; edits undone back to the save reload a change said; Compare isn't titled a conflict" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try openB(&r, "one\n");
+    // Deleted, put back, reloaded before the next poll.
+    try r.tmp.dir.deleteFile(testing.io, "b.txt");
+    try watch.check(&r.view);
+    try testing.expect(r.view.document.?.deleted);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.txt", .data = "back\n" });
+    try r.view.document.?.reload();
+    try testing.expect(!r.view.document.?.deleted);
+    try testing.expect(!r.view.document.?.modified());
+    // Changed while edited: said; the edits undone: reloaded at the next poll.
+    try r.view.document.?.editor.run(Buffer.local, .{ .insert = .{ .text = "mine " } });
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.txt", .data = "theirs!\n" });
+    try watch.check(&r.view);
+    try testing.expectEqualStrings("mine back\n", try text(&r, a));
+    // Compare: titled as yours against the disk's, not a conflict.
+    try r.frame();
+    try r.clickNode(.button, "Compare");
+    try r.frame();
+    try testing.expect(harness.nodeWith(&r.ui, .group, "Conflict") == null);
+    _ = harness.nodeWith(&r.ui, .group, "b.txt: yours and on disk") orelse return error.TestNoTitle;
+    r.view.diff_view.comparing = false;
+    try r.frame();
+    try r.view.document.?.editor.run(Buffer.local, .undo);
+    try testing.expect(!r.view.document.?.modified());
+    try watch.check(&r.view);
+    try testing.expectEqualStrings("theirs!\n", try text(&r, a));
+}

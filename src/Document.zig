@@ -186,6 +186,7 @@ pub fn saveAs(d: *Document, path: []const u8) SaveError!void {
     d.disk = .of(stat);
     d.permissions = stat.permissions;
     d.saved = mark;
+    d.deleted = false; // there again (#606 review)
 }
 
 /// The file moved or renamed to `path` by swala (#531): the same file,
@@ -325,6 +326,7 @@ pub fn reload(d: *Document) !void {
     try d.setText(text);
     d.disk = .of(stat);
     d.permissions = stat.permissions;
+    d.deleted = false; // there again (#606 review)
     d.saved = try d.editor.buffer.mark(Buffer.local);
     try d.redoKind();
 }

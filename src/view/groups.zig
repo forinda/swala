@@ -120,6 +120,18 @@ pub fn keyOf(v: *const View) u32 {
     return if (v.group < v.groups.items.len) v.groups.items[v.group].key else 0;
 }
 
+/// Each group's colors read again from its file (#606 review): a
+/// grammar tried again (`Files.retryGrammars`) starts a parse the view
+/// has no hold of.
+pub fn resyncSyntax(v: *View, fs: *@import("../files.zig").Files) void {
+    for (fs.list.items) |o| {
+        if (v.editor == &o.doc.editor) v.syntax = o.syntax();
+        for (v.groups.items) |*g| if (g.saved) |*sv| if (sv.editor == &o.doc.editor) {
+            sv.syntax = o.syntax();
+        };
+    }
+}
+
 pub fn count(v: *const View) usize {
     return @max(1, v.groups.items.len);
 }

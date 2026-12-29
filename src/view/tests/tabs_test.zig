@@ -1261,3 +1261,36 @@ test "tabs (#608 review): close_other_tabs with a page shown keeps it and closes
     try h.frame();
     try std.testing.expect(!h.view.settings_tab);
 }
+
+test "tabs (#606 review): one file and a page: the file's Close Others is on (it closes the page); every file pinned and a page: Close All is on" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.w.resize(900, 1200, 1);
+    // One file left.
+    var pb: [256]u8 = undefined;
+    const b = try t.p.files.?.open(try std.fmt.bufPrint(&pb, "{s}/b.txt", .{h.view.project.root}));
+    try h.view.showOpen(b);
+    try h.view.closeOtherTabs();
+    try h.view.showWelcome();
+    try h.view.showOpen(b);
+    try h.frame();
+    try h.frame();
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    const others = nodeOf(&h.ui, .menuitem, "Close Others") orelse return error.TestNoItem;
+    try std.testing.expect(!others.state.disabled);
+    h.key(.escape, .{});
+    try h.frame();
+    b.pinned = true;
+    try h.frame();
+    rightClickNode(&h, .tab, "b.txt");
+    try h.frame();
+    try h.frame();
+    const all = nodeOf(&h.ui, .menuitem, "Close All") orelse return error.TestNoItem;
+    try std.testing.expect(!all.state.disabled);
+}

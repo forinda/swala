@@ -55,6 +55,9 @@ pub const Files = struct {
         /// The stamp a change on disk under unsaved edits was said for
         /// (#567): said once per change.
         disk_said: ?@import("Document.zig").Disk = null,
+        /// The disk's stamp a reload of a clean file failed on: not
+        /// tried each poll (`disk_said` is the notice's alone).
+        disk_tried: ?@import("Document.zig").Disk = null,
         /// Made because the view needs a document, not asked for (#411):
         /// no file shown (at startup, the last tab closed). Never a tab;
         /// the view shows an empty page over it, and it goes once a
@@ -191,6 +194,7 @@ pub const Files = struct {
         o.stand_in = false; // `create` leaves fields undefined
         o.pinned = false;
         o.disk_said = null;
+        o.disk_tried = null;
         o.preview_only = false;
         o.notebook = null;
         o.image = null;
@@ -228,6 +232,7 @@ pub const Files = struct {
         o.stand_in = false; // `create` leaves fields undefined
         o.pinned = false;
         o.disk_said = null;
+        o.disk_tried = null;
         o.preview_only = false;
         o.notebook = null;
         o.image = null;

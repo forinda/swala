@@ -130,18 +130,20 @@ pub const ProblemsPanel = struct {
         x += dw + gap;
         const name = names[p.out_channel];
         const got = (try out.?.read(f.arena, name)) orelse return null;
+        // Both built every frame, the one pressed said after (#606 review).
+        var said: ?[]const u8 = null;
         if (bw > 0) {
             if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Copy All", .{ .variant = .flat })) {
                 _ = try f.copy(got.text);
-                return try copiedText(f.arena, got.text, name);
+                said = try copiedText(f.arena, got.text, name);
             }
             x += bw + gap;
             if (try w.button(f, @src(), .{ .x = x, .y = row_y, .w = bw, .h = bh }, "Clear", .{ .variant = .flat })) {
                 out.?.clear(name);
-                return try std.fmt.allocPrint(f.arena, "Cleared {s}", .{name});
+                said = try std.fmt.allocPrint(f.arena, "Cleared {s}", .{name});
             }
         }
-        return null;
+        return said;
     }
 
     /// A row chosen: a problem's place, or a reference (`ref`, its

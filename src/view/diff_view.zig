@@ -207,6 +207,7 @@ pub const DiffView = struct {
         c.info = info;
         c.info.current = try ar.dupe(u8, info.current);
         c.info.incoming = try ar.dupe(u8, info.incoming);
+        if (info.title) |t| c.info.title = try ar.dupe(u8, t);
         d.compare = c;
         d.comparing = true;
         d.shown = true;
@@ -251,6 +252,8 @@ pub const CompareInfo = struct {
     /// The file's opening (`View.openingSerial`) it's of: another shown
     /// drops it.
     serial: u64 = 0,
+    /// Its heading when not a conflict's ("a.txt: yours and on disk").
+    title: ?[]const u8 = null,
 };
 
 /// Where each line of `text` starts, and its end.
@@ -277,7 +280,7 @@ fn buildCompare(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rec
     const col = f.theme.colors;
     const ch = zui.widgets.controlHeight(f);
     const pad = @round(8 * f.scale);
-    const title = try std.fmt.allocPrint(f.arena, "Conflict {d} of {d}: current and incoming", .{ c.info.k + 1, c.info.n });
+    const title = c.info.title orelse try std.fmt.allocPrint(f.arena, "Conflict {d} of {d}: current and incoming", .{ c.info.k + 1, c.info.n });
     try f.beginNode(.{ .role = .group, .label = title, .bounds = rect });
     defer f.endNode();
     if (try zui.widgets.iconButton(f, @src(), .{ .x = rect.x + rect.w - ch, .y = rect.y, .w = ch, .h = ch }, zui.icons.lucide.x, "Close Compare", .{})) {

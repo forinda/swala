@@ -177,6 +177,8 @@ pub fn byItself(v: *const View, servers: *const Servers) bool {
 /// #599: the downloads that failed tried again (Try Again, Reload Plugins).
 pub fn retryFailed(v: *View) void {
     v.server_download.failed_len = 0;
+    // Its notice goes too (#606 review): news of the retry can show.
+    if (v.notice.retry) v.notice.revealed = false;
 }
 
 /// What a failure is remembered by: the program (or Node) and its pin.
@@ -187,7 +189,11 @@ fn keyOf(servers: *const Servers, sv: *const Servers.Server) u64 {
         if (servers.node_download) |d| h.update(&d.sha256);
     } else {
         h.update(ownOf(sv));
-        if (sv.download) |d| h.update(&d.sha256);
+        // The whole install, its packages' pins too (#606 review).
+        if (sv.download) |d| {
+            var vb: [@import("../lsp/installs.zig").max_name]u8 = undefined;
+            h.update(@import("../lsp/installs.zig").versionName(&vb, d));
+        }
     }
     return h.final();
 }
@@ -313,10 +319,13 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
     try answered(v, f, f.fetched);
     try take(v, f.downloaded);
     try proceed(v, f);
+    // Taken each frame, whichever way downloads go (#606 review): one
+    // asked with nothing downloading by itself isn't kept for the next.
+    const cancel_asked = s.cancel_asked;
+    s.cancel_asked = false;
     if (byItself(v, servers)) {
         // #599: by itself, no bar; a failure said once.
-        if (s.cancel_asked) cancel(v, f);
-        s.cancel_asked = false;
+        if (cancel_asked) cancel(v, f);
         if (live(s, servers, f)) |sv| if (s.why_len > 0) sayFailed(v, servers, sv);
         if (!s.manual) try pump(v, f);
         return 0;

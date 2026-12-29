@@ -107,6 +107,12 @@ pub fn partialName(buf: []u8, pid: u32, version: []const u8) error{NoSpaceLeft}!
 /// this swala's server runs from).
 pub fn commit(io: Io, home: Io.Dir, partial: []const u8, version: []const u8, keep_also: ?[]const u8, alive: Alive) !void {
     if (!validName(version)) return error.BadName;
+    // Ours from the moment it's there (#606 review): another swala's
+    // prune keeps it until our server marks it, or we're gone.
+    var mb: [32]u8 = undefined;
+    var pd = try home.openDir(io, partial, .{});
+    pd.writeFile(io, .{ .sub_path = std.fmt.bufPrint(&mb, ".in-use-{d}", .{ownPid()}) catch unreachable, .data = "" }) catch {};
+    pd.close(io);
     home.rename(partial, home, version, io) catch |e| switch (e) {
         error.DirNotEmpty => home.deleteTree(io, partial) catch {},
         else => return e,
@@ -114,8 +120,11 @@ pub fn commit(io: Io, home: Io.Dir, partial: []const u8, version: []const u8, ke
     var line: [max_name + 1]u8 = undefined;
     @memcpy(line[0..version.len], version);
     line[version.len] = '\n';
-    try home.writeFile(io, .{ .sub_path = ".current.new", .data = line[0 .. version.len + 1] });
-    try home.rename(".current.new", home, "current", io);
+    // A name of its own: two swalas committing don't share it.
+    var tb: [32]u8 = undefined;
+    const tmp_name = std.fmt.bufPrint(&tb, ".current-{d}.new", .{ownPid()}) catch unreachable;
+    try home.writeFile(io, .{ .sub_path = tmp_name, .data = line[0 .. version.len + 1] });
+    try home.rename(tmp_name, home, "current", io);
     prune(io, home, &.{ version, keep_also }, alive);
 }
 
@@ -161,7 +170,8 @@ fn inUse(io: Io, home: Io.Dir, version: []const u8, alive: Alive) bool {
     var it = dir.iterate();
     var n: usize = 0;
     while (it.next(io) catch return false) |e| : (n += 1) {
-        if (n >= max_entries) return false;
+        // Too many to read: kept (a live mark may be past them).
+        if (n >= max_entries * 4) return true;
         const pid = markPid(e.name) orelse continue;
         if (alive(io, pid)) return true;
     }
@@ -172,6 +182,31 @@ fn markPid(name: []const u8) ?u32 {
     const prefix = ".in-use-";
     if (!std.mem.startsWith(u8, name, prefix)) return null;
     return std.fmt.parseInt(u32, name[prefix.len..], 10) catch null;
+}
+
+/// `version_dir` marked in use by `pid`, gone swalas' marks dropped
+/// first (`alive` asked).
+pub fn markInUseWith(io: Io, version_dir: []const u8, pid: u32, alive: Alive) void {
+    if (Io.Dir.cwd().openDir(io, version_dir, .{ .iterate = true, .follow_symlinks = false })) |d| {
+        var dir = d;
+        defer dir.close(io);
+        var n: usize = 0;
+        again: while (n < max_entries * 4) {
+            var it = dir.iterate();
+            while (it.next(io) catch break :again) |e| {
+                const p = markPid(e.name) orelse continue;
+                if (p == pid or alive(io, p)) continue;
+                n += 1;
+                var nb: [32]u8 = undefined;
+                if (e.name.len > nb.len) continue;
+                @memcpy(nb[0..e.name.len], e.name);
+                dir.deleteFile(io, nb[0..e.name.len]) catch continue;
+                continue :again;
+            }
+            break;
+        }
+    } else |_| {}
+    markInUse(io, version_dir, pid);
 }
 
 /// `version_dir` (a path) marked in use by `pid`: an empty file.
@@ -213,11 +248,19 @@ pub fn tidyHome(io: Io, home: Io.Dir, alive: Alive) void {
 /// fails leaves what's left where it was (logged); `legacy` removed once
 /// empty.
 pub fn migrate(io: Io, legacy: []const u8, home: []const u8, name: []const u8, version: []const u8) void {
+    migrateKeeping(io, legacy, home, name, version, false);
+}
+
+/// `migrate`, `keep` leaving the old files where they are (a plugin's
+/// own `bin/`, which its other contributions may name, #606 review).
+/// Copied, then committed, then (not `keep`) deleted: cut short, the
+/// old install still runs.
+pub fn migrateKeeping(io: Io, legacy: []const u8, home: []const u8, name: []const u8, version: []const u8, keep: bool) void {
     if (!validName(version)) return;
     const cwd = Io.Dir.cwd();
     var old = cwd.openDir(io, legacy, .{ .follow_symlinks = false }) catch return;
     defer old.close(io);
-    defer cwd.deleteDir(io, legacy) catch {}; // only when empty
+    defer if (!keep) cwd.deleteDir(io, legacy) catch {}; // only when empty
     var nb: [256]u8 = undefined;
     _ = old.statFile(io, name, .{ .follow_symlinks = false }) catch {
         // Nothing to move: what a cut-short download left.
@@ -234,18 +277,27 @@ pub fn migrate(io: Io, legacy: []const u8, home: []const u8, name: []const u8, v
     const partial = partialName(&pb, ownPid(), version) catch return;
     dir.deleteTree(io, partial) catch {};
     dir.createDir(io, partial, .default_dir) catch |e| return log.warn("{s}/{s}: {t}", .{ home, partial, e });
-    var part = dir.openDir(io, partial, .{}) catch return;
-    defer part.close(io);
     // As they are: `<name>` (a link into `<name>.pkg/` stays good),
     // `<name>.pkg/`, `<name>.with/`; the program last, so a version
     // holding it holds the rest.
-    inline for (.{ "{s}.with", "{s}.pkg", "{s}" }) |fmt| {
+    const entries = .{ "{s}.with", "{s}.pkg", "{s}" };
+    inline for (entries) |fmt| {
         const entry = std.fmt.bufPrint(&nb, fmt, .{name}) catch return;
         if (old.statFile(io, entry, .{ .follow_symlinks = false })) |_| {
-            old.rename(entry, part, entry, io) catch |e| return log.warn("{s}/{s} not moved: {t}", .{ legacy, entry, e });
+            var tb: [max_name + 300]u8 = undefined;
+            const to = std.fmt.bufPrint(&tb, "{s}/{s}", .{ partial, entry }) catch return;
+            @import("../file_ops.zig").copyTree(io, old, entry, dir, to) catch |e| {
+                dir.deleteTree(io, partial) catch {};
+                return log.warn("{s}/{s} not copied: {t}; its server stays there", .{ legacy, entry, e });
+            };
         } else |_| {}
     }
-    commit(io, dir, partial, version, null, @import("../syntax/crash.zig").procAlive) catch |e| log.warn("{s}: {t}", .{ home, e });
+    commit(io, dir, partial, version, null, @import("../syntax/crash.zig").procAlive) catch |e| return log.warn("{s}: {t}", .{ home, e });
+    if (keep) return;
+    inline for (entries) |fmt| {
+        const entry = std.fmt.bufPrint(&nb, fmt, .{name}) catch return;
+        old.deleteTree(io, entry) catch {};
+    }
 }
 
 /// This process's id (0 where there's none to read).
@@ -528,4 +580,50 @@ test "finish (#599): a partial holding the program made its version, current nam
     try testing.expectEqualStrings(try std.fmt.bufPrint(&want_buf, "{s}/v2-bbbbbbbbbbbb/ls", .{w.home.?}), got);
     var cb: [32]u8 = undefined;
     try testing.expectEqualStrings("v2-bbbbbbbbbbbb\n", try tmp.dir.readFile(io, "servers/p/ls/current", &cb));
+}
+
+test "installs (#606 review): a migration copies, leaving a plugin's own bin/ as it was until done; swala's own bin/ emptied after" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var lb: [std.fs.max_path_bytes]u8 = undefined;
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    // A user plugin's bin/tool, its formatter's program too: kept.
+    try tmp.dir.createDirPath(io, "plug/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plug/bin/tool", .data = "tool" });
+    migrateKeeping(io, try std.fmt.bufPrint(&lb, "{s}/plug/bin", .{root}), try std.fmt.bufPrint(&hb, "{s}/servers/p/tool", .{root}), "tool", "migrated", true);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("tool", try tmp.dir.readFile(io, "plug/bin/tool", &buf));
+    try testing.expectEqualStrings("tool", try tmp.dir.readFile(io, "servers/p/tool/migrated/tool", &buf));
+    try testing.expectEqualStrings("migrated\n", try tmp.dir.readFile(io, "servers/p/tool/current", &buf));
+}
+
+test "installs (#606 review): a version just committed is this swala's until it runs: another's prune keeps it; a dead mark's dropped when one runs" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    try tmp.dir.createDirPath(io, ".partial-1-v9");
+    try commit(io, tmp.dir, ".partial-1-v9", "v9", null, Fake.alive);
+    // Another process's prune, before this one marks it: kept.
+    prune(io, tmp.dir, &.{}, @import("../syntax/crash.zig").procAlive);
+    _ = try tmp.dir.statFile(io, "v9", .{});
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, ".current.new", .{}));
+    // Past max_entries gone swalas' marks: a live one after them still keeps it.
+    for (0..max_entries + 4) |i| {
+        var nb: [32]u8 = undefined;
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&nb, "v9/.in-use-{d}", .{1000 + i}), .data = "" });
+    }
+    Fake.live = 77;
+    try tmp.dir.writeFile(io, .{ .sub_path = "v9/.in-use-77", .data = "" });
+    prune(io, tmp.dir, &.{}, Fake.alive);
+    _ = try tmp.dir.statFile(io, "v9", .{});
+    // A swala running it drops the gone ones' marks.
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    var vb: [std.fs.max_path_bytes]u8 = undefined;
+    markInUseWith(io, try std.fmt.bufPrint(&vb, "{s}/v9", .{root}), 77, Fake.alive);
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "v9/.in-use-1000", .{}));
+    _ = try tmp.dir.statFile(io, "v9/.in-use-77", .{});
 }

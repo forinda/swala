@@ -222,6 +222,11 @@ pub fn show(v: *View, t: Tab) void {
     showFocus(v, t, true);
 }
 
+/// `show` without the keys: a view moved into the panel (#606 review).
+pub fn showQuiet(v: *View, t: Tab) void {
+    showFocus(v, t, false);
+}
+
 /// `show`, its panel given the keys only when `focus` (the strip's
 /// arrows keep them on the tabs).
 fn showFocus(v: *View, t: Tab, focus: bool) void {

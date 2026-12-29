@@ -46,19 +46,21 @@ fn checkOne(v: *View, o: *Files.Open) error{OutOfMemory}!void {
     // A chmod moves no stamp: kept for a deleted file made again.
     if (st.kind == .file and st.inode == d.disk.inode) d.permissions = st.permissions;
     if (std.meta.eql(now, d.disk)) return;
-    // This change dealt with already: said, or a reload that failed (a
-    // file past `max_reload`) not tried each poll.
-    if (o.disk_said) |said| if (std.meta.eql(said, now)) return;
+    // Clean (edits undone back to the save too, #606 review): read again,
+    // unless a reload of this change failed (past `max_reload`).
     if (!d.modified() and st.size <= sync_max) {
+        if (o.disk_tried) |t| if (std.meta.eql(t, now)) return;
         d.reload() catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                o.disk_said = now;
+                o.disk_tried = now;
                 log.info("{f}: changed on disk, not read again: {t}", .{ std.unicode.fmtUtf8(d.path), e });
             },
         };
         return;
     }
+    // Said already.
+    if (o.disk_said) |said| if (std.meta.eql(said, now)) return;
     o.disk_said = now;
     sayChanged(v, o);
 }
@@ -123,12 +125,14 @@ pub fn take(v: *View, serial: u64, k: usize) !void {
     const mine = try b.text.dupe(d.gpa, 0, b.len());
     defer d.gpa.free(mine);
     try v.showOpen(o);
+    var title_buf: [300]u8 = undefined;
     try v.diff_view.openCompare(v.editor.gpa, mine, disk, .{
         .k = 0,
         .n = 1,
         .line = 0,
         .current = "Yours",
         .incoming = "On disk",
+        .title = std.fmt.bufPrint(&title_buf, "{s}: yours and on disk", .{std.fs.path.basename(d.path)}) catch "Yours and on disk",
         .serial = v.openingSerial(),
     });
 }

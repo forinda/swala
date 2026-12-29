@@ -1620,7 +1620,7 @@ fn noteVersion(s: *Servers, sv: *Server) void {
     var cb: [128]u8 = undefined;
     const current = installs.readCurrent(io, home, &cb) orelse return;
     if (!std.mem.eql(u8, current, std.fs.path.basename(dir))) return;
-    installs.markInUse(io, dir, installs.ownPid());
+    installs.markInUseWith(io, dir, installs.ownPid(), @import("../syntax/crash.zig").procAlive);
     if (d.catalog != null) return;
     var vb: [installs.max_name]u8 = undefined;
     sv.wants_update = !std.mem.eql(u8, std.fs.path.basename(dir), installs.versionName(&vb, d));

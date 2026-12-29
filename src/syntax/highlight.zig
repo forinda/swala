@@ -594,6 +594,9 @@ pub const Set = struct {
         };
         if (set.flags) |f| _ = f.forget();
         set.crashed = @splat(null);
+        // Spans cached on the lexer's answer go (#606 review): a reload
+        // that stops at a broken config.json restyles nothing.
+        set.generation +%= 1;
         return n;
     }
 
@@ -1437,4 +1440,13 @@ test "a plugin's grammar (#215): colors a file, and embedded by name; a query th
     // A Markdown fence names it.
     try expectSpansIn(&set, &languages.markdown, "```plugged\n[2]\n```\n", "```:punctuation plugged\n:literal 2:number ```:punctuation \n:literal");
     try expectSpansIn(&set, &broken, "{\"a\": 1}", "1:number");
+}
+
+test "retryCrashed (#606 review): spans cached on the lexer's answer dropped (the generation moves)" {
+    var set = Set.init(std.testing.allocator, &@import("../theme.zig").Theme.dark);
+    defer set.deinit();
+    const before = set.generation;
+    var out: [4]*const languages.Language = undefined;
+    _ = set.retryCrashed(&out);
+    try std.testing.expect(set.generation != before);
 }

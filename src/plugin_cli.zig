@@ -166,7 +166,11 @@ fn fetchServers(e: Env, id: []const u8) error{ OutOfMemory, WriteFailed }!void {
                 var buf: [std.fs.max_path_bytes]u8 = undefined;
                 const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch continue;
                 const st = Io.Dir.cwd().statFile(o.e.io, full, .{}) catch continue;
-                if (st.kind == .file) return true;
+                if (st.kind != .file) continue;
+                // One that runs, as `env_probe.which` finds (#606 review).
+                if (comptime Io.File.Permissions.has_executable_bit)
+                    Io.Dir.cwd().access(o.e.io, full, .{ .execute = true }) catch continue;
+                return true;
             }
             return false;
         }
@@ -367,6 +371,7 @@ const Rig = struct {
     enabled: []const []const u8 = &.{},
     download_servers: bool = true,
     disabled: []const []const u8 = &.{},
+    path: []const u8 = "",
 
     fn init(r: *Rig) !void {
         r.* = .{ .tmp = testing.tmpDir(.{ .iterate = true }), .out = .init(testing.allocator) };
@@ -394,6 +399,7 @@ const Rig = struct {
             .enabled = r.enabled,
             .download_servers = r.download_servers,
             .disabled = r.disabled,
+            .path = r.path,
             .confirm = confirm,
             .index_path = r.index_path[0..r.index_len],
             .version = "0.4.0",
@@ -663,7 +669,14 @@ test "plugin cli (#599): install downloads the plugin's server into its home; a 
     const index = try rustIndexOf(testing.allocator, gz);
     defer testing.allocator.free(index);
     var fake: Fake = .{ .bodies = &.{ .{ plugin_index.default_source, index }, .{ "https://p/rust.tar.gz", gz }, .{ "https://p/ra.gz", payload } } };
+    // A file of its name on PATH that can't run: downloaded all the same
+    // (#606 review).
+    try r.tmp.dir.createDirPath(testing.io, "pathbin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "pathbin/ra-test-599", .data = "", .flags = .{ .permissions = .fromMode(0o644) } });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    r.path = try std.fmt.bufPrint(&path_buf, "{s}/pathbin", .{r.home[0..r.home_len]});
     try testing.expect(try r.run(&fake, "install", "rust"));
+    r.path = "";
     try testing.expectEqualStrings("installed rust 1.0.0\ndownloaded ra-test-599 1.0 for rust\n", r.said());
     var vb: [@import("lsp/installs.zig").max_name]u8 = undefined;
     const version = @import("lsp/installs.zig").versionName(&vb, .{ .url = "", .sha256 = sum, .size = 1, .format = .gz, .version = "1.0" });

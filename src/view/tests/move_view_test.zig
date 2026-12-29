@@ -510,3 +510,65 @@ test "#497 review: layout.views read again (a folder's config) moves a shown ter
     try testing.expect(h.view.terminals.shown and second(&h) != null);
     try testing.expect(try textHasKeys(&h));
 }
+
+test "#497 (#606 review): a shown view moved keeps what it holds: the Explorer's selection, Search's query; a swap in layout.views keeps both shown" {
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try run(&h, a, Buffer.local, "toggle_explorer", null);
+    h.view.explorer.selected = h.view.explorer.rows.items.len - 1;
+    const sel = h.view.explorer.selected;
+    _ = try run(&h, a, Buffer.local, "move_view", "{\"view\": \"explorer\", \"place\": \"secondary\"}");
+    try testing.expectEqual(sel, h.view.explorer.selected);
+    // Search with a query, a word selected in the text: the query kept.
+    _ = try run(&h, a, Buffer.local, "search_project", "{\"query\": \"foo\"}");
+    try h.view.editor.run(Buffer.local, .select_all);
+    _ = try run(&h, a, Buffer.local, "move_view", "{\"view\": \"search\", \"place\": \"secondary\"}");
+    try testing.expectEqualStrings("foo", h.view.project.query.items);
+    // A swap read from layout.views: the Explorer and Search change
+    // side bars, both still shown.
+    var to = h.view.places;
+    to.set(.explorer, .primary);
+    h.view.placeAll(to);
+    try frames(&h, 1);
+    try places.show(&h.view, .explorer);
+    try places.show(&h.view, .search);
+    try frames(&h, 1);
+    try testing.expect(places.isShown(&h.view, .explorer) and places.isShown(&h.view, .search));
+    to.set(.explorer, .secondary);
+    to.set(.search, .primary);
+    h.view.placeAll(to);
+    try frames(&h, 1);
+    try testing.expect(places.isShown(&h.view, .explorer) and places.isShown(&h.view, .search));
+    try testing.expectEqual(.secondary, places.placeOf(&h.view, .explorer));
+}
+
+test "#497 (#606 review): an agent's move keeps where the keys go back to; the person's Run and Debug moved first thing gets the keys; a bad place refused" {
+    var h: Harness = undefined;
+    var p: ProjectFixture = undefined;
+    var path_buf: [192]u8 = undefined;
+    try setUp(&h, &p, &path_buf);
+    defer h.deinit();
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectError(error.BadArguments, run(&h, a, Buffer.local, "move_view", "{\"place\": \"bogus\"}"));
+    try testing.expect(!h.view.palette_open);
+    h.view.dock.give_back = true;
+    // Right after the move, before a frame takes it.
+    _ = try commands.run(&h.view, a, 7, "move_view", try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"view\": \"outline\", \"place\": \"secondary\"}", .{}));
+    try testing.expect(h.view.dock.give_back);
+    h.view.dock.give_back = false;
+    try testing.expectEqual(null, h.view.debugging);
+    _ = try run(&h, a, Buffer.local, "move_view", "{\"view\": \"run_and_debug\", \"place\": \"secondary\"}");
+    try testing.expect(h.view.debugging != null);
+}

@@ -532,3 +532,31 @@ test "groups (#609 review): a session's column whose first group's files are gon
     try testing.expectEqual(2, groups.count(&h.view));
     try testing.expect(!h.view.groups.items[1].below);
 }
+
+test "grammars (#606 review): Reload Plugins' grammar tried again gives the shown file and other groups' its new parse" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    const fs = &p.files.?;
+    fs.parsing = .{};
+    const json = @import("../../syntax/languages.zig").byName("json").?;
+    fs.set.crashed[@import("../../syntax/languages.zig").indexOf(json)] = true;
+    try p.tmp.dir.writeFile(testing.io, .{ .sub_path = "x.json", .data = "{}" });
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try std.Io.Dir.cwd().realPathFile(testing.io, h.view.project.root, &root);
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const o = try fs.open(try std.fmt.bufPrint(&pb, "{s}/x.json", .{root[0..n]}));
+    try h.view.showOpen(o);
+    try h.frame();
+    try testing.expectEqual(null, h.view.syntax.?.background);
+    var back: [4]*const @import("../../syntax/languages.zig").Language = undefined;
+    _ = try fs.retryGrammars(&back);
+    groups.resyncSyntax(&h.view, fs);
+    try testing.expect(h.view.syntax.?.background != null);
+    try testing.expectEqual(o.background, h.view.syntax.?.background);
+}

@@ -248,3 +248,26 @@ test "layout: with no folder open the primary side bar opens on the explorer's O
     try run(&h, "toggle_explorer");
     try std.testing.expect(h.view.explorer.shown);
 }
+
+test "layout (#606 review): with no folder open, Ctrl+Shift+E and F6 reach the Explorer's Open Folder" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.view.project.root = "";
+    try h.w.resize(900, 500, 1);
+    try h.frame();
+    try run(&h, "focus_explorer");
+    try frames(&h, 2);
+    try std.testing.expect(h.view.explorer.shown);
+    try std.testing.expect((nodeOf(&h.ui, .button, "Open Folder") orelse return error.TestNoButton).state.focused);
+    // From the text, F6 round to it.
+    h.view.group_focus = true;
+    try frames(&h, 2);
+    var reached = false;
+    for (0..6) |_| {
+        h.key(.f6, .{});
+        try frames(&h, 1);
+        if ((nodeOf(&h.ui, .button, "Open Folder") orelse continue).state.focused) reached = true;
+    }
+    try std.testing.expect(reached);
+}

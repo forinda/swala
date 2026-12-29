@@ -2196,7 +2196,10 @@ fn ownHomes(a: std.mem.Allocator, io: Io, p: Plugin, places: layers.Places) erro
         const want: ?[]const u8 = if (d.catalog != null) null else installs.versionName(&vb, d);
         var lb: [std.fs.max_path_bytes]u8 = undefined;
         const legacy = (if (p.source == .distribution) std.fmt.bufPrint(&lb, "{s}/servers/{s}/bin", .{ root, p.id }) else std.fmt.bufPrint(&lb, "{s}/bin", .{p.path})) catch continue;
-        installs.migrate(io, legacy, home, n, want orelse "migrated");
+        // As "migrated", never the pin (#606 review): an old program
+        // isn't the pinned release, so the pin's download follows. A
+        // plugin's own bin/ kept: its formatters may run the same program.
+        installs.migrateKeeping(io, legacy, home, n, "migrated", p.source != .distribution);
         if (Io.Dir.cwd().openDir(io, home, .{ .iterate = true })) |dir_| {
             var dir = dir_;
             defer dir.close(io);
@@ -3666,12 +3669,24 @@ test "servers by version (#603): a user's plugin's download in the servers folde
     defer set.deinit();
     const s = set.get("rust").?.language_servers[0];
     try testing.expectEqualStrings("2025-01-06", s.download.?.version);
-    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/rust/rust-analyzer/2025-01-06-aaaaaaaaaaaa/rust-analyzer", .{home});
+    // Copied as "migrated" (#606 review): it runs until the pin's
+    // download, which it isn't; the plugin's own bin/ left as it was.
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/rust/rust-analyzer/migrated/rust-analyzer", .{home});
     defer testing.allocator.free(want);
     try testing.expectEqualStrings(want, s.command[0]);
     var rb: [8]u8 = undefined;
-    try testing.expectEqualStrings("old", try Io.Dir.cwd().readFile(io, want, &rb)); // moved, not downloaded again
-    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "home/swala/plugins/rust/bin", .{}));
+    try testing.expectEqualStrings("old", try Io.Dir.cwd().readFile(io, want, &rb));
+    try testing.expectEqualStrings("old", try tmp.dir.readFile(io, "home/swala/plugins/rust/bin/rust-analyzer", &rb));
+    // The pin is still wanted: not there.
+    const OnPath = struct {
+        pub fn call(_: @This(), _: []const u8) bool {
+            return false;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const wants = try @import("lsp/installs.zig").wantsOf(arena.allocator(), io, "rust", set.get("rust").?.language_servers, OnPath{});
+    try testing.expectEqual(1, wants.len);
     // No data folder: nowhere to put a download.
     var none = try scan(testing.allocator, io, .{ .xdg_data_dirs = home }, "0.5.0");
     defer none.deinit();

@@ -23,17 +23,23 @@ const View = @import("../view.zig").View;
 const Editor = @import("../Editor.zig");
 const icons = @import("../icons.zig");
 
+/// A view that can move (`config.ViewId`).
 pub const ViewId = config.ViewId;
+/// Where a view lives: a side bar or the panel (`config.ViewPlace`).
 pub const Place = config.ViewPlace;
+/// Whether a view may live at a place: the panel only the terminal's
+/// and the composer's.
 pub const allowed = config.viewAllowed;
 
 /// The views the side bars show, in the order the activity bar lists them.
 pub const order = [_]ViewId{ .explorer, .search, .source_control, .run_and_debug, .composer, .plugins, .outline, .terminal };
 
+/// Where `id` lives now.
 pub fn placeOf(v: *const View, id: ViewId) Place {
     return v.places.get(id);
 }
 
+/// Whether `id` shows, wherever it lives (its own flag).
 pub fn isShown(v: *const View, id: ViewId) bool {
     return switch (id) {
         .explorer => v.explorer.shown,
@@ -64,6 +70,24 @@ fn lower(v: *View, id: ViewId) void {
         .composer => v.composer_shown = false,
         .plugins => v.plugins_shown = false,
         .terminal => v.terminals.shown = false,
+    }
+}
+
+/// `id`'s flag up where it lives now, nothing else done: what it holds
+/// kept, no command of its replayed (#606 review). In the panel, the
+/// dock shown on it without the keys.
+fn raise(v: *View, id: ViewId) void {
+    if (placeOf(v, id) == .panel) return @import("dock.zig").showQuiet(v, tabOf(id));
+    clearFor(v, id);
+    switch (id) {
+        .explorer => v.explorer.shown = true,
+        .search => v.project.open = true,
+        .source_control => v.scm.shown = true,
+        .outline => v.outline_shown = true,
+        .run_and_debug => v.debug_shown = true,
+        .composer => v.composer_shown = true,
+        .plugins => v.plugins_shown = true,
+        .terminal => v.terminals.shown = true,
     }
 }
 
@@ -161,11 +185,12 @@ pub fn toggle(v: *View, id: ViewId) Editor.Error!void {
     if (isShown(v, id)) hide(v, id) else try show(v, id);
 }
 
+/// Why a move is refused.
 pub const MoveError = error{NotAllowed} || Editor.Error;
 
 /// The person's move (the palette, the Move to… menu, `move_view` run
 /// by them): `id` shown where it lands, whether it showed or not, and
-/// given the keys.
+/// given the keys where it has a control to take them (`focus`).
 pub fn moveShown(v: *View, id: ViewId, to: Place) MoveError!void {
     try move(v, id, to);
     if (!isShown(v, id) and canShow(v, id)) try show(v, id);
@@ -181,9 +206,11 @@ pub fn focus(v: *View, id: ViewId) void {
     switch (id) {
         .explorer => v.explorer.focus_list = true,
         .search => v.project.focus_query = true,
-        .run_and_debug => if (v.debugging) |d| {
+        // Made now when it wasn't yet (#606 review): its list is built
+        // from it.
+        .run_and_debug => if (@import("debugging.zig").of(v)) |d| {
             d.view.focus_list = true;
-        },
+        } else |_| {},
         .composer => if (v.composer) |c| {
             c.focus_input = true;
         },
@@ -200,14 +227,8 @@ pub fn focus(v: *View, id: ViewId) void {
 pub fn move(v: *View, id: ViewId, to: Place) MoveError!void {
     if (!allowed(id, to)) return error.NotAllowed;
     if (placeOf(v, id) == to) return;
-    const kept = .{ v.group_focus, v.terminals.focus_grid, if (v.composer) |c| c.focus_input else false, v.explorer.focus_list, v.project.focus_query };
-    defer {
-        v.group_focus = kept[0];
-        v.terminals.focus_grid = kept[1];
-        if (v.composer) |c| c.focus_input = kept[2];
-        v.explorer.focus_list = kept[3];
-        v.project.focus_query = kept[4];
-    }
+    const kept = keepKeys(v);
+    defer kept.put(v);
     const was = isShown(v, id);
     // Off the old place first: a side bar it leaves closes with it.
     if (was) hide(v, id);
@@ -215,7 +236,66 @@ pub fn move(v: *View, id: ViewId, to: Place) MoveError!void {
     if (was and placeOf(v, id) == .secondary and inPlace(v, .secondary) == null) v.secondary.shown = false;
     v.places.set(id, to);
     v.views_moved = true;
-    if (was) try show(v, id);
+    if (was) raise(v, id);
+    sync(v);
+}
+
+/// Where the keys go and go back to, kept across a move: an agent's or
+/// the config's never moves them (#497 review), nor where a hidden
+/// dock gives them back to (#606 review).
+const Keys = struct {
+    group_focus: bool,
+    focus_grid: bool,
+    focus_input: bool,
+    focus_list: bool,
+    focus_query: bool,
+    give_back: [4]bool,
+
+    fn put(k: Keys, v: *View) void {
+        v.group_focus = k.group_focus;
+        v.terminals.focus_grid = k.focus_grid;
+        if (v.composer) |c| c.focus_input = k.focus_input;
+        v.explorer.focus_list = k.focus_list;
+        v.project.focus_query = k.focus_query;
+        v.dock.give_back = k.give_back[0];
+        v.problems.give_back = k.give_back[1];
+        v.terminals.give_back = k.give_back[2];
+        v.plugin_panels.give_back = k.give_back[3];
+    }
+};
+
+fn keepKeys(v: *View) Keys {
+    return .{
+        .group_focus = v.group_focus,
+        .focus_grid = v.terminals.focus_grid,
+        .focus_input = if (v.composer) |c| c.focus_input else false,
+        .focus_list = v.explorer.focus_list,
+        .focus_query = v.project.focus_query,
+        .give_back = .{ v.dock.give_back, v.problems.give_back, v.terminals.give_back, v.plugin_panels.give_back },
+    };
+}
+
+/// `layout.views` applied: every view where it says, those shown before
+/// shown after (a swap of two side bars' views keeps both, #606 review),
+/// the keys where they were.
+pub fn placeAll(v: *View, to: config.ViewPlaces) void {
+    const kept = keepKeys(v);
+    defer kept.put(v);
+    var shown: std.EnumSet(ViewId) = .empty;
+    var moved: std.EnumSet(ViewId) = .empty;
+    for (std.enums.values(ViewId)) |id| {
+        if (placeOf(v, id) == to.get(id) or !allowed(id, to.get(id))) continue;
+        moved.insert(id);
+        if (isShown(v, id)) {
+            shown.insert(id);
+            hide(v, id);
+        }
+    }
+    var it = moved.iterator();
+    while (it.next()) |id| v.places.set(id, to.get(id));
+    var up = shown.iterator();
+    while (up.next()) |id| raise(v, id);
+    if (inPlace(v, .secondary) == null) v.secondary.shown = false;
     sync(v);
 }
 
@@ -301,6 +381,7 @@ pub fn titleOf(id: ViewId) []const u8 {
     };
 }
 
+/// A place's name, as Move View… lists it.
 pub fn placeTitle(p: Place) []const u8 {
     return switch (p) {
         .primary => "Primary Side Bar",
@@ -309,6 +390,7 @@ pub fn placeTitle(p: Place) []const u8 {
     };
 }
 
+/// A view's icon, as the activity bar and its header show it.
 pub fn iconOf(id: ViewId) zui.icons.Icon {
     const lucide = zui.icons.lucide;
     return switch (id) {

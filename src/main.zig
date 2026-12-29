@@ -2013,8 +2013,11 @@ const App = struct {
         u.len = value.len;
         const now = if (u.key == .icon_set) config.icon_set else config.theme.dark;
         if (std.mem.startsWith(u8, now, p.id) and now.len > p.id.len and now[p.id.len] == ':') return;
+        const was = app.view.notice.serial;
         app.view.say(.info, "Use {s}'s {s}?", .{ p.name, what });
-        app.view.notice.use = u;
+        // Refused (a download's Try Again shows): its Use not put on that
+        // notice (#606 review).
+        if (app.view.notice.serial != was) app.view.notice.use = u;
     }
 
     /// The notice's Use pressed: the set or theme written, read again.
@@ -2259,8 +2262,9 @@ const App = struct {
         if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
         const summary = msg.written();
         const then = offer_text[0..offer_len];
+        const was = app.view.notice.serial;
         if (summary.len > 0) app.view.say(.info, "Plugins: {s}.{s}{s}", .{ summary, if (then.len > 0) " " else "", then }) else app.view.say(.info, "Plugins reloaded.{s}{s}", .{ if (then.len > 0) " " else "", then });
-        app.view.notice.use = offer;
+        if (app.view.notice.serial != was) app.view.notice.use = offer;
         return true;
     }
 
@@ -2271,8 +2275,10 @@ const App = struct {
         // Grammars a crash flag turned off tried again too: a reload
         // starts afresh (a flag can be left by a swala killed hard).
         if (app.files) |fs| {
-            var back: [16]*const @import("syntax/languages.zig").Language = undefined;
+            const langs = @import("syntax/languages.zig");
+            var back: [langs.max]*const langs.Language = undefined;
             const n = try fs.retryGrammars(&back);
+            @import("view/groups.zig").resyncSyntax(app.view, fs);
             for (back[0..n]) |l| if (app.view.crashes_said.fetchRemove(l.names[0])) |kv| app.gpa.free(kv.key);
         }
         // Downloads that failed this run tried again too (#599).
@@ -4051,14 +4057,14 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
         const level = std.testing.log_level;
         defer std.testing.log_level = level;
         std.testing.log_level = .err; // the crash's warning, on purpose
-        try d.writeFile(io, .{ .sub_path = "crashed-json-3277871", .data = "" });
+        try d.writeFile(io, .{ .sub_path = "crashed-json-99999999", .data = "" });
         fs.set.crashed = @splat(null);
         const json = @import("syntax/languages.zig").byName("json").?;
         try std.testing.expect(fs.set.isCrashed(json));
         try @import("view/test_harness.zig").runJsonForTest(&s.view, "{\"reload_plugins\": {}}");
         try app.takePluginReload();
         try std.testing.expect(!fs.set.isCrashed(json));
-        try std.testing.expectError(error.FileNotFound, d.access(io, "crashed-json-3277871", .{}));
+        try std.testing.expectError(error.FileNotFound, d.access(io, "crashed-json-99999999", .{}));
     };
 }
 

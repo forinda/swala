@@ -354,7 +354,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     if (v.terminals.find.revealed and v.terminals.findOwns(f, f.targets[ei])) continue;
                     // Anywhere in the bottom panel (#369) but the
                     // terminal's grid (the shell's): it hides.
-                    if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen()) {
+                    if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen() and !@import("composer.zig").takesEscape(v, f.targets[ei])) {
                         @import("dock.zig").hide(v);
                         f.escape_taken = true;
                         f.focusAfter(click_id, ei);
@@ -776,7 +776,7 @@ pub fn collapseExplorer(v: *View) Editor.Error!void {
 }
 
 pub fn focusExplorer(v: *View) Editor.Error!void {
-    if (!v.hasProject()) return;
+    // No folder: its Open Folder page's button (#606 review).
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }

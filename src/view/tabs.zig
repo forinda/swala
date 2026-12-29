@@ -810,7 +810,8 @@ fn pageMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, p: Page, label:
 fn tabOff(v: *View, x: TabItem, o: *Files.Open, i: usize, n: usize, t: ?file_menu.Target) ?[]const u8 {
     return switch (x) {
         // Only what they'd close (#556 review): pinned tabs stay.
-        .close_others => for (v.tabs.items) |y| {
+        // Page tabs close too (#606 review).
+        .close_others => if (hasPages(v)) null else for (v.tabs.items) |y| {
             if (y != o and !y.pinned) break null;
         } else "no other tab it may close",
         .close_right => if (i + 1 >= n) "no tab to its right" else for (v.tabs.items[@min(i + 1, v.tabs.items.len)..]) |y| {
@@ -819,7 +820,7 @@ fn tabOff(v: *View, x: TabItem, o: *Files.Open, i: usize, n: usize, t: ?file_men
         .close_saved => for (v.tabs.items) |y| {
             if (!y.pinned and !y.stand_in and !y.doc.modified()) break null;
         } else "no saved tab it may close",
-        .close_all => for (v.tabs.items) |y| {
+        .close_all => if (hasPages(v)) null else for (v.tabs.items) |y| {
             if (!y.pinned) break null;
         } else "every tab is pinned",
         .keep_open => if (v.preview != o) "not the preview tab" else null,

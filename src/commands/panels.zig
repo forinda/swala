@@ -33,6 +33,9 @@ fn moveView(v: *View, c: Call) Error!?[]const u8 {
     const view = c.args.get("view") orelse std.json.Value.null;
     const place = c.args.get("place") orelse std.json.Value.null;
     if ((view != .null and view != .string) or (place != .null and place != .string)) return error.BadArguments;
+    // Each one given read first (#606 review): a bad one opens no picker.
+    if (view == .string and std.meta.stringToEnum(cfg.ViewId, view.string) == null) return error.BadArguments;
+    if (place == .string and std.meta.stringToEnum(cfg.ViewPlace, place.string) == null) return error.BadArguments;
     if (view == .null or place == .null) {
         if (c.author != Buffer.local) return try std.json.Stringify.valueAlloc(c.arena, .{ .refused = "Name a view (explorer, search, source_control, outline, run_and_debug, composer, plugins, terminal) and a place (primary, secondary, panel)." }, .{});
         v.move_view_pick = if (view == .string) std.meta.stringToEnum(cfg.ViewId, view.string) orelse return error.BadArguments else null;

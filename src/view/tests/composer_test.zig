@@ -983,3 +983,27 @@ test "composer (#497): moved to the panel mid-turn, then to the secondary side b
     try testing.expectEqualStrings("s1", kept.session.session_id.items);
     try testing.expectEqual(.prompting, kept.session.state);
 }
+
+test "composer (#606 review): in the panel mid-turn, Escape in its box stops the turn; the panel stays" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    testing.log_level = .err;
+    defer testing.log_level = log_level;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    try r.opened();
+    _ = try r.run(Buffer.local, "move_view", "{\"view\": \"composer\", \"place\": \"panel\"}");
+    try r.frames(2);
+    r.h.view.composer.?.focus_input = true;
+    try r.frames(2);
+    r.h.w.inject(.{ .text = .init("fix the bug") });
+    try r.frames(1);
+    r.h.key(.enter, .{});
+    try r.frames(3);
+    try testing.expectEqual(.prompting, r.h.view.composer.?.session.state);
+    try testing.expect((r.node(.text_input, "Message Fake") orelse return error.TestNoBox).state.focused);
+    r.h.key(.escape, .{});
+    try r.frames(2);
+    try testing.expect(r.h.view.dock.open and r.h.view.composer_shown);
+}

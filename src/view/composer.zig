@@ -533,6 +533,15 @@ pub fn toggle(v: *View) error{OutOfMemory}!void {
     try show(v);
 }
 
+/// Whether Escape on `id` is the composer's: its box while a turn runs
+/// (it stops the turn) or its list is open (#606 review), not the
+/// panel's to hide.
+pub fn takesEscape(v: *const View, id: zui.Id) bool {
+    const c = v.composer orelse return false;
+    if (id == .none or id != c.input_id) return false;
+    return c.pick.open or c.session.state == .prompting;
+}
+
 pub fn show(v: *View) error{OutOfMemory}!void {
     if (!available(v)) return v.say(.info, "No composer is on: turn on a plugin that brings one (Claude, in the Plugins view)", .{});
     const places = @import("places.zig");
@@ -1051,6 +1060,7 @@ pub fn review(v: *View, path: []const u8) error{OutOfMemory}!?[]const u8 {
         if (before[k] == '\n') line += 1;
     }
     var label_buf: [160]u8 = undefined;
+    var title_buf: [300]u8 = undefined;
     try v.diff_view.openCompare(v.editor.gpa, before, after, .{
         .k = 0,
         .n = 1,
@@ -1058,6 +1068,8 @@ pub fn review(v: *View, path: []const u8) error{OutOfMemory}!?[]const u8 {
         .current = "Before",
         .incoming = std.fmt.bufPrint(&label_buf, "{s}'s change", .{c.session.title.items}) catch "The agent's change",
         .serial = v.openingSerial(),
+        // Not a conflict (#606 review).
+        .title = std.fmt.bufPrint(&title_buf, "{s}: before and the agent's change", .{std.fs.path.basename(path)}) catch "Before and the agent's change",
     });
     return null;
 }

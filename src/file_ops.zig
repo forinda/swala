@@ -255,7 +255,9 @@ pub fn freeName(gpa: std.mem.Allocator, io: Io, root: Io.Dir, dir: []const u8, n
     return error.Exists;
 }
 
-fn copyTree(io: Io, src: Io.Dir, from: []const u8, root: Io.Dir, to: []const u8) Error!void {
+/// `from` in `src` copied to `to` in `root` whole: links as links, a
+/// folder with its permissions, pipes and devices left out.
+pub fn copyTree(io: Io, src: Io.Dir, from: []const u8, root: Io.Dir, to: []const u8) Error!void {
     const st = src.statFile(io, from, .{ .follow_symlinks = false }) catch return error.Failed;
     switch (st.kind) {
         .sym_link => {
