@@ -2228,6 +2228,8 @@ const App = struct {
             const n = try fs.retryGrammars(&back);
             for (back[0..n]) |l| if (app.view.crashes_said.fetchRemove(l.names[0])) |kv| app.gpa.free(kv.key);
         }
+        // Downloads that failed this run tried again too (#599).
+        @import("view/download_bar.zig").retryFailed(app.view);
         _ = try app.followPlugins(true);
     }
 
@@ -3263,6 +3265,8 @@ fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Env
         .get = net.getter(),
         .out = &out.interface,
         .confirm = &in.interface,
+        .download_servers = config.download_servers,
+        .path = env.get("PATH") orelse "",
     }, cmd, id);
 }
 

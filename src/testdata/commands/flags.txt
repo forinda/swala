@@ -1,6 +1,7 @@
 abort_operation	fields=true terminal=false edits=false
 add_watch	fields=false terminal=false edits=false
 cancel_composer	fields=false terminal=false edits=false
+cancel_server_download	fields=true terminal=false edits=false
 clear_debug_console	fields=false terminal=false edits=false
 close_all_tabs	fields=true terminal=false edits=false
 close_other_tabs	fields=true terminal=false edits=false
@@ -135,6 +136,7 @@ rename_symbol	fields=false terminal=false edits=true
 reopen_closed_tab	fields=true terminal=false edits=false
 restart_debugging	fields=false terminal=false edits=false
 restrict_folder	fields=true terminal=false edits=false
+retry_server_downloads	fields=true terminal=false edits=false
 reveal_in_explorer	fields=true terminal=false edits=false
 reveal_in_file_manager	fields=true terminal=false edits=false
 revert_change	fields=true terminal=false edits=false

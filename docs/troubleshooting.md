@@ -20,7 +20,9 @@ and your system in a few lines.
   server's own messages (its stderr) are in its channel there. `SWALA_LOG=debug` shows everything but the terminal's screen, whose scopes (`stream`, `osc`, `screen`, …) show errors only unless named (`SWALA_LOG=stream:debug`).
 - **A downloaded language server misbehaves:** each one swala downloaded is in
   `~/.local/share/swala/servers/<plugin>/<program>/`, a folder per version and `current` naming the one that runs.
-  Delete the program's folder (with swala closed) and the next file of its language offers the download again.
+  Delete the program's folder (with swala closed) and the next file of its language downloads it again.
+- **A language server's download failed:** it's said once with Try Again and not tried again this run; Try Again or
+  Reload Plugins tries it. `"plugins": { "download_servers": false }` makes swala ask before each download.
 - **No syntax colors for a language:** a grammar that crashed swala (loading its library, compiling its queries or
   parsing) is turned off, for its files and where other files embed it; **Reload Plugins** (`reload_plugins`) tries it
   again (it deletes the flags, `crashed-<language>-*` in `~/.local/state/swala`, of swalas no longer running, and

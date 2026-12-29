@@ -522,6 +522,10 @@ pub const Config = struct {
     /// Plugins suggested for files swala can't color or has no server
     /// for (`plugins.suggest`, #217).
     suggest: bool = true,
+    /// Plugin servers with a pinned download fetched without asking
+    /// (`plugins.download_servers`, #599); false: the bar asks first.
+    /// Never a folder's.
+    download_servers: bool = true,
     /// The plugins indexes, `https` URLs (`plugins.sources`, #98): a
     /// higher layer's list replaces a lower one's.
     sources: []const []const u8 = &.{},
@@ -707,6 +711,16 @@ pub const Config = struct {
                 }
                 var pit = v.object.iterator();
                 while (pit.next()) |pe| {
+                    if (std.mem.eql(u8, pe.key_ptr.*, "download_servers")) {
+                        // What swala fetches is the person's to decide, not a folder's.
+                        if (c.kind == .project)
+                            log.warn("{s}: plugins.download_servers: a folder can't set it; left out", .{file})
+                        else if (pe.value_ptr.* == .bool)
+                            c.download_servers = pe.value_ptr.bool
+                        else
+                            log.warn("{s}: plugins.download_servers: not true or false; left out", .{file});
+                        continue;
+                    }
                     if (std.mem.eql(u8, pe.key_ptr.*, "suggest")) {
                         if (pe.value_ptr.* == .bool) c.suggest = pe.value_ptr.bool else log.warn("{s}: plugins.suggest: not true or false; left out", .{file});
                         continue;
@@ -2999,4 +3013,20 @@ test "the window's pieces (#533): each a bool, shown by default, where it came f
     try std.testing.expectError(error.BadValue, o.set("menu_bar", .{ .integer = 1 }));
     // The field name isn't config.json's key for a dotted one.
     try std.testing.expect(!isGated("layout.title_buttons"));
+}
+
+test "plugins.download_servers (#599): true by default; the user's false; a folder's, trusted or not, left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator, "{}", "built in");
+    defer c.deinit();
+    try testing.expect(c.download_servers);
+    try c.apply(testing.allocator, "{ \"plugins\": { \"download_servers\": false } }", "user");
+    try testing.expect(!c.download_servers);
+    try c.apply(testing.allocator, "{ \"plugins\": { \"download_servers\": 3 } }", "user");
+    try testing.expect(!c.download_servers);
+    c.kind = .project;
+    try c.apply(testing.allocator, "{ \"plugins\": { \"download_servers\": true } }", "project");
+    try testing.expect(!c.download_servers);
 }
