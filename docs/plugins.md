@@ -101,7 +101,7 @@ system (`linux-x86_64`, `linux-aarch64`; on a musl system, such as Alpine withou
 `linux-aarch64-musl` only, since a glibc build can't start there: with no such entry nothing is offered and the
 server's `install_hint` is said), swala downloads it by itself the first time a file of its language opens, its
 progress a button in the status bar ("Downloading rust-analyzer 41%"; pressed, or `cancel_server_download`, it
-cancels). In a folder you haven't trusted the bar asks first, since a server can run the project's code (ZLS builds
+cancels). With no folder open, or in one you haven't trusted, the bar asks first, since a server can run the project's code (ZLS builds
 its `build.zig`). `swala --plugin install`
 and `update` download a plugin's servers with it, a line each. With `"plugins": { "download_servers": false }` in
 your config.json nothing downloads by itself: a bar over the editor asks first ("rust-analyzer isn't installed.

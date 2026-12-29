@@ -164,15 +164,14 @@ pub fn pump(v: *View, f: anytype) !void {
 }
 
 /// #599: whether downloads go by themselves: `plugins.download_servers`,
-/// and a folder trusted or none open. A server starts once downloaded,
+/// and a folder open and trusted. A server starts once downloaded,
 /// and some run the project's code (ZLS its `build.zig`): in a folder
 /// not trusted the bar asks first.
 pub fn byItself(v: *const View, servers: *const Servers) bool {
     if (!servers.config.download_servers) return false;
-    // The folder servers start in: the project's, else the file's
-    // (`Servers.root`); none at all, nothing of a folder's to run.
-    const root = if (v.project.root.len > 0) v.project.root else servers.root;
-    return root.len == 0 or v.trust.trusts(root);
+    // No folder open: files from anywhere, none of them trusted as a
+    // folder is; the bar asks (#599 security review).
+    return v.project.root.len > 0 and v.trust.trusts(v.project.root);
 }
 
 /// #599: the downloads that failed tried again (Try Again, Reload Plugins).
