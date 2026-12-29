@@ -52,6 +52,12 @@ pub const Files = struct {
         /// Pinned (#532): first in its strip, a pin for its icon and no
         /// close button, left by Close Others, to the Right, Saved, All.
         pinned: bool = false,
+        /// The stamp a change on disk under unsaved edits was said for
+        /// (#567): said once per change.
+        disk_said: ?@import("Document.zig").Disk = null,
+        /// The disk's stamp a reload of a clean file failed on: not
+        /// tried each poll (`disk_said` is the notice's alone).
+        disk_tried: ?@import("Document.zig").Disk = null,
         /// Made because the view needs a document, not asked for (#411):
         /// no file shown (at startup, the last tab closed). Never a tab;
         /// the view shows an empty page over it, and it goes once a
@@ -187,6 +193,8 @@ pub const Files = struct {
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
         o.pinned = false;
+        o.disk_said = null;
+        o.disk_tried = null;
         o.preview_only = false;
         o.notebook = null;
         o.image = null;
@@ -223,6 +231,8 @@ pub const Files = struct {
         o.serial = fs.next_serial;
         o.stand_in = false; // `create` leaves fields undefined
         o.pinned = false;
+        o.disk_said = null;
+        o.disk_tried = null;
         o.preview_only = false;
         o.notebook = null;
         o.image = null;
@@ -230,6 +240,47 @@ pub const Files = struct {
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
         return o;
+    }
+
+    /// Reload Plugins: grammars turned off by a crash flag tried again;
+    /// open files of those languages colored afresh and parsed (they
+    /// were on the lexer). Returns the languages turned back on.
+    /// After the plugins' languages were made again (a rescan): each
+    /// open file's language one of the new list's by its name, or none
+    /// once its plugin is gone; its highlighting made afresh (#606
+    /// review: an old pointer isn't in `languages`' lists).
+    pub fn relinkLanguages(fs: *Files) !void {
+        fs.set.dropPlugins();
+        for (fs.list.items) |o| {
+            if (o.highlights) |*h| h.dropInjected();
+            const l = o.language orelse continue;
+            if (languages.listed(l)) continue;
+            const now = languages.byName(l.names[0]);
+            if (o.background) |bg| {
+                bg.stop();
+                o.background = null;
+            }
+            if (o.highlights) |*h| h.deinit();
+            o.highlights = null;
+            o.language = now;
+            o.doc.editor.comments = commentsOf(now);
+            const nl = now orelse continue;
+            o.highlights = .init(fs.gpa, fs.set, nl);
+            if (fs.parsing == null or fs.set.isCrashed(nl)) o.highlights.?.useLexer() else try fs.parse(o);
+        }
+    }
+
+    pub fn retryGrammars(fs: *Files, out: []*const languages.Language) !usize {
+        const n = fs.set.retryCrashed(out);
+        for (fs.list.items) |o| {
+            const l = o.language orelse continue;
+            if (std.mem.indexOfScalar(*const languages.Language, out[0..n], l) == null) continue;
+            if (o.background != null) continue;
+            if (o.highlights) |*h| h.deinit();
+            o.highlights = .init(fs.gpa, fs.set, l);
+            if (fs.parsing == null or fs.set.isCrashed(l)) o.highlights.?.useLexer() else try fs.parse(o);
+        }
+        return n;
     }
 
     /// Starts `o`'s parse on a worker thread, if it has a language and
@@ -336,6 +387,48 @@ test "a file opens once; each keeps its own text and language" {
     try testing.expectEqualStrings("xplain", t); // the edit stays
     try testing.expectError(error.FileNotFound, fs.open("missing.txt"));
     try testing.expectEqual(3, fs.list.items.len);
+}
+
+test "plugins scanned again (#606 review): an open file's plugin language is the new list's, or none once it's gone" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.rb", .data = "# x" });
+    var config = try Config.parse(testing.allocator, "{}", "config.json");
+    defer config.deinit();
+    var set = highlight.Set.init(testing.allocator, &@import("theme.zig").Theme.dark);
+    defer set.deinit();
+    var fs: Files = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .dir = tmp.dir,
+        .wake = .{ .ctx = &config, .call = struct {
+            fn call(_: *anyopaque) void {}
+        }.call },
+        .config = &config,
+        .set = &set,
+        .parsing = null,
+    };
+    defer fs.deinit();
+    const rb: languages.Language = .{ .names = &.{"ruby"}, .extensions = &.{".rb"}, .highlights = "", .injections = "" };
+    const one = [_]*const languages.Language{&rb};
+    languages.plugins = &one;
+    defer languages.plugins = &.{};
+    const a = try fs.open("a.rb");
+    try testing.expectEqual(&rb, a.language.?);
+    // Scanned again: the same language, a new copy, after another.
+    const lua: languages.Language = .{ .names = &.{"lua"}, .extensions = &.{".lua"}, .highlights = "", .injections = "" };
+    const rb2: languages.Language = .{ .names = &.{"ruby"}, .extensions = &.{".rb"}, .highlights = "", .injections = "" };
+    const two = [_]*const languages.Language{ &lua, &rb2 };
+    languages.plugins = &two;
+    try fs.relinkLanguages();
+    try testing.expectEqual(&rb2, a.language.?);
+    try testing.expectEqual(&rb2, a.highlights.?.language);
+    _ = languages.indexOf(a.language.?);
+    // Its plugin gone: plain text.
+    languages.plugins = &.{};
+    try fs.relinkLanguages();
+    try testing.expectEqual(null, a.language);
+    try testing.expectEqual(null, a.highlights);
 }
 
 test "one file, however its path is written: relative, absolute, with ./ or .." {

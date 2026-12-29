@@ -72,6 +72,7 @@ with its description and a JSON Schema of its arguments.
 | `notebook_set_source` | Cell `index`'s source made `text`, as the asker's edit: their undo, not yours |
 | `notebook_run_cell`, `notebook_run_cell_and_select_below` | The selected code cell run by the notebook's kernel when there is one (none yet: said); the second then selects the next cell, past the last a new code cell |
 | `split_editor` | The shown file in a new editor group right of the active one, which gets the keys; closing a group's last tab closes it; at most 4 groups |
+| `split_editor_down`, `split_editor_up`, `split_editor_left` | The shown file in a new editor group below or above the active one (in its column), or left of its column, which gets the keys; at most 4 groups |
 | `focus_group_1` … `focus_group_4` | The keys to that editor group, if there is one |
 | `stage_change`, `unstage_change` | The change at the caret (in Review Changes, the selected row's) put in git's index as the saved file has it, or taken back out to HEAD's lines |
 | `stage_file`, `unstage_file` | The whole file (in Review Changes, the selected row's) staged as saved, or its index entry put back to HEAD's |
@@ -89,6 +90,10 @@ with its description and a JSON Schema of its arguments.
 | `open_settings` | The Settings tab, or its window when it was moved into one |
 | `open_keyboard_shortcuts`, `list_keybindings` | The settings at Keyboard Shortcuts ([Keyboard Shortcuts](keys.md#keyboard-shortcuts)); every binding and every action a key can run as JSON: title, action, keys, source (`built_in`, `shipped`, `machine`, `user`), `removed` (unbound by a keymap.json), conflicts |
 | `reload_plugins` | Scans the plugins folders again and uses what's there, though nothing changed (a plugin's files edited by hand), and fetches the plugins index again |
+| `reload_from_disk` | Reads the file shown again from disk as one undo step: unsaved edits dropped, Ctrl+Z brings them back |
+| `compare_with_disk` | Shows the file's text beside what's on disk now |
+| `cancel_server_download` | Stops the language server download running by itself; it isn't tried again until `retry_server_downloads`, Reload Plugins or a restart |
+| `retry_server_downloads` | Tries again the language server downloads that failed or were cancelled this run |
 | `select_theme` | The color themes in the palette, the current one highlighted: each previewed as it's highlighted, Enter writes it to the user's config.json, Escape puts the one before back |
 | `select_font` | The installed monospaced families in the palette ("Preferences: Editor Font"), the one in use highlighted, `monospace` first: Enter writes `font` to the user's config.json, its fallback kept |
 | `select_ui_font` | The installed font families in the palette ("Preferences: Interface Font"), the one in use highlighted, Inter (default) first: Enter writes `ui_font` to the user's config.json |
@@ -104,7 +109,7 @@ with its description and a JSON Schema of its arguments.
 | `keep_open` | Make the preview tab a tab for good |
 | `toggle_pin_tab` | Pin the shown tab, or unpin it: first in the row, no close button, left by the closes, kept in the session |
 | `reveal_in_explorer` | Show the explorer with the shown file's row selected |
-| `move_to_group` | Move the shown tab into editor group `group` (1 to 4), or 0 a new group to the right |
+| `move_to_group` | Move the shown tab into editor group `group` (1 to 4), or 0 a new group beside the active one: `side` `left`, `right` (the default), `up` or `down` |
 | `copy_breadcrumbs_path` | Copy the shown file's path and the symbols around the caret, from its language server |
 | `switch_tab`, `switch_tab_back` | The file used before the one shown, or the one used longest ago |
 | `reopen_closed_tab` | Open again the file whose tab was closed last |
@@ -112,13 +117,15 @@ with its description and a JSON Schema of its arguments.
 | `new_window` | Start another swala window with nothing open (the Welcome tab), a process of its own; only from swala's own window, not for agents or `--remote`; Linux only |
 | `open_folder_in_new_window` | Open a folder in a new swala window: `path` (absolute or inside the folder open), else the explorer menu's folder row, else the folder dialog; the folder this window has open is refused; only from swala's own window; Linux only |
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
-| `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab |
+| `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab. With no folder open it shows an Open Folder button |
 | `toggle_activity_bar`, `toggle_status_bar`, `toggle_menu_bar`, `toggle_tabs` | Show or hide the activity bar, the status bar, the menu bar (hidden, the palette has its items) or the tab strip (hidden, the title names the file shown; its editor title actions and tab menu go with it); each written to your config.json (`activity_bar`, `status_bar`, `menu_bar`, `tabs`); Customize Layout… lists them checked |
 | `toggle_title_buttons`, `toggle_customize_button` | Show or hide the title row's layout buttons (side bar, panel, secondary side bar) or its Customize Layout button (`layout.title_buttons`, `layout.customize_button`) |
 | `toggle_editor_title_actions` | Show or hide the buttons at the tab strip's end: Previous Change, Next Change, Open Changes (off without changes against HEAD), Split Editor, and a Markdown file's preview buttons (`editor.title_actions`) |
 | `toggle_explorer_tools`, `toggle_scm_counts` | Show or hide the explorer's header tools (`explorer.header_tools`) or Source Control's lines added and removed (`scm.counts`) |
 | `customize_layout` | A menu of the window's pieces, each checked while it shows, and the panel's position; a choice toggles it (View › Customize Layout…, the title row's button) |
-| `toggle_secondary_side_bar` | Show or hide the secondary side bar, right of the editor (View › Secondary Side Bar); hidden, the text gets the keys; whether it shows and its width come back with the folder |
+| `toggle_secondary_side_bar` | Show or hide the secondary side bar, right of the editor (View › Secondary Side Bar), with the view it hid; hidden, the text gets the keys; whether it shows and its width come back with the folder |
+| `toggle_primary_side_bar` | Hide the side bar left of the editor, or show the view it hid again (the Explorer at first); the title row's first button |
+| `move_view` | A view to a place: `view` `explorer`, `search`, `source_control`, `outline`, `run_and_debug`, `composer`, `plugins` or `terminal`; `place` `primary`, `secondary` or `panel` (the terminal and composer only), written as `layout.views` in your config.json; with neither, the palette asks for both (View › Move View…; an agent or remote client names them) |
 | `new_file_in_explorer`, `new_folder_in_explorer` | Ask for a name in the explorer, under the selected folder; slashes make folders; Enter makes it (a file opens) |
 | `refresh_explorer` | Read the explorer's tree again from the disk |
 | `collapse_explorer` | Close every folder of the explorer |

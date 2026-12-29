@@ -7,7 +7,13 @@
 //!
 //! - Files dropped on an editor group's text or tabs open there, the last
 //!   shown; a folder dropped alone opens as the project (Save Changes?
-//!   first).
+//!   first). On the outer quarter of a side of the text (#609,
+//!   `groups.zoneOf`), in a new group there; the half it'd take tinted
+//!   and said as a status.
+//! - A tab dragged out of its strip (zui's `tab_drag_kind`, its tag the
+//!   file's serial or the page's kind): to another group's text or strip,
+//!   moved there; to a side, into a new group there; Ctrl copies a
+//!   file's (a page always moves); Escape (zui's) cancels.
 //! - On an explorer folder (a file's row: its folder; below the rows: the
 //!   root): from another app, copied in; an explorer row, moved (Ctrl
 //!   copies), as Cut and Paste do (#531): open tabs follow, a name taken
@@ -24,14 +30,20 @@
 //! holding where it'd go, and pipes and devices. Nothing dropped is run:
 //! a path typed into the terminal never has a control character.
 // ponytail: one row drags (the explorer selects one); no picture under
-// the pointer; a tab doesn't drag out (zui's strip drags its tabs to
-// reorder them).
+// the pointer (zui draws one only over other apps); the zones are fixed
+// quarters with no least size; a copy (Ctrl) is told only in the status's
+// words, drawn as a move.
 
 const std = @import("std");
 const zui = @import("zui");
 const View = @import("../view.zig").View;
 const file_menu = @import("file_menu.zig");
 const groups = @import("groups.zig");
+
+/// A tab dragged out of a zui strip (#609): zui's own (z-ui#1071).
+const TabDrag = zui.widgets.TabDrag;
+const tab_kind = zui.widgets.tab_drag_kind;
+const tabDragOf = zui.widgets.tabDragOf;
 
 /// Most paths one drop takes.
 pub const max_dropped = 64;
@@ -52,12 +64,18 @@ pub const State = struct {
     group: usize = 0,
     open: std.ArrayList([]u8) = .empty,
     left_out: usize = 0,
+    /// The side of `group` a drop's files go to, in a new group (#609).
+    side: ?groups.Side = null,
+    /// A tab dropped (#609), moved in the next frame: the group it came
+    /// from and where it goes, by group keys; its tag.
+    tab: ?TabMove = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         if (s.from) |x| gpa.free(x);
         s.from = null;
         s.clearOpen(gpa);
         s.open.deinit(gpa);
+        s.tab = null;
     }
 
     fn clearOpen(s: *State, gpa: std.mem.Allocator) void {
@@ -66,6 +84,16 @@ pub const State = struct {
         s.left_out = 0;
         s.inside = false;
     }
+};
+
+/// A tab drop waiting for the next frame (#609).
+pub const TabMove = struct {
+    from: u32,
+    tag: u64,
+    /// The group dropped on, and the side for a new group beside it.
+    onto: u32,
+    side: ?groups.Side,
+    copy: bool,
 };
 
 /// A drop's paths.
@@ -202,19 +230,61 @@ pub fn explorer(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
 
 /// The editor groups (`cols`), the terminal and the composer's box as
 /// drop targets, after they're drawn (the highlight over them).
-pub fn targets(v: *View, f: *zui.Ui.Frame, cols: []const zui.DrawList.Rect) !void {
+pub fn targets(v: *View, f: *zui.Ui.Frame, cells: []const groups.Cell) !void {
     const gpa = v.editor.gpa;
-    for (cols, 0..) |col, k| {
-        const d = f.dropTarget(col, &kinds) orelse continue;
-        try highlight(f, col);
+    const both = [_][]const u8{ tab_kind, kind };
+    const room = groups.count(v) < groups.max;
+    for (cells, 0..) |cell_in, k| {
+        // The last row's text runs under the bottom dock: its zones stop
+        // above it (#609 review).
+        var cell = cell_in;
+        if (cell.last) cell.body.h = @max(0, cell.body.h - v.bottomHeight());
+        const key = if (k < v.groups.items.len) v.groups.items[k].key else 0;
+        const strip_id = if (k < v.groups.items.len) v.groups.items[k].strip else 0;
+        // Another group's strip: its middle (its own strip reorders).
+        var on_strip = false;
+        const d = f.dropTarget(cell.body, &both) orelse blk: {
+            const sd = f.dropTarget(cell.strip, &.{tab_kind}) orelse continue;
+            const td = tabDragOf(sd.payload) orelse continue;
+            if (td.strip == strip_id) continue;
+            on_strip = true;
+            break :blk sd;
+        };
+        const td = tabDragOf(d.payload);
+        const from = if (td) |x| fromStrip(v, x.strip) else null;
+        if (td != null and from == null) continue; // another window's strip
+        const page = if (td) |x| @import("tabs.zig").pageOfTag(x.tag) else null;
+        const wide = if (on_strip) groups.Zone.middle else groups.zoneOf(cell.body, d.at.x, d.at.y, true);
+        // A page beside its own group needs a file behind it there.
+        const bare = page != null and from.? == key and !@import("tabs.zig").fileBehindIn(v, key);
+        const zone = if (room and !bare) wide else .middle;
+        // Onto its own group's middle: nothing to do (at `max`, said).
+        const own = td != null and zone == .middle and from.? == key;
+        if (own and wide == .middle) continue;
+        // Ctrl, or a group's only file split beside it: `moveTo` copies.
+        const sole = zone != .middle and from != null and from.? == key and @import("tabs.zig").soleFileIn(v, key);
+        const copy = (v.ctrl_down or sole) and page == null and td != null;
+        const words = if (bare and wide != .middle) try f.arena.dupe(u8, "Show a file in this group first to split it") else try zoneWords(v, f.arena, td, page, zone, wide, copy, own);
+        try f.describe(.{ .id = f.id(@src(), (@as(usize, key) << 8) | (@as(usize, @intFromBool(copy)) << 4) | zoneCode(zone)), .role = .status, .label = words, .bounds = cell.body });
+        if (own) continue;
+        try highlight(f, if (on_strip) cell.strip else groups.zoneRect(cell.body, zone));
         if (!d.dropped) continue;
+        f.redrawIn(0);
+        const side: ?groups.Side = switch (zone) {
+            .middle => null,
+            .side => |sd| sd,
+        };
+        if (td) |x| {
+            v.drop.tab = .{ .from = from.?, .tag = x.tag, .onto = key, .side = side, .copy = copy };
+            continue;
+        }
         const got = try dropped(v, f.arena, d);
         v.drop.clearOpen(gpa);
         for (got.list) |p| try v.drop.open.append(gpa, try gpa.dupe(u8, p));
         v.drop.left_out = got.left_out;
         v.drop.inside = v.drop.from != null;
         v.drop.group = k;
-        f.redrawIn(0);
+        v.drop.side = side;
     }
     const t = &v.terminals;
     if (t.grid_serial == f.serial and t.grid_rect.w > 0) if (f.dropTarget(t.grid_rect, &kinds)) |d| {
@@ -249,10 +319,81 @@ pub fn targets(v: *View, f: *zui.Ui.Frame, cols: []const zui.DrawList.Rect) !voi
     };
 }
 
+/// The key of the group whose strip is `strip`.
+fn fromStrip(v: *const View, strip: u64) ?u32 {
+    for (v.groups.items) |g| if (g.strip == strip) return g.key;
+    return null;
+}
+
+fn zoneCode(z: groups.Zone) usize {
+    return switch (z) {
+        .middle => 0,
+        .side => |s| 1 + @as(usize, @backingInt(s)),
+    };
+}
+
+/// What a drop there would do, in words (#609).
+fn zoneWords(v: *const View, arena: std.mem.Allocator, td: ?TabDrag, page: ?@import("tabs.zig").Page, zone: groups.Zone, wide: groups.Zone, copy: bool, own: bool) ![]const u8 {
+    const what: []const u8 = if (td) |x| (if (page) |p| switch (p) {
+        .welcome => "Welcome",
+        .about => v.aboutLabel(),
+        .settings => "Settings",
+        .plugin => v.pluginTabTitle(),
+    } else if (v.files) |fs| (if (fs.bySerial(x.tag)) |o| std.fs.path.basename(if (o.doc.isUntitled()) "Untitled" else o.doc.path) else "the tab") else "the tab") else "the files";
+    const verb: []const u8 = if (td == null) "open" else if (copy) "copy" else "move";
+    if (zone == .middle and wide != .middle) return if (own)
+        std.fmt.allocPrint(arena, "At most {d} editor groups: drop in another group to {s} {s} there", .{ groups.max, verb, what })
+    else
+        std.fmt.allocPrint(arena, "At most {d} editor groups: drop to {s} {s} in this group", .{ groups.max, verb, what });
+    return switch (zone) {
+        .middle => std.fmt.allocPrint(arena, "Drop to {s} {s} {s} this group", .{ verb, what, if (td == null) "in" else "to" }),
+        .side => |s| std.fmt.allocPrint(arena, "Drop to {s} {s} {s} a new group {s}", .{ verb, what, if (td == null) "in" else "to", switch (s) {
+            .left => "to the left",
+            .right => "to the right",
+            .up => "above",
+            .down => "below",
+        } }),
+    };
+}
+
+/// A tab dropped last frame (#609): its group made active, the tab moved
+/// or copied where it was dropped.
+fn moveTab(v: *View, m: TabMove) !void {
+    const tabs = @import("tabs.zig");
+    const keyAt = struct {
+        fn of(vv: *const View, key: u32) ?usize {
+            if (vv.groups.items.len == 0) return if (key == 0) 0 else null;
+            for (vv.groups.items, 0..) |g, i| if (g.key == key) return i;
+            return null;
+        }
+    }.of;
+    const from = keyAt(v, m.from) orelse return;
+    const onto = keyAt(v, m.onto) orelse return;
+    const was = v.group;
+    groups.activate(v, from);
+    const dest: tabs.Dest = if (m.side) |s| .{ .new = .{ .beside = onto, .side = s } } else .{ .group = onto };
+    // Still there (closed since the drop: nothing, the group as it was).
+    if (tabs.pageOfTag(m.tag)) |p| {
+        if (tabs.hasPage(v, p)) {
+            if (!try tabs.movePageTo(v, p, dest)) v.say(.info, "Show a file in that group first to split it.", .{});
+            return;
+        }
+    } else if (v.files) |fs| if (fs.bySerial(m.tag)) |o| if (std.mem.indexOfScalar(*@import("../files.zig").Files.Open, v.tabs.items, o) != null) {
+        _ = try tabs.moveTo(v, o, dest, m.copy);
+        return;
+    };
+    groups.activate(v, @min(was, groups.count(v) - 1));
+}
+
 /// A drop on an editor group, done in the next frame: the group made
 /// active, its files opened (the last shown), a folder alone opened as
 /// the project.
 pub fn pending(v: *View, f: *zui.Ui.Frame) !void {
+    if (v.drop.tab) |m| {
+        v.drop.tab = null;
+        try moveTab(v, m);
+        f.redrawIn(0);
+    }
     // A drag over (dropped last frame, gone out, cancelled): the row
     // forgotten. Not in the drop's own frame: `dragged` is null there.
     if (f.dragged() == null) if (v.drop.from) |x| {
@@ -269,6 +410,10 @@ pub fn pending(v: *View, f: *zui.Ui.Frame) !void {
     sayLeftOut(v, v.drop.left_out);
     const fs = v.files orelse return;
     if (v.drop.group != v.group) groups.focus(v, v.drop.group);
+    // On a side (#609): a new group there, closed again if nothing opens.
+    const side = v.drop.side;
+    v.drop.side = null;
+
     const isDir = struct {
         fn of(io: std.Io, p: []const u8) bool {
             const st = std.Io.Dir.cwd().statFile(io, p, .{}) catch return false;
@@ -282,6 +427,10 @@ pub fn pending(v: *View, f: *zui.Ui.Frame) !void {
         if (!v.drop.inside) try v.switchFolder(f, paths[0]);
         return;
     }
+    var made = false;
+    if (side) |sd| made = try groups.add(v, v.group, sd);
+    if (made) v.group_focus = true; // the keys to it, not the one it's beside
+    defer if (made and v.tabs.items.len == 0) groups.closeActive(v);
     var folders: usize = 0;
     for (paths) |p| {
         if (isDir(fs.io, p)) {

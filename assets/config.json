@@ -101,6 +101,12 @@
   // Where the panel (Problems, Output, Terminal…) is: "bottom", "left" or
   // "right" of the editor; View › Panel Position… writes it.
   "panel.position": "bottom",
+  // Where views live (#497): "primary" (the side bar left of the
+  // editor), "secondary" (right of it) or "panel", by view: explorer,
+  // search, source_control, outline, run_and_debug, composer, plugins,
+  // terminal. Only the terminal and composer go in the panel. Move View…
+  // writes it.
+  "layout.views": {},
   // Fetch every remote of a trusted folder's Git repository every 3 minutes
   // (the `fetch` command does it once).
   "git.autofetch": false,
@@ -146,7 +152,7 @@
   "file_types": {},
 
   // Language servers by LSP language id: a command and the file types it
-  // takes; null turns one off. zls is built in for Zig when it's on PATH.
+  // takes; null turns one off. Plugins give them (none built in).
   // { "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] } }
   // A plugin's server by its full name: { "rust": "rust:rust-analyzer" }.
   "language_servers": {},
@@ -156,11 +162,15 @@
   // by default turned on ({ "enabled": ["claude"] }; disabled wins); "suggest": the
   // plugin for a file swala can't color or has no server for, suggested;
   // "sources": the indexes plugins are installed from (https); a plugin
-  // the plugins repo's names is its, others' are marked not reviewed.
+  // the plugins repo's names is its, others' are marked not reviewed;
+  // "download_servers": a plugin's pinned language servers (and Node for
+  // those needing it) downloaded by themselves, false to be asked first
+  // (metered or offline machines; never a folder's).
   "plugins": {
     "disabled": [],
     "enabled": [],
     "suggest": true,
+    "download_servers": true,
     "sources": ["https://github.com/forinda/swala-plugins/releases/download/index/index.json"]
   },
 

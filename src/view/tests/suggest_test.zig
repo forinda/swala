@@ -72,6 +72,131 @@ test "suggestions (#217): a bar for an unknown file; once a run; Don't Suggest k
     try std.testing.expect(!s.revealed);
 }
 
+const moved_index =
+    \\{ "schema": 1, "plugins": [
+    \\  { "id": "claude", "version": "1.0.0", "name": "Claude", "swala": ">=0.0.1",
+    \\    "kinds": ["composers"], "languages": [], "file_types": [], "files": [], "url": "https://example.org/claude.tar.gz" },
+    \\  { "id": "zig", "version": "1.1.0", "name": "Zig", "swala": ">=0.0.1",
+    \\    "kinds": ["language_servers"], "languages": ["zig"], "file_types": [".zig"], "files": [], "url": "https://example.org/zig.tar.gz" } ] }
+;
+
+test "plugins out (#612): a Zig file with no server is offered the zig plugin, what swala downloaded for it said kept" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(std.testing.io, &root_buf)];
+    try tmp.dir.createDirPath(std.testing.io, "swala/plugins");
+    try tmp.dir.createDirPath(std.testing.io, "swala/servers/zig/zls");
+    const plugins = try std.fmt.allocPrint(std.testing.allocator, "{s}/swala/plugins", .{root});
+    defer std.testing.allocator.free(plugins);
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(std.testing.allocator, moved_index);
+    s.plugins = .{ .io = std.testing.io, .root = plugins, .version = "0.11.0" };
+    try h.w.resize(900, 300, 1);
+    try bar.consider(&h.view, .{ .name = "a.zig", .language = "zig", .has_server = false }, .{}, "0.11.0");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "Zig files: the Zig plugin (language server) would help.") != null);
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "It used to come with swala; the server it downloaded is still there") != null);
+}
+
+test "plugins out (#612 review): a plugin swala never shipped isn't said to have come with it" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(std.testing.io, &root_buf)];
+    try tmp.dir.createDirPath(std.testing.io, "swala/plugins");
+    try tmp.dir.createDirPath(std.testing.io, "swala/servers/python/pyright");
+    const plugins = try std.fmt.allocPrint(std.testing.allocator, "{s}/swala/plugins", .{root});
+    defer std.testing.allocator.free(plugins);
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(std.testing.allocator, index);
+    s.plugins = .{ .io = std.testing.io, .root = plugins, .version = "0.11.0" };
+    try h.w.resize(900, 300, 1);
+    try bar.consider(&h.view, want, .{}, "0.11.0");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "the Python plugin") != null);
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "downloaded") == null);
+}
+
+test "plugins out (#612): a plugin plugins.enabled names but isn't installed is offered once" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(std.testing.allocator, moved_index);
+    s.missing = &.{"claude"};
+    try h.w.resize(900, 300, 1);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "plugins.enabled turns on the Claude plugin, but it isn't installed.") != null);
+    h.clickNode(.button, "Close");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!s.revealed);
+    // A config reload looks again (`listInstalled`): shown this run, not again.
+    s.missing_done = false;
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!s.revealed);
+}
+
+test "plugins out (#606 review): two missing plugins: the second offered once the first is closed" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    const s = &h.view.suggestion;
+    s.index = try suggest.parse(std.testing.allocator, moved_index);
+    s.missing = &.{ "claude", "zig" };
+    try h.w.resize(900, 300, 1);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "the Claude plugin") != null);
+    h.clickNode(.button, "Close");
+    try h.frame();
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "the Zig plugin, but it isn't installed") != null);
+    h.clickNode(.button, "Close");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!s.revealed and s.missing_done);
+}
+
+test "plugins out (#612 review): a missing plugin is offered with suggestions off, once a later index has it; never once declined" {
+    var h: Harness = undefined;
+    try h.init("x");
+    defer h.deinit();
+    const s = &h.view.suggestion;
+    s.on = false; // plugins.enabled names it: asked for, whatever plugins.suggest says
+    s.index = try suggest.parse(std.testing.allocator, index); // no claude in it yet
+    s.missing = &.{"claude"};
+    try h.w.resize(900, 300, 1);
+    try h.frame();
+    try std.testing.expect(!s.revealed);
+    // The day's fetch has it.
+    s.next = try suggest.parse(std.testing.allocator, moved_index);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(harness.nodeWith(&h.ui, .status, "turns on the Claude plugin") != null);
+    // Declined: never again, a reload or not.
+    h.clickNode(.button, "Don't Suggest Claude");
+    try h.frame();
+    for (s.shown.items) |x| std.testing.allocator.free(x);
+    s.shown.clearRetainingCapacity();
+    s.missing_done = false;
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!s.revealed);
+}
+
 const archive = @import("../../plugin_archive.zig");
 const plugin_index = @import("../../plugin_index.zig");
 

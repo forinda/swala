@@ -125,8 +125,8 @@ pub const commands = [_]Spec{
     .{
         .name = "move_to_group",
         .title = null,
-        .description = "Move the shown tab into editor group `group` (1 to 4), or with 0 into a new group right of the active one, which gets the keys; a group left with no tab closes.",
-        .args = spec.schema(struct { group: u8 }),
+        .description = "Move the shown tab into editor group `group` (1 to 4), or with 0 into a new group beside the active one (`side`: left, right, up or down; right by default), which gets the keys; a group left with no tab closes.",
+        .args = spec.schema(struct { group: u8, side: ?@import("../view/groups.zig").Side = null }),
         .run = moveToGroup,
         .in_fields = true,
     },
@@ -145,10 +145,15 @@ fn refused(a: std.mem.Allocator, why: []const u8) error{OutOfMemory}![]const u8 
 }
 
 fn moveToGroup(v: *View, c: Call) Error!?[]const u8 {
-    if (c.args.count() != 1) return error.BadArguments;
     const g = c.args.get("group") orelse return error.BadArguments;
     if (g != .integer or g.integer < 0 or g.integer > @import("../view/groups.zig").max) return error.BadArguments;
-    const why = try tabs.moveShownToGroup(v, @intCast(g.integer));
+    var side: @import("../view/groups.zig").Side = .right;
+    if (c.args.get("side")) |sd| {
+        // Only a new group has a side (#609).
+        if (sd == .null) {} else if (sd != .string or g.integer != 0) return error.BadArguments else side = std.meta.stringToEnum(@import("../view/groups.zig").Side, sd.string) orelse return error.BadArguments;
+    }
+    if (c.args.count() != 1 + @as(usize, @intFromBool(c.args.get("side") != null))) return error.BadArguments;
+    const why = try tabs.moveShownToGroup(v, @intCast(g.integer), side);
     if (c.author != Buffer.local) spec.keepKeys(v);
     return if (why) |w| try refused(c.arena, w) else null;
 }

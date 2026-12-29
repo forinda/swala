@@ -35,6 +35,12 @@ marked_binary: bool = false,
 looks_binary: bool = false,
 /// Shown as text though it's binary: Open Anyway (#396).
 shown_anyway: bool = false,
+/// Its file was deleted on disk (#567): the text kept, counted as
+/// unsaved, a save makes the file again.
+deleted: bool = false,
+/// The file's permissions as last read or written: a deleted file made
+/// again by a save gets them, not the default (#567 review).
+permissions: ?std.Io.File.Permissions = null,
 
 /// How much of a file's start is read to tell binary from text (git's
 /// `buffer_is_binary` reads as much).
@@ -114,6 +120,7 @@ pub fn openCounted(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, path: []
         .target = target,
         .editor = editor,
         .disk = .of(stat),
+        .permissions = stat.permissions,
         .saved = saved,
     };
 }
@@ -177,7 +184,9 @@ pub fn saveAs(d: *Document, path: []const u8) SaveError!void {
     d.path = owned;
     d.target = target;
     d.disk = .of(stat);
+    d.permissions = stat.permissions;
     d.saved = mark;
+    d.deleted = false; // there again (#606 review)
 }
 
 /// The file moved or renamed to `path` by swala (#531): the same file,
@@ -209,6 +218,7 @@ pub fn deinit(d: *Document) void {
 /// Whether the text differs from what was last saved (undoing back to
 /// it makes it the same again).
 pub fn modified(d: *Document) bool {
+    if (d.deleted) return true;
     const now = d.editor.buffer.mark(Buffer.local) catch return true;
     return !std.meta.eql(now, d.saved);
 }
@@ -257,14 +267,18 @@ pub const PendingSave = struct {
 /// then writes and syncs the text into a temp file beside it.
 pub fn prepareSave(d: *Document) SaveError!PendingSave {
     if (d.isUntitled()) return error.Untitled;
-    const stat = try d.dir.statFile(d.io, d.target, .{});
-    if (!std.meta.eql(Disk.of(stat), d.disk)) return error.ChangedOnDisk;
+    // Deleted on disk (#567): made again, unless something is there now.
+    const stat: ?std.Io.File.Stat = d.dir.statFile(d.io, d.target, .{}) catch |e| switch (e) {
+        error.FileNotFound => if (d.deleted) null else return e,
+        else => return e,
+    };
+    if (stat) |st| if (!std.meta.eql(Disk.of(st), d.disk)) return error.ChangedOnDisk;
     const b = &d.editor.buffer;
     b.endTyping(Buffer.local); // typing after the save is a new step
     const mark = try b.mark(Buffer.local);
     if (b.text.truncated()) return error.Truncated;
     return .{
-        .file = try b.text.write(d.io, d.dir, d.target, .{ .permissions = stat.permissions }),
+        .file = try b.text.write(d.io, d.dir, d.target, if (stat) |st| .{ .permissions = st.permissions } else .{ .permissions = d.permissions }),
         .mark = mark,
         .disk = d.disk,
     };
@@ -280,13 +294,17 @@ pub fn finishSave(d: *Document, p: *PendingSave) SaveError!void {
     // Reading the text to write it may have found its file cut short
     // (where reads fault: mapped.faults): the temp file holds NULs there.
     if (d.editor.buffer.text.truncated()) return error.Truncated;
-    const stat = try d.dir.statFile(d.io, d.target, .{});
-    if (!std.meta.eql(Disk.of(stat), p.disk)) return error.ChangedOnDisk;
+    if (d.dir.statFile(d.io, d.target, .{})) |stat| {
+        if (!std.meta.eql(Disk.of(stat), p.disk)) return error.ChangedOnDisk;
+    } else |e| if (e != error.FileNotFound or !d.deleted) return e;
     // The new file's stat comes from the save itself, before the rename:
     // nothing can fail after the file is replaced (but on Windows, see
     // `Rope.save`).
-    d.disk = .of(try p.file.replace(d.io));
+    const st = try p.file.replace(d.io);
+    d.disk = .of(st);
+    d.permissions = st.permissions;
     d.saved = p.mark;
+    d.deleted = false;
 }
 
 /// The text made the file's as it is on disk now (#421: a branch
@@ -307,6 +325,8 @@ pub fn reload(d: *Document) !void {
     defer d.gpa.free(text);
     try d.setText(text);
     d.disk = .of(stat);
+    d.permissions = stat.permissions;
+    d.deleted = false; // there again (#606 review)
     d.saved = try d.editor.buffer.mark(Buffer.local);
     try d.redoKind();
 }

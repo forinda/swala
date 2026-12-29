@@ -354,7 +354,7 @@ pub fn takeEvents(v: *View, f: *zui.Ui.Frame, click_id: zui.Id) !bool {
                     if (v.terminals.find.revealed and v.terminals.findOwns(f, f.targets[ei])) continue;
                     // Anywhere in the bottom panel (#369) but the
                     // terminal's grid (the shell's): it hides.
-                    if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen()) {
+                    if (@import("dock.zig").holdsKeys(v, f, ei) and f.targets[ei] != v.terminals.grid_id and !v.hoverOpen() and !@import("composer.zig").takesEscape(v, f.targets[ei])) {
                         @import("dock.zig").hide(v);
                         f.escape_taken = true;
                         f.focusAfter(click_id, ei);
@@ -636,7 +636,7 @@ pub fn act(v: *View, f: *zui.Ui.Frame, a: keymap.Action, k: zui.Event.Key, ei: u
         .open_project_search => if (v.hasProject()) {
             v.palette_open = false;
             // In the side bar (#488): the view in its place hidden.
-            v.hideSideViews();
+            @import("places.zig").clearFor(v, .search);
             try v.project.show(v.editor.gpa, v.editor);
             // What's typed after the shortcut goes to the query.
             f.focusAfter(ProjectPanel.queryId(f), ei);
@@ -736,35 +736,10 @@ pub fn openProjectFile(v: *View, f: *zui.Ui.Frame, rel: []const u8) !bool {
 /// View › Explorer (the `toggle_explorer` command): the side bar shown,
 /// the tree read again, or hidden.
 pub fn toggleExplorer(v: *View) Editor.Error!void {
-    if (!v.explorer.shown and !v.hasProject()) return;
-    // The Source Control view in its place: the explorer instead.
-    if (v.scm.shown) {
-        v.scm.shown = false;
-        if (v.explorer.shown) return;
-    }
-    // The Outline in its place: the explorer instead.
-    if (v.outline_shown) {
-        v.outline_shown = false;
-        v.debug_shown = false;
-        v.composer_shown = false;
-        if (v.explorer.shown) return;
-    }
-    // The Plugins view (#348) too.
-    if (v.plugins_shown) {
-        v.plugins_shown = false;
-        if (v.explorer.shown) return;
-    }
-    // The Run and Debug view (#326) too.
-    if (v.debug_shown) {
-        v.debug_shown = false;
-        v.composer_shown = false;
-        if (v.explorer.shown) return;
-    }
-    // Search (#488) too.
-    if (v.project.open) {
-        v.project.open = false;
-        if (v.explorer.shown) return;
-    }
+    // No folder: shown on its Open Folder page (`explorer_empty`).
+    // Another view in its side bar: the explorer instead (#497: only
+    // its own side bar's).
+    if (!v.explorer.shown) @import("places.zig").clearFor(v, .explorer);
     const io = if (v.project.background) |bg| bg.io else null;
     v.explorer.toggle(v.editor.gpa, io, v.project.root) catch return error.OutOfMemory;
 }
@@ -774,12 +749,6 @@ pub fn toggleExplorer(v: *View) Editor.Error!void {
 /// The explorer shown in the side bar (the views in its place hidden).
 pub fn showExplorer(v: *View) Editor.Error!bool {
     if (!v.hasProject()) return false;
-    v.scm.shown = false;
-    v.outline_shown = false;
-    v.debug_shown = false;
-    v.composer_shown = false;
-    v.plugins_shown = false;
-    v.project.open = false;
     if (!v.explorer.shown) try toggleExplorer(v);
     return v.explorer.shown;
 }
@@ -807,13 +776,7 @@ pub fn collapseExplorer(v: *View) Editor.Error!void {
 }
 
 pub fn focusExplorer(v: *View) Editor.Error!void {
-    if (!v.hasProject()) return;
-    v.scm.shown = false;
-    v.outline_shown = false;
-    v.debug_shown = false;
-    v.composer_shown = false;
-    v.plugins_shown = false;
-    v.project.open = false;
+    // No folder: its Open Folder page's button (#606 review).
     if (!v.explorer.shown) try toggleExplorer(v);
     v.explorer.focus_list = true;
 }
@@ -1170,7 +1133,7 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
         return;
     }
     if (!v.hasProject()) return;
-    v.hideSideViews();
+    @import("places.zig").clearFor(v, .source_control);
     v.scm.shown = true;
     v.scm.stale = true;
 }
@@ -1525,6 +1488,50 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("debugging.zig").buildPalette(v, f);
             return false;
         },
+        .move_view => {
+            const places = @import("places.zig");
+            var items: [places.order.len]zui.widgets.PaletteItem = undefined;
+            var ids: [places.order.len]places.ViewId = undefined;
+            var n: usize = 0;
+            // The Composer only while one is on.
+            for (places.order) |id| if (id != .composer or @import("composer.zig").available(v)) {
+                ids[n] = id;
+                items[n] = .{ .label = places.titleOf(id), .detail = places.placeTitle(places.placeOf(v, id)) };
+                n += 1;
+            };
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items[0..n], .{ .label = "Move View", .placeholder = "Select a view to move", .return_focus = v.palette_return }) orelse return false;
+            v.move_view_pick = ids[chosen];
+            // The places next, in the palette opened again.
+            v.palette_reopen = .move_view_place;
+            f.redrawIn(0);
+            return false;
+        },
+        .move_view_place => {
+            const places = @import("places.zig");
+            const id = v.move_view_pick orelse {
+                v.palette_open = false;
+                return false;
+            };
+            var to: [3]places.Place = undefined;
+            var items: [3]zui.widgets.PaletteItem = undefined;
+            var n: usize = 0;
+            var now: usize = 0;
+            for (std.enums.values(places.Place)) |p| if (places.allowed(id, p)) {
+                if (p == places.placeOf(v, id)) now = n;
+                to[n] = p;
+                items[n] = .{ .label = places.placeTitle(p), .detail = if (p == places.placeOf(v, id)) "Current" else "" };
+                n += 1;
+            };
+            const label = try std.fmt.allocPrint(f.arena, "Move {s} to", .{places.titleOf(id)});
+            const chosen = try zui.widgets.palette(f, view_mod.palette_src, &v.palette_open, v.editor.gpa, &v.palette_query, items[0..n], .{ .label = label, .placeholder = "Select where it goes", .return_focus = v.palette_return, .initial = now }) orelse return false;
+            v.move_view_pick = null;
+            // Moved next frame (`places.sync`), as the Move to… menu's: this
+            // frame built the view where it was already, and the side bars
+            // are built after the palette.
+            v.move_pending = .{ .view = id, .to = to[chosen] };
+            f.redrawIn(0);
+            return false;
+        },
         .profiles => {
             const ps = v.terminals.profiles;
             const items = try f.arena.alloc(zui.widgets.PaletteItem, ps.len);
@@ -1657,8 +1664,13 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // Each editor group's strip over its column (#188); a choice in
     // another's makes it the active one.
     const tabs_top = menu_rect.y + menu_rect.h;
-    const strips = try groups.columns(f, groups.count(v), .{ .x = area.x, .y = tabs_top, .w = area.w, .h = area.y - tabs_top });
-    for (strips, 0..) |strip, k| {
+    // Rows in columns (#609): each group's strip over its text.
+    v.strip_h = area.y - tabs_top;
+    const cs = try groups.cells(v, f, area, v.strip_h);
+    @memcpy(v.cells[0..cs.len], cs);
+    v.cells_len = cs.len;
+    for (cs, 0..) |cell, k| {
+        const strip = cell.strip;
         const was = v.group;
         groups.activate(v, k);
         try f.pushId(groups.scopeOf(v, k));
@@ -1688,7 +1700,10 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // The find bar, before the text is measured: what it runs (replace
     // all) shows in this frame.
     // Built hidden too: it slides out and gives the focus back.
-    if (try v.find_bar.build(f, .{ .x = area.x, .y = area.y + notice_h, .w = area.w, .h = area.h - notice_h }, v, click_id)) moved = true;
+    // Over the active group's text (#609): its row, its column.
+    const fb = if (v.group < v.cells_len) v.cells[v.group] else groups.Cell{ .strip = area, .body = area, .top = true, .last = true };
+    const fb_n = if (fb.top) notice_h else 0;
+    if (try v.find_bar.build(f, .{ .x = fb.body.x, .y = fb.body.y + fb_n, .w = fb.body.w, .h = @max(0, fb.body.h - fb_n) }, v, click_id)) moved = true;
     // A definition a language server answered opens.
     if (try v.takeFromServers(f, click_id)) {
         f.focus(click_id);
@@ -1739,19 +1754,13 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
                 }
             },
             .terminal => {},
+            .composer => try @import("composer.zig").build(v, f, body),
         }
         if (v.dock.tab != .plugin) v.plugin_panels.grid_id = .none;
-        // The menu's Split Terminal shows its bound keys.
-        var sb: [64]u8 = undefined;
-        v.terminals.split_keys = try f.arena.dupe(u8, v.keymap.shortcut(&sb, "split_terminal") orelse "");
-        try v.terminals.build(f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
-        if (v.terminals.menu_paste) {
-            v.terminals.menu_paste = false;
-            if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = if (v.terminals.current()) |t| t.number else null;
-        }
+        if (termHere(v)) try buildTerminal(v, f, if (v.dock.tab == .terminal) body else .{ .x = 0, .y = 0, .w = 0, .h = 0 });
     } else {
         v.plugin_panels.grid_id = .none;
-        try v.terminals.build(f, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, v.terminalFaces(), v.terminalSize() * f.scale);
+        if (termHere(v)) try buildTerminal(v, f, .{ .x = 0, .y = 0, .w = 0, .h = 0 });
     }
     // A panel hidden (its own close, Escape, the strip's Hide): the keys
     // back to the text.
@@ -1821,6 +1830,30 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     return moved;
 }
 
+/// Whether the dock builds the terminal this frame: it lives in the
+/// panel, or it shows nowhere (built in no room, its state kept). A
+/// side bar showing it builds it there (#497).
+fn termHere(v: *const View) bool {
+    return v.places.get(.terminal) == .panel or !v.terminals.shown;
+}
+
+/// The terminals in `rect` (none: hidden), once a frame, wherever the
+/// terminal lives; what its menu asked for done.
+pub fn buildTerminal(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
+    // The menu's Split Terminal shows its bound keys.
+    var sb: [64]u8 = undefined;
+    v.terminals.split_keys = try f.arena.dupe(u8, v.keymap.shortcut(&sb, "split_terminal") orelse "");
+    try v.terminals.build(f, rect, v.terminalFaces(), v.terminalSize() * f.scale);
+    if (v.terminals.menu_said) |said| {
+        v.terminals.menu_said = null;
+        _ = v.toasts.show(said, .{});
+    }
+    if (v.terminals.menu_paste) {
+        v.terminals.menu_paste = false;
+        if (try f.paste()) |text| v.terminals.paste(text) else v.terminal_paste = if (v.terminals.current()) |t| t.number else null;
+    }
+}
+
 /// The shown panel's name for its `tab_panel` node: "Terminal 1: zsh"
 /// for the terminal.
 fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
@@ -1830,6 +1863,7 @@ fn panelLabel(v: *View, buf: *[80]u8) []const u8 {
         .output => "Output",
         .debug_console => "Debug Console",
         .plugin => if (@import("dock.zig").pluginPos(v)) |i| v.plugin_panels.list[i].title else "Panel",
+        .composer => "Composer",
         .terminal => if (v.terminals.current()) |t| t: {
             var nb: [64]u8 = undefined;
             break :t std.fmt.bufPrint(buf, "Terminal {s}", .{t.label(&nb)}) catch "Terminal";
@@ -1845,41 +1879,19 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     var n: usize = 0;
     // The panel on the left (#495) comes before the editor, as drawn.
     const dock_first = v.dock.position == .left;
-    if (v.explorer.shown and v.explorer.list_id != .none) {
-        ids[n] = v.explorer.list_id;
-        n += 1;
-    }
-    // Search in the side bar's place (#488).
-    if (v.project.open) {
-        ids[n] = @import("../project_panel.zig").ProjectPanel.queryId(f);
-        n += 1;
-    }
-    // Source Control in the side bar's place (#489).
-    if (v.scm.shown and v.scm.list_id != .none) {
-        ids[n] = v.scm.list_id;
-        n += 1;
-    }
-    // The Run and Debug view in the side bar's place (#326 review).
-    if (v.debug_shown) if (v.debugging) |d| if (d.view.list_id != .none) {
-        ids[n] = d.view.list_id;
-        n += 1;
-    };
-    // The composer in the side bar's place (#514): its message box.
-    if (v.composer_shown) if (v.composer) |c| if (c.input_id != .none) {
-        ids[n] = c.input_id;
-        n += 1;
-    };
-    // The Plugins view in the side bar's place (#353 review).
-    if (v.plugins_shown and v.plugins_state.list_id != .none) {
-        ids[n] = v.plugins_state.list_id;
-        n += 1;
-    }
+    const places = @import("places.zig");
+    // The primary side bar's view, then (after the editor and panel)
+    // the secondary one's (#497).
+    if (places.inPlace(v, .primary)) |id| n = viewStops(v, f, id, &ids, n);
     if (dock_first) n = dockIds(v, &ids, n);
     // The editor: the diff's rows while it's in the text's place (#489).
     ids[n] = if (v.diff_view.shown and v.diff_view.listed) v.diff_view.list_id else text_id;
     n += 1;
     if (!dock_first) n = dockIds(v, &ids, n);
-    // The secondary side bar (#496): its Close button.
+    // The secondary side bar (#496): its view, then its Close button.
+    if (v.secondary.shown) if (places.inPlace(v, .secondary)) |id| {
+        n = viewStops(v, f, id, &ids, n);
+    };
     if (v.secondary.shown and v.secondary.close_id != .none) {
         ids[n] = v.secondary.close_id;
         n += 1;
@@ -1894,6 +1906,32 @@ pub fn nextRegion(v: *View, f: *const zui.Ui.Frame, text_id: zui.Id, at: zui.Id,
     const from = if (v.project.open and v.project.holds(at)) @import("../project_panel.zig").ProjectPanel.queryId(f) else at;
     const here = std.mem.indexOfScalar(zui.Id, ids[0..n], from) orelse std.mem.indexOfScalar(zui.Id, ids[0..n], editor).?; // elsewhere: as from the editor
     return ids[if (back) (here + n - 1) % n else (here + 1) % n];
+}
+
+/// Side view `id`'s stop: its main control (the terminal: each split).
+fn viewStops(v: *View, f: *const zui.Ui.Frame, id: @import("places.zig").ViewId, ids: []zui.Id, start: usize) usize {
+    var n = start;
+    const one: zui.Id = switch (id) {
+        .explorer => v.explorer.list_id,
+        .search => @import("../project_panel.zig").ProjectPanel.queryId(f),
+        .source_control => v.scm.list_id,
+        .run_and_debug => if (v.debugging) |d| d.view.list_id else .none,
+        .composer => if (v.composer) |c| c.input_id else .none,
+        .plugins => v.plugins_state.list_id,
+        .outline => .none,
+        .terminal => {
+            if (v.terminals.grid_id != .none) for (v.terminals.list.items) |t| if (t.id != .none and n < ids.len) {
+                ids[n] = t.id;
+                n += 1;
+            };
+            return n;
+        },
+    };
+    if (one != .none and n < ids.len) {
+        ids[n] = one;
+        n += 1;
+    }
+    return n;
 }
 
 /// The panel's stops (#369): its tabs, then the panel shown.
@@ -1911,9 +1949,15 @@ fn dockIds(v: *View, ids: []zui.Id, start: usize) usize {
         ids[n] = v.problems.list_id;
         n += 1;
     }
-    // Each split of the shown tab (#585), left to right.
-    if (v.terminals.grid_id != .none) for (v.terminals.list.items) |t| if (t.id != .none and n < ids.len) {
+    // Each split of the shown tab (#585), left to right; the terminal
+    // in a side bar is that bar's (#497).
+    if (v.places.get(.terminal) == .panel and v.terminals.grid_id != .none) for (v.terminals.list.items) |t| if (t.id != .none and n < ids.len) {
         ids[n] = t.id;
+        n += 1;
+    };
+    // The composer's box while its tab shows (#497 review).
+    if (v.dock.open and v.dock.tab == .composer) if (v.composer) |c| if (c.input_id != .none and n < ids.len) {
+        ids[n] = c.input_id;
         n += 1;
     };
     return n;

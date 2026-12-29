@@ -27,7 +27,7 @@
 //!   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
 //!   "language_servers": {                // by LSP language id (#46)
 //!     "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
-//!     "zig": null,                       // no zls (built in when on PATH)
+//!     "zig": null,                       // the zig plugin's zls off
 //!   },
 //! }
 //! ```
@@ -85,6 +85,8 @@ pub const Options = struct {
     diff_layout: DiffLayout = .unified,
     /// Where the panel is (`panel.position`, #495).
     panel_position: PanelPosition = .bottom,
+    /// Where each view lives (`layout.views`, #497).
+    views: ViewPlaces = view_places_default,
     /// Every remote fetched every 3 minutes while a repository's folder is
     /// open (`git.autofetch`, #451).
     git_autofetch: bool = false,
@@ -244,6 +246,44 @@ pub const Pipe = enum { off, user, agents };
 /// each other, or beside each other with bands joining each change.
 pub const DiffLayout = enum { unified, split, guided };
 
+/// The views that can move (#497): the side bars' and the terminal.
+pub const ViewId = enum { explorer, search, source_control, outline, run_and_debug, composer, plugins, terminal };
+/// Where a view lives: the side bar left of the editor, the one right
+/// of it, or the panel.
+pub const ViewPlace = enum { primary, secondary, panel };
+pub const ViewPlaces = std.EnumArray(ViewId, ViewPlace);
+/// Every side view on the left, the terminal in the panel.
+pub const view_places_default: ViewPlaces = .initDefault(.primary, .{ .terminal = .panel });
+
+/// Whether `id` may live at `p`: the panel takes the terminal and the
+/// composer only.
+// ponytail: the side views stay out of the panel and the panel's own
+// (Problems, Output, References, Debug Console, plugin panels) in it;
+// they share `ProblemsPanel`'s one open flag and tab, split per view
+// to let them out.
+pub fn viewAllowed(id: ViewId, p: ViewPlace) bool {
+    return p != .panel or id == .terminal or id == .composer;
+}
+
+/// `layout.views`' value over the defaults: null when it isn't an
+/// object; an entry naming no view, no place or one the view can't go
+/// to warned and left out.
+pub fn viewPlacesOf(value: std.json.Value, file: []const u8) ?ViewPlaces {
+    if (value != .object) return null;
+    var out = view_places_default;
+    var it = value.object.iterator();
+    while (it.next()) |e| {
+        const id = std.meta.stringToEnum(ViewId, e.key_ptr.*);
+        const p = if (e.value_ptr.* == .string) std.meta.stringToEnum(ViewPlace, e.value_ptr.string) else null;
+        if (id == null or p == null or !viewAllowed(id.?, p.?)) {
+            log.warn("{s}: layout.views: {s}: not a view and a place it can go (primary, secondary, panel); left out", .{ file, e.key_ptr.* });
+            continue;
+        }
+        out.set(id.?, p.?);
+    }
+    return out;
+}
+
 /// Where the panel (the dock) is laid out (#495).
 pub const PanelPosition = enum { bottom, left, right };
 
@@ -267,6 +307,7 @@ pub const From = struct {
     terminal_default_profile: ?layersMod.Kind = null,
     diff_layout: ?layersMod.Kind = null,
     panel_position: ?layersMod.Kind = null,
+    views: ?layersMod.Kind = null,
     /// Each of `Options.chrome_keys` (#533).
     chrome: [Options.chrome_keys.len]?layersMod.Kind = @splat(null),
 };
@@ -354,7 +395,7 @@ pub const LanguageServer = struct {
     /// The LSP language id (`zig`, `rust`, `typescript`): the key.
     language: []const u8,
     /// The program and its arguments; null turns the language's server
-    /// off (`"zig": null`: no built-in zls).
+    /// off (`"zig": null`: the zig plugin's zls off).
     command: ?[]const []const u8,
     /// The files it takes (as `file_types`' patterns: `.rs`, `Cargo.lock`);
     /// none: the files swala knows to be in `language`.
@@ -513,15 +554,16 @@ pub const Config = struct {
     /// writes into the user's config starts from these.
     plugins_off: []const []const u8 = &.{},
     plugins_on: []const []const u8 = &.{},
-    /// The zig plugin is off (disabled, or off by default and not
-    /// enabled): the built-in zls, its stand-in, off too.
-    zig_off: bool = false,
     /// The enabled plugins' composers (#513), the default first, then by
     /// plugin id.
     composers: []const ComposerOf = &.{},
     /// Plugins suggested for files swala can't color or has no server
     /// for (`plugins.suggest`, #217).
     suggest: bool = true,
+    /// Plugin servers with a pinned download fetched without asking
+    /// (`plugins.download_servers`, #599); false: the bar asks first.
+    /// Never a folder's.
+    download_servers: bool = true,
     /// The plugins indexes, `https` URLs (`plugins.sources`, #98): a
     /// higher layer's list replaces a lower one's.
     sources: []const []const u8 = &.{},
@@ -669,6 +711,11 @@ pub const Config = struct {
                     'p' => "not bottom, left or right",
                     else => "not true or false",
                 } });
+            } else if (std.mem.eql(u8, key, "layout.views")) {
+                if (viewPlacesOf(v, file)) |p| {
+                    c.options.views = p;
+                    c.from.views = c.kind;
+                } else log.warn("{s}: layout.views: not an object of views and places; left out", .{file});
             } else if (Options.chromeIndex(key) != null and std.mem.eql(u8, key, Options.chrome_keys[Options.chromeIndex(key).?][1])) {
                 if (c.options.set(key, v)) {
                     c.from.chrome[Options.chromeIndex(key).?] = c.kind;
@@ -707,6 +754,16 @@ pub const Config = struct {
                 }
                 var pit = v.object.iterator();
                 while (pit.next()) |pe| {
+                    if (std.mem.eql(u8, pe.key_ptr.*, "download_servers")) {
+                        // What swala fetches is the person's to decide, not a folder's.
+                        if (c.kind == .project)
+                            log.warn("{s}: plugins.download_servers: a folder can't set it; left out", .{file})
+                        else if (pe.value_ptr.* == .bool)
+                            c.download_servers = pe.value_ptr.bool
+                        else
+                            log.warn("{s}: plugins.download_servers: not true or false; left out", .{file});
+                        continue;
+                    }
                     if (std.mem.eql(u8, pe.key_ptr.*, "suggest")) {
                         if (pe.value_ptr.* == .bool) c.suggest = pe.value_ptr.bool else log.warn("{s}: plugins.suggest: not true or false; left out", .{file});
                         continue;
@@ -1013,8 +1070,7 @@ pub const Config = struct {
 
     /// `merge` by language, a server set with only a `binary` (#151)
     /// or `settings` (#537) laid over the one below it (settings merged
-    /// key by key, the layer's winning); one naming no program left out
-    /// (but Zig's: the built-in zls).
+    /// key by key, the layer's winning); one naming no program left out.
     fn mergeServers(a: std.mem.Allocator, below: []const LanguageServer, over: []const LanguageServer, file: []const u8) error{OutOfMemory}![]const LanguageServer {
         const laid = try a.dupe(LanguageServer, over);
         for (laid) |*o| if (o.command == null and o.pick == null and (o.binary != null or o.settings != null)) for (below) |old| {
@@ -1034,7 +1090,7 @@ pub const Config = struct {
         const all = try merge(LanguageServer, "language", a, below, laid);
         var out: std.ArrayList(LanguageServer) = try .initCapacity(a, all.len);
         for (all) |ls| {
-            if (ls.command == null and ls.pick == null) if (ls.binary) |b| if (b.path == null and !std.mem.eql(u8, ls.language, "zig")) {
+            if (ls.command == null and ls.pick == null) if (ls.binary) |b| if (b.path == null) {
                 log.warn("{s}: language_servers.{s}.binary: no path, and no server set below to run; left out", .{ file, ls.language });
                 continue;
             };
@@ -1426,7 +1482,6 @@ pub const Config = struct {
         var owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         var type_owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         for (set.plugins) |*p| {
-            if (std.mem.eql(u8, p.id, "zig")) c.zig_off = off(p, disabled, enabled_ids);
             if (off(p, disabled, enabled_ids)) continue;
             for (p.composers) |*one| {
                 const at = if (one.default) defaults: {
@@ -1646,7 +1701,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1660,7 +1715,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2269,21 +2324,6 @@ test "plugins.enabled (#513): a folder's own lists, trusted or not, don't turn a
     }
 }
 
-test "plugins.enabled (#522 review): a zig plugin off by default and not enabled marks the built-in zls off; enabled, not" {
-    var set = try testManifests(&.{
-        .{ "zig", "{ \"schema\": 1, \"id\": \"zig\", \"name\": \"Zig\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"off_by_default\": true }" },
-    });
-    defer set.deinit();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var off_ = try loadTest(&tmp, "{}", "{}", &set);
-    defer off_.deinit();
-    try testing.expect(off_.zig_off);
-    var on = try loadTest(&tmp, "{}", "{ \"plugins\": { \"enabled\": [\"zig\"] } }", &set);
-    defer on.deinit();
-    try testing.expect(!on.zig_off);
-}
-
 test "plugins.suggest turns suggestions off; on by default (#217)" {
     var set = try testPlugins(&.{rust_plugin});
     defer set.deinit();
@@ -2593,13 +2633,10 @@ test "binary: a server's program, arguments and variables; a layer's binary alon
     try testing.expectEqual(2, b.env.len);
     try testing.expect(b.ignore_system_path);
     try testing.expectEqual(.project, b.from);
-    // A binary without a path names no program: kept for a server it
-    // can lay over (zig's built in zls), else left out.
-    try testing.expectEqual(2, c.language_servers.len);
-    for (c.language_servers) |ls| {
-        try testing.expect(!std.mem.eql(u8, ls.language, "bad"));
-        if (std.mem.eql(u8, ls.language, "zig")) try testing.expectEqualStrings("ZLS", ls.binary.?.env[0].name);
-    }
+    // A binary without a path names no program: left out with no server
+    // below to lay over, Zig's too (#612: no zls built in).
+    try testing.expectEqual(1, c.language_servers.len);
+    try testing.expectEqualStrings("rust", c.language_servers[0].language);
 }
 
 test "language_servers (#537): a layer's settings alone laid over the server below it, merged key by key; nothing below, left out; an untrusted folder's gated" {
@@ -2897,6 +2934,7 @@ test "git.autofetch (#451): a bool, off by default" {
 test "set_option's names (its schema lists Options' fields): each one known to Options.set" {
     for (std.meta.fieldNames(Options)) |name| {
         if (std.mem.eql(u8, name, "chrome")) continue; // named by its switches (#533)
+        if (std.mem.eql(u8, name, "views")) continue; // move_view sets them (#497)
         var o: Options = .{};
         o.set(name, .null) catch |e| try std.testing.expect(e != error.UnknownOption);
     }
@@ -2999,4 +3037,45 @@ test "the window's pieces (#533): each a bool, shown by default, where it came f
     try std.testing.expectError(error.BadValue, o.set("menu_bar", .{ .integer = 1 }));
     // The field name isn't config.json's key for a dotted one.
     try std.testing.expect(!isGated("layout.title_buttons"));
+}
+
+test "plugins.download_servers (#599): true by default; the user's false; a folder's, trusted or not, left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator, "{}", "built in");
+    defer c.deinit();
+    try testing.expect(c.download_servers);
+    try c.apply(testing.allocator, "{ \"plugins\": { \"download_servers\": false } }", "user");
+    try testing.expect(!c.download_servers);
+    try c.apply(testing.allocator, "{ \"plugins\": { \"download_servers\": 3 } }", "user");
+    try testing.expect(!c.download_servers);
+    c.kind = .project;
+    try c.apply(testing.allocator, "{ \"plugins\": { \"download_servers\": true } }", "project");
+    try testing.expect(!c.download_servers);
+}
+
+test "layout.views (#497): each view's place over the defaults; what isn't one left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"layout.views\": { \"search\": \"secondary\", \"terminal\": \"primary\", \"composer\": \"panel\" } }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(ViewPlace.secondary, c.options.views.get(.search));
+    try std.testing.expectEqual(ViewPlace.primary, c.options.views.get(.terminal));
+    try std.testing.expectEqual(ViewPlace.panel, c.options.views.get(.composer));
+    try std.testing.expectEqual(ViewPlace.primary, c.options.views.get(.explorer));
+    try std.testing.expect(c.from.views != null);
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    for ([_][]const u8{
+        "{ \"layout.views\": { \"explorer\": \"panel\" } }",
+        "{ \"layout.views\": { \"nope\": \"primary\" } }",
+        "{ \"layout.views\": { \"search\": \"left\" } }",
+        "{ \"layout.views\": { \"search\": { \"a\": 1 } } }",
+        "{ \"layout.views\": 3 }",
+    }) |text| {
+        var d = try Config.parse(gpa, text, "config.json");
+        defer d.deinit();
+        for (std.enums.values(ViewId)) |id| try std.testing.expectEqual(view_places_default.get(id), d.options.views.get(id));
+    }
 }

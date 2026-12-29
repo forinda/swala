@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The language servers swala runs (#46): one per language that has a
-//! file open and a server set (`language_servers` in config.json; Zig's
-//! `zls` built in when it's on PATH), each a `Client.zig`. Per frame,
+//! file open and a server set (`language_servers` in config.json, a
+//! plugin's; none built in, #612), each a `Client.zig`. Per frame,
 //! `poll` (before the view) takes what the servers sent: diagnostics
 //! become decorations (#2) of the source `lsp:<language>`, a definition
 //! opens its file and selects it, a hover's text is kept for the view;
@@ -25,6 +25,9 @@ const std = @import("std");
 const env_probe = @import("../env_probe.zig");
 const tool_path = @import("../tool_path.zig");
 const builtin = @import("builtin");
+/// zui watches fds here, handles on Windows (z-ui#1064), where language
+/// servers don't run.
+const posix_fds = builtin.os.tag != .windows;
 const zui = @import("zui");
 const Client = @import("Client.zig");
 const position = @import("position.zig");
@@ -70,8 +73,6 @@ notice: ?Notice = null,
 notice_buf: [512]u8 = undefined,
 /// Where a definition reply goes: the view opens `path` and selects.
 jump: ?Jump = null,
-/// The built-in zls was looked for and isn't there: said once.
-zls_missing: bool = false,
 /// Programs said not installed this run, by a hash of their name: a
 /// restart (a plugin turned on or off, settings changed) doesn't say
 /// them again. ponytail: at most 32; past that, said again.
@@ -328,8 +329,6 @@ pub const Server = struct {
     add_on: ?[]u8 = null,
     /// Owned.
     argv: [][]u8,
-    /// `zig → zls` with no setting: a missing zls is no error.
-    builtin: bool,
     /// How to install its program (#212); owned, empty for none.
     install_hint: []u8 = &.{},
     /// Not installed, its notice waiting for another's to be shown: tried
@@ -342,6 +341,9 @@ pub const Server = struct {
     /// `declined`: "Not now", for the run.
     wants_download: bool = false,
     declined: bool = false,
+    /// Its own copy runs, but its plugin pins another version (#603): the
+    /// window offers it, downloaded beside the one running.
+    wants_update: bool = false,
     /// Its own copy is there but no Node runs it (#259): the window
     /// offers swala's own (`runtime.node`).
     runtime: ?runtime_.Kind = null,
@@ -374,6 +376,10 @@ pub const Server = struct {
     /// plugin's own program, beside which the packages they name must be,
     /// whichever program runs; owned.
     untrusted: ?[]u8 = null,
+    /// The version folder its settings' packages (`${download:…}`) were
+    /// filled from: marked in use with its program's (#606 review: a
+    /// `binary.path` elsewhere keeps them all the same); owned.
+    packages_in: ?[]u8 = null,
     client: Client,
     docs: std.ArrayList(Entry) = .empty,
     /// The fds watched in `Sources`, to unwatch once they're closed.
@@ -460,7 +466,6 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     s.inlay = null;
     s.inlay_for = null;
     s.format = null;
-    s.zls_missing = false;
     s.forgetNode();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
@@ -540,9 +545,11 @@ fn closeOn(s: *Servers, sv: *Server, doc: *Document) void {
 /// out.
 fn stopServer(s: *Servers, sv: *Server, sources: ?*zui.Sources, ms: u32) void {
     if (sources) |src| {
-        if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
-        if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
-        if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
+        if (comptime posix_fds) {
+            if (sv.watched_from >= 0) src.unwatchFd(sv.watched_from);
+            if (sv.watched_to >= 0) src.unwatchFd(sv.watched_to);
+            if (sv.watched_err >= 0) src.unwatchFd(sv.watched_err);
+        }
         if (sv.timer) |t| src.removeTimer(t);
     }
     for (sv.docs.items) |*e| {
@@ -565,6 +572,7 @@ fn freeServer(s: *Servers, sv: *Server) void {
     freeVars(s.gpa, sv.tool.env);
     for (sv.argv) |a| s.gpa.free(a);
     s.gpa.free(sv.argv);
+    if (sv.packages_in) |p| s.gpa.free(p);
     if (sv.init_options) |*o| o.deinit();
     s.gpa.free(sv.language);
     s.gpa.free(sv.source);
@@ -597,7 +605,7 @@ pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         s.start(sv);
     };
     var heard: std.ArrayList(Client.Heard) = .empty;
-    for (f.fds) |fd| for (s.servers.items) |sv| {
+    if (comptime posix_fds) for (f.fds) |fd| for (s.servers.items) |sv| {
         if (fd.fd == sv.watched_from and sv.client.state != .dead) {
             heard.clearRetainingCapacity();
             try sv.client.readable(f.arena, &heard);
@@ -975,7 +983,7 @@ pub fn filesChanged(s: *Servers, created: []const []const u8, changed: []const [
 /// A server whose program its plugin can download, not declined (#99):
 /// the window offers it.
 pub fn offer(s: *Servers) ?*Server {
-    for (s.servers.items) |sv| if ((sv.wants_download or sv.wants_runtime) and !sv.declined) return sv;
+    for (s.servers.items) |sv| if ((sv.wants_download or sv.wants_runtime or sv.wants_update) and !sv.declined) return sv;
     return null;
 }
 
@@ -1068,6 +1076,28 @@ pub fn installed(s: *Servers, sv: *Server) bool {
         s.start(x);
     };
     return sv.client.state != .dead or sv.waiting;
+}
+
+/// `sv` and every server waiting for the same program (#603) pointed at
+/// `program` (a catalog's build, installed where it wasn't known before).
+pub fn pointAt(s: *Servers, sv: *Server, program: []const u8) error{OutOfMemory}!void {
+    const was = try s.gpa.dupe(u8, sv.untrusted orelse sv.argv[0]);
+    defer s.gpa.free(was);
+    for (s.servers.items) |x| if (x == sv or std.mem.eql(u8, x.untrusted orelse x.argv[0], was)) {
+        const new = try s.gpa.dupe(u8, program);
+        if (x.untrusted) |u| {
+            if (std.mem.eql(u8, x.argv[0], u)) {
+                const again = try s.gpa.dupe(u8, program);
+                s.gpa.free(x.argv[0]);
+                x.argv[0] = again;
+            }
+            s.gpa.free(u);
+            x.untrusted = new;
+        } else {
+            s.gpa.free(x.argv[0]);
+            x.argv[0] = new;
+        }
+    };
 }
 
 /// Whether `path` is a regular file: a place a server names is opened
@@ -1360,15 +1390,18 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     // #359: `${download:<name>}` the folder of a package the download
     // brings, beside the program it puts in place: the command's, never
     // `binary.path`'s (#379 review: the packages stay where it put them).
+    var packages_in: ?[]u8 = null;
+    errdefer if (packages_in) |p| s.gpa.free(p);
     if (init_options) |*o| if (set.download) |d| if (d.with.len > 0 and set.command.len > 0) {
         const program = set.command[0];
         try download.fillPackages(o.arena.allocator(), &o.value, std.fs.path.dirname(program) orelse ".", std.fs.path.basename(program), d.with);
+        if (std.fs.path.isAbsolute(program)) packages_in = try s.gpa.dupe(u8, std.fs.path.dirname(program).?);
     };
     const hint = try s.gpa.dupe(u8, set.install_hint);
     errdefer s.gpa.free(hint);
     const dl: ?Download = if (set.download) |d| try download.copy(s.gpa, d) else null;
     errdefer if (dl) |d| download.free(s.gpa, d);
-    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .builtin = set.builtin, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .json_schemas = set.json_schemas, .client = .init(s.gpa), .tool = .{
+    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .json_schemas = set.json_schemas, .packages_in = packages_in, .client = .init(s.gpa), .tool = .{
         .env = vars,
         .explicit = b.path != null,
         .ignore_system_path = b.ignore_system_path,
@@ -1398,9 +1431,7 @@ pub fn reconfigure(s: *Servers, sources: ?*zui.Sources) error{OutOfMemory}!void 
         const entry = for (s.config.language_servers) |ls| {
             if (std.mem.eql(u8, ls.language, sv.language)) break ls;
         } else null;
-        // The built-in zls (no entry for zig): still one while nothing
-        // sets zig and its plugin isn't off.
-        const now = if (entry) |ls| setOf(ls) else if (sv.builtin and !Config.contains(s.config.disabled, "zig") and !s.config.zig_off) Set{ .language = "zig", .command = zls, .builtin = true } else null;
+        const now = if (entry) |ls| setOf(ls) else null;
         if (now == null or try startHash(s.gpa, now.?) != sv.start_hash) return s.restart(sources);
     };
     var i: usize = 0;
@@ -1478,6 +1509,24 @@ fn copyValue(gpa: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!std.j
     };
 }
 
+/// `sv`'s program moved to its install's `current` version, when that's
+/// another one there. ponytail: not with packages (`with`): their
+/// settings were filled from the old version's folder; those switch at
+/// swala's next start.
+fn followCurrent(s: *Servers, sv: *Server) void {
+    const prog = sv.argv[0];
+    if (!std.fs.path.isAbsolute(prog)) return;
+    const ver = std.fs.path.dirname(prog) orelse return;
+    const home = std.fs.path.dirname(ver) orelse return;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const now = installs.program(&buf, s.files.io, home, std.fs.path.basename(prog), null) catch return;
+    if (std.mem.eql(u8, now, prog) or std.mem.endsWith(u8, std.fs.path.dirname(now) orelse "", "/.none")) return;
+    if (!s.regularFile(now)) return;
+    const copy = s.gpa.dupe(u8, now) catch return;
+    s.gpa.free(sv.argv[0]);
+    sv.argv[0] = copy;
+}
+
 fn start(s: *Servers, sv: *Server) void {
     if (sv.gave_up or sv.client.state != .dead) return;
     if (s.hold) {
@@ -1511,6 +1560,9 @@ fn start(s: *Servers, sv: *Server) void {
         sv.gave_up = true;
         return;
     };
+    // #603 (#606 review): a version committed since its command was
+    // made (an update beside the one that ran) is what this start runs.
+    if (sv.download) |d| if (d.with.len == 0 and sv.untrusted == null and sv.tool.bundled and !sv.tool.explicit) s.followCurrent(sv);
     const own = sv.untrusted orelse sv.argv[0];
     if (sv.download) |d| if (d.with.len > 0 and std.fs.path.isAbsolute(own) and (sv.untrusted != null or sv.tool.bundled and !sv.tool.explicit and s.regularFile(sv.argv[0]) and !s.onPath(sv))) {
         var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1552,13 +1604,7 @@ fn start(s: *Servers, sv: *Server) void {
             sv.gave_up = true;
             return;
         },
-        error.NotFound => if (sv.builtin) {
-            // Not installed: nothing to say but once, at info.
-            if (!s.zls_missing) log.info("{s}: not found on PATH; no language server for {s} files", .{ sv.argv[0], sv.language });
-            s.zls_missing = true;
-            sv.gave_up = true;
-            return;
-        } else if (sv.download != null and sv.tool.bundled) {
+        error.NotFound => if (sv.download != null and sv.tool.bundled) {
             // Its plugin downloads it (#99): the window offers to.
             log.info("{s}: not found; its plugin can download it", .{sv.argv[0]});
             sv.wants_download = true;
@@ -1598,6 +1644,37 @@ fn start(s: *Servers, sv: *Server) void {
     // Mourned when dead, gone at once (EPIPE on `initialize`) too.
     sv.mourned = false;
     if (sv.client.state != .dead) log.info("{s}: started for {s} files", .{ sv.argv[0], sv.language });
+    if (sv.client.state != .dead) s.noteVersion(sv);
+}
+
+/// #603: a downloaded server running from its version folder marks it in
+/// use (kept while it runs), and is offered the version its plugin pins
+/// when that's another.
+/// Whether `dir` is a version folder of an install: its home has a
+/// `current` that reads.
+fn versionFolder(io: std.Io, dir: []const u8) bool {
+    if (!installs.validName(std.fs.path.basename(dir))) return false;
+    var home = std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(dir) orelse return false, .{}) catch return false;
+    defer home.close(io);
+    var cb: [128]u8 = undefined;
+    return installs.readCurrent(io, home, &cb) != null;
+}
+
+fn noteVersion(s: *Servers, sv: *Server) void {
+    const d = sv.download orelse return;
+    const io = s.files.io;
+    // The packages its settings name, wherever its program is
+    // (`binary.path`'s too, #606 review).
+    if (sv.packages_in) |p| if (versionFolder(io, p)) installs.markInUseWith(io, p, installs.ownPid(), @import("../syntax/crash.zig").procAlive);
+    if (!sv.tool.bundled or !std.fs.path.isAbsolute(sv.argv[0])) return;
+    const dir = std.fs.path.dirname(sv.argv[0]) orelse return;
+    // A program in a version folder of an install, `current` or not: one
+    // another swala moved `current` past still runs here (#606 review).
+    if (!versionFolder(io, dir)) return;
+    installs.markInUseWith(io, dir, installs.ownPid(), @import("../syntax/crash.zig").procAlive);
+    if (d.catalog != null) return;
+    var vb: [installs.max_name]u8 = undefined;
+    sv.wants_update = !std.mem.eql(u8, std.fs.path.basename(dir), installs.versionName(&vb, d));
 }
 
 /// The server for a file, as the status bar shows it (#151).
@@ -1711,6 +1788,7 @@ fn watch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
 /// still read each frame, it only wakes no frame then). A watch that
 /// failed isn't recorded, so the next frame tries again.
 fn watchIn(sources: *zui.Sources, sv: *Server) void {
+    if (comptime !posix_fds) return;
     if (sv.client.state == .dead) return;
     if (sv.watched_from != sv.client.from) {
         if (sources.watchFd(sv.client.from, .{ .readable = true })) |_| {
@@ -1745,11 +1823,11 @@ fn watchIn(sources: *zui.Sources, sv: *Server) void {
 
 fn unwatch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     _ = s;
-    if (f.sources) |sources| {
+    if (comptime posix_fds) if (f.sources) |sources| {
         if (sv.watched_from >= 0) sources.unwatchFd(sv.watched_from);
         if (sv.watched_to >= 0) sources.unwatchFd(sv.watched_to);
         if (sv.watched_err >= 0) sources.unwatchFd(sv.watched_err);
-    }
+    };
     sv.watched_from = -1;
     sv.watched_to = -1;
     sv.watched_err = -1;
@@ -2500,7 +2578,6 @@ pub const Set = struct {
     language: []const u8,
     /// The command as set; empty when `binary.path` names the program.
     command: []const []const u8,
-    builtin: bool = false,
     settings: ?std.json.Value = null,
     binary: ?Binary = null,
     /// `command[0]` is a plugin's own copy.
@@ -2533,6 +2610,7 @@ pub const Set = struct {
 };
 
 const Binary = @import("../config.zig").Binary;
+const installs = @import("installs.zig");
 const runtime_ = @import("runtime.zig");
 pub const Download = @import("download.zig").Download;
 const output_ = @import("../output.zig");
@@ -2576,11 +2654,9 @@ fn copyVars(gpa: std.mem.Allocator, vars: []const env_probe.Var) error{OutOfMemo
     return out;
 }
 
-const zls: []const []const u8 = &.{"zls"};
-
-/// The server set for `o`: the first in config.json whose `file_types`
-/// take its name, or, without `file_types`, whose language is `o`'s;
-/// then Zig's zls, unless config.json names "zig" (null turns it off).
+/// The server set for `o`: the first in config.json (or a plugin's)
+/// whose `file_types` take its name, or, without `file_types`, whose
+/// language is `o`'s; none built in (#612).
 pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
     const base = std.fs.path.basename(o.doc.path);
     for (config.language_servers) |ls| {
@@ -2592,22 +2668,16 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
         if (!hit) continue;
         return setOf(ls);
     }
-    for (config.language_servers) |ls| if (std.mem.eql(u8, ls.language, "zig")) return null;
-    // The zig plugin turned off: its zls too, this being its stand-in.
-    if (Config.contains(config.disabled, "zig") or config.zig_off) return null;
-    const l = o.language orelse return null;
-    if (!std.mem.eql(u8, l.names[0], "zig")) return null;
-    return .{ .language = "zig", .command = zls, .builtin = true };
+    return null;
 }
 
 /// The server `ls` sets, as `setFor` starts it.
 fn setOf(ls: @import("../config.zig").LanguageServer) ?Set {
     {
         const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
-        // A binary alone: Zig's built-in zls run its way, else its path.
-        const zig_builtin = ls.command == null and b.path == null and std.mem.eql(u8, ls.language, "zig");
-        const command = ls.command orelse if (zig_builtin) zls else if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .builtin = zig_builtin, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
+        // A binary alone: its path.
+        const command = ls.command orelse if (b.path != null) &.{} else return null;
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
     }
 }
 
@@ -2692,6 +2762,22 @@ const fake = @import("test_server.zig");
 
 /// Servers over files in a temporary folder, a fake server for each
 /// launch, frames built by hand with what the fake made ready.
+/// A Zig server as the zig plugin gives one (#612: none built in).
+const zls_config = "{\"language_servers\":{\"zig\":{\"command\":[\"zls\"]}}}";
+
+test "no built-in server (#612): a Zig file without the zig plugin starts none and says nothing" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init("{}");
+    defer r.deinit();
+    const o = try r.open("a.zig", "const a = 1;\n");
+    for (0..61) |_| try r.frame(1000);
+    try testing.expectEqual(0, r.f.launches);
+    try testing.expectEqual(0, r.s.servers.items.len);
+    try testing.expect(r.s.notice == null);
+    try testing.expect(setFor(&r.config, o) == null);
+}
+
 const Rig = struct {
     tmp: std.testing.TmpDir,
     config: Config,
@@ -2817,10 +2903,10 @@ fn only(d: *const decoration.Decorations, source: []const u8) []const decoration
     return &.{};
 }
 
-test "a Zig file starts zls (built in); didOpen waits for initialized; diagnostics become decorations that follow edits" {
+test "a Zig file starts zls; didOpen waits for initialized; diagnostics become decorations that follow edits" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "const a = 1\nconst b = 2;\n");
     try r.frame(0);
@@ -2856,7 +2942,7 @@ test "a Zig file starts zls (built in); didOpen waits for initialized; diagnosti
 test "Save As: the server closes the old file and opens the new one" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "x\n");
     try r.frame(0);
@@ -2871,7 +2957,7 @@ test "Save As: the server closes the old file and opens the new one" {
 test "asked before the server is ready: said it's starting; with none set, said so" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "x\n");
     try r.frame(0);
@@ -2889,7 +2975,7 @@ test "a crash clears the server's decorations and restarts it with back-off; fiv
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "x\n");
     try o.doc.editor.decorations.set(&o.doc.editor.buffer, "agent", &.{.{ .from = 0, .to = 1 }});
@@ -2929,7 +3015,7 @@ test "a crash clears the server's decorations and restarts it with back-off; fiv
 test "a server gone before it read initialize (EPIPE) is restarted too" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     r.f.gone_at_start = true;
     _ = try r.open("a.zig", "x\n");
@@ -2943,7 +3029,7 @@ test "a server gone before it read initialize (EPIPE) is restarted too" {
 test "a server that runs three minutes starts its count of deaths again" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     _ = try r.open("a.zig", "x\n");
     try r.frame(0);
@@ -2958,14 +3044,8 @@ test "a server that runs three minutes starts its count of deaths again" {
     try testing.expectEqual(7, r.f.launches);
 }
 
-test "config (#298 review): the zig plugin disabled turns the built-in zls off too; a server set for Zig still runs" {
+test "config (#298 review): the zig plugin disabled, a server set for Zig still runs" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
-    var r: Rig = undefined;
-    try r.init("{\"plugins\":{\"disabled\":[\"zig\"]}}");
-    defer r.deinit();
-    _ = try r.open("a.zig", "x");
-    try r.frame(0);
-    try testing.expectEqual(0, r.f.launches);
     var o: Rig = undefined;
     try o.init("{\"plugins\":{\"disabled\":[\"zig\"]},\"language_servers\":{\"zig\":{\"command\":[\"my-zls\"]}}}");
     defer o.deinit();
@@ -2974,25 +3054,15 @@ test "config (#298 review): the zig plugin disabled turns the built-in zls off t
     try testing.expectEqual(1, o.f.launches);
 }
 
-test "config (#522 review): the zig plugin off by default and not enabled turns the built-in zls off too" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
-    var r: Rig = undefined;
-    try r.init("{}");
-    defer r.deinit();
-    r.config.zig_off = true; // what `applyPlugins` sets for such a zig plugin
-    _ = try r.open("a.zig", "x");
-    try r.frame(0);
-    try testing.expectEqual(0, r.f.launches);
-}
-
-test "config: a server for other files by file_types, \"zig\": null turns zls off, a missing binary is a death" {
+test "config: a server for other files by file_types, \"zig\": null over one turns it off, a missing binary is a death" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{\"language_servers\":{\"zig\":null,\"rust\":{\"command\":[\"rust-analyzer\"],\"file_types\":[\".rs\"]}}}");
+    try r.init("{\"language_servers\":{\"zig\":{\"command\":[\"zls\"]},\"rust\":{\"command\":[\"rust-analyzer\"],\"file_types\":[\".rs\"]}}}");
     defer r.deinit();
+    try r.config.apply(testing.allocator, "{\"language_servers\":{\"zig\":null}}", "user");
     _ = try r.open("a.zig", "x");
     try r.frame(0);
     try testing.expectEqual(0, r.f.launches);
@@ -3020,15 +3090,6 @@ test "config: a server for other files by file_types, \"zig\": null turns zls of
     try m.frame(1000);
     try m.frame(2000);
     try testing.expectEqual(3, m.s.servers.items[0].deaths_len);
-    // The built-in zls missing: said once, never tried again.
-    var z: Rig = undefined;
-    try z.init("{}");
-    defer z.deinit();
-    z.f.fail = error.NotFound;
-    _ = try z.open("a.zig", "x");
-    try z.frame(0);
-    try z.frame(60_000);
-    try testing.expect(z.s.zls_missing and z.s.servers.items[0].gave_up);
 }
 
 test "a plugin's server not installed (#212): its install hint said once, not tried again" {
@@ -3140,7 +3201,7 @@ test "a folder switch (#182): a server held, or not, starts with the new folder'
 test "a file over the size limit isn't sent" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const big = try testing.allocator.alloc(u8, max_file + 1);
     defer testing.allocator.free(big);
@@ -3154,7 +3215,7 @@ test "a file over the size limit isn't sent" {
 test "typed, then asked for the definition in one frame: the change goes first, the position in the new text" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "foo\n");
     try r.frame(0);
@@ -3179,7 +3240,7 @@ test "edited while a definition is pending: no jump, and the request is cancelle
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "foo\n");
     _ = try r.open("b.zig", "pub fn foo() void {}\n");
@@ -3230,7 +3291,7 @@ test "edited while a definition is pending: no jump, and the request is cancelle
 test "hover: replies out of order, a newer question makes the older reply unused; the text is for the text asked" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "const abc = 1;\n");
     try r.frame(0);
@@ -3260,7 +3321,7 @@ test "hover: replies out of order, a newer question makes the older reply unused
 test "completion (#226): an older answer unused; ranges follow typing since; triggers" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "std.");
     try r.frame(0);
@@ -3300,7 +3361,7 @@ fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) 
     doc.editor.decorations = d.*;
     doc.target = "/p/a.zig";
     doc.path = "a.zig";
-    var sv: Server = .{ .language = @constCast("zig"), .argv = &.{}, .builtin = false, .source = @constCast("lsp:zig"), .inlay_source = @constCast("inlay:zig"), .client = c };
+    var sv: Server = .{ .language = @constCast("zig"), .argv = &.{}, .source = @constCast("lsp:zig"), .inlay_source = @constCast("inlay:zig"), .client = c };
     defer sv.docs.deinit(gpa);
     var mirror = b.snapshot();
     defer mirror.deinit();
@@ -3327,7 +3388,7 @@ test "out of memory anywhere while mapping diagnostics: an error, nothing leaked
 test "a new root (Open Folder): the servers stop, their decorations go, and they start again for the new folder" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "foo\n");
     try r.frame(0);
@@ -3348,7 +3409,7 @@ test "a new root (Open Folder): the servers stop, their decorations go, and they
 test "a file closed (its tab): didClose sent, a definition asked about it dropped, not opened again" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("a.zig", "foo\n");
     try r.frame(0);
@@ -3368,7 +3429,7 @@ test "a file closed (its tab): didClose sent, a definition asked about it droppe
 test "held while the environment is read (#150): a server starts only once released, then as usual" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     r.s.hold = true;
     _ = try r.open("a.zig", "const a = 1;\n");
@@ -3461,11 +3522,11 @@ test "binary (#151): a path that isn't a program is said in the window and not s
     try testing.expect(r.s.servers.items[0].gave_up);
 }
 
-test "binary (#151): one for Zig alone runs the built-in zls its way" {
+test "binary (#151, #612): one with the zig plugin's zls runs it its way" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(
-        \\{ "language_servers": { "zig": { "binary": { "args": ["--enable-debug-log"] } } } }
+        \\{ "language_servers": { "zig": { "command": ["zls"], "binary": { "args": ["--enable-debug-log"] } } } }
     );
     defer r.deinit();
     _ = try r.open("a.zig", "const a = 1;\n");
@@ -3473,7 +3534,6 @@ test "binary (#151): one for Zig alone runs the built-in zls its way" {
     const sv = r.s.servers.items[0];
     try testing.expectEqualStrings("zls", sv.argv[0]);
     try testing.expectEqualStrings("--enable-debug-log", sv.argv[1]);
-    try testing.expect(sv.builtin);
 }
 
 test "binary (#151): the status bar's item: the program run, its state, the layer that set it and its variables" {
@@ -3515,7 +3575,7 @@ fn idOf(r: *Rig, method: []const u8) !i64 {
 test "find references: places across files, by file then place; an open file's line kept" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\nconst x = foo;\n");
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = "_ = foo;\n" });
@@ -3550,7 +3610,7 @@ test "find references: places across files, by file then place; an open file's l
 test "find references (#298 review): an empty or refused answer, or a new folder, leaves no old places listed" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\n");
     try r.frame(0);
@@ -3587,7 +3647,7 @@ test "inlay hints (#298 review): a server that died and came back is asked again
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const x = f();\n");
     try r.frame(0);
@@ -3607,7 +3667,7 @@ test "inlay hints (#298 review): a server that died and came back is asked again
 test "rename: prepared, then the edit applied across files, a file not open opened, edited and saved" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\n");
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "a.zig", .data = "_ = foo;\n" });
@@ -3647,7 +3707,7 @@ test "rename: prepared, then the edit applied across files, a file not open open
 test "rename (#298 review): a reply for text since edited is refused, nothing renamed in the wrong place" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "abc\n");
     try r.frame(0);
@@ -3672,7 +3732,7 @@ test "rename (#298 review): a reply for text since edited is refused, nothing re
 test "rename refused by the server: its words said, nothing changed" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\n");
     try r.frame(0);
@@ -3687,7 +3747,7 @@ test "rename refused by the server: its words said, nothing changed" {
 test "workspace/applyEdit: a stale version refused whole, answered not applied; a current one applied" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\n");
     _ = try r.open("c.zig", "foo\n");
@@ -3716,7 +3776,7 @@ test "workspace/applyEdit: a stale version refused whole, answered not applied; 
 test "code actions (#298 review): the text edited after they were offered, or while one resolves, none applied" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\n");
     try r.frame(0);
@@ -3753,7 +3813,7 @@ test "code actions (#298 review): the text edited after they were offered, or wh
 test "code actions: one with an edit applied, one with a command sent, one resolved first" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\n");
     try r.frame(0);
@@ -3801,7 +3861,7 @@ test "code actions: one with an edit applied, one with a command sent, one resol
 test "an edit to a file outside the folder open: applied, left unsaved" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     var out = testing.tmpDir(.{});
     defer out.cleanup();
@@ -3824,7 +3884,7 @@ test "an edit to a file outside the folder open: applied, left unsaved" {
 test "a server without references, rename or code actions: each says so" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const foo = 1;\n");
     try r.frame(0);
@@ -3843,7 +3903,7 @@ const caps_262 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"
 test "signature help: the active signature's label, its parameter bold from UTF-16 offsets; none hides it" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "f(1, \n");
     try r.frame(0);
@@ -3870,7 +3930,7 @@ test "signature help: the active signature's label, its parameter bold from UTF-
 test "signature help (#298 review): hidden while a question waits, its late answer doesn't show it again; the question cancelled" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "f(1, \n");
     try r.frame(0);
@@ -3888,7 +3948,7 @@ test "signature help (#298 review): hidden while a question waits, its late answ
 test "symbols: a document's nested ones flattened with their depth; the workspace's asked per query, the older cancelled" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const S = struct {\n    fn f() void {}\n};\n");
     try r.frame(0);
@@ -3925,7 +3985,7 @@ test "symbols: a document's nested ones flattened with their depth; the workspac
 test "inlay hints: the lines asked once, shown as hints after their place, following edits; off drops them" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const x = f();\n");
     try r.frame(0);
@@ -3950,7 +4010,7 @@ test "inlay hints: the lines asked once, shown as hints after their place, follo
 test "formatting: the server's edits applied in one step; a selection formats its range; edited meanwhile, not applied" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const  x=1;\n");
     try r.frame(0);
@@ -3983,7 +4043,7 @@ test "formatting: the server's edits applied in one step; a selection formats it
 test "formatting (#298 review): asked by another author, its edits are that author's to undo, not the person's" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const o = try r.open("b.zig", "const  x=1;\n");
     try r.frame(0);
@@ -4003,7 +4063,7 @@ test "formatting (#298 review): asked by another author, its edits are that auth
 test "progress: begin, reports, end in the status bar's words; another token's report ignored" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     _ = try r.open("b.zig", "x\n");
     try r.frame(0);
@@ -4023,7 +4083,7 @@ test "progress: begin, reports, end in the status bar's words; another token's r
 test "progress (#298 review): token 7 and token \"7\" are two tasks; a token too long to keep is left out, not cut" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     _ = try r.open("b.zig", "x\n");
     try r.frame(0);
@@ -4041,7 +4101,7 @@ test "progress (#298 review): token 7 and token \"7\" are two tasks; a token too
 test "files changed outside: didChangeWatchedFiles with each kind, only those in the folder" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     _ = try r.open("b.zig", "x\n");
     try r.frame(0);
@@ -4062,7 +4122,7 @@ test "server downloads (#99): a plugin's server not found, with a download, is o
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const servers = [_]@import("../config.zig").LanguageServer{.{
         .language = "rust",
@@ -4098,7 +4158,7 @@ test "server downloads (#99): Not now: not offered again; a server with no downl
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const servers = [_]@import("../config.zig").LanguageServer{
         .{ .language = "rust", .command = &.{"/p/rust/bin/ra"}, .file_types = &.{".rs"}, .plugin = "rust", .download = .{ .url = "https://example.org/ra.gz", .sha256 = @splat(1), .size = 10, .format = .gz } },
@@ -4122,7 +4182,7 @@ test "built-in plugins (#105): one program for several languages, downloaded onc
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "package/lib/cli.mjs" };
     const servers = [_]@import("../config.zig").LanguageServer{
@@ -4145,7 +4205,7 @@ test "built-in plugins (#105): one program for several languages, downloaded onc
 test "a server's stderr (#361): taken each frame into its Output channel, \"<program> (<language>)\"" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     var out: output_.Output = .init(testing.allocator);
     defer out.deinit();
@@ -4176,7 +4236,7 @@ test "untrusted settings (#547): a plugin server's untrusted_settings laid over 
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const a = r.arena.allocator();
     const settings = try std.json.parseFromSliceLeaky(std.json.Value, a,
@@ -4221,7 +4281,7 @@ test "JSON schemas (#505): handledSchemaProtocols [] whatever its settings; vali
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const settings = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
         \\{ "handledSchemaProtocols": ["https", "http", "file"], "provideFormatter": true }
@@ -4320,7 +4380,7 @@ test "JSON schemas (#556 review): a relative Location followed; one deadline acr
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const servers = [_]@import("../config.zig").LanguageServer{
         .{ .language = "json", .command = &.{ "vscode-json-language-server", "--stdio" }, .file_types = &.{".json"}, .plugin = "json", .json_schemas = true },
@@ -4386,7 +4446,7 @@ test "a server's packages (#359): ${download:<name>} in its settings is that pac
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
     const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
@@ -4410,7 +4470,7 @@ test "a server's packages (#379 review): binary.path set: ${download:<name>} is 
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const with = [_]download.Package{.{ .name = "typescript", .url = "https://example.org/t.tgz", .sha256 = @splat(2), .size = 5 }};
     const dl: Download = .{ .url = "https://example.org/ts.tgz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
@@ -4436,7 +4496,7 @@ test "a server's packages (#359): its own copy there but a package not (installe
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
@@ -4467,7 +4527,7 @@ test "untrusted settings (#547): a package they name not installed: not started 
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
@@ -4509,7 +4569,7 @@ test "untrusted settings (#547): a ${download:...} left unfilled (no download to
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     const untrusted = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(),
         \\{ "tsserver": { "path": "${download:typescript}/lib/tsserver.js" } }
@@ -4534,7 +4594,7 @@ test "node runtime (#259): a plugin's own copy with no Node to run it is offered
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
@@ -4570,7 +4630,7 @@ test "node runtime (#298 review): a server of the same name on PATH, or a binary
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
@@ -4607,7 +4667,7 @@ test "node runtime (#332 review): the PATH looked on is the server's own (binary
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
@@ -4748,7 +4808,7 @@ const TwoFakes = struct {
 test "add-ons (#403): a file's add-on server runs beside its own: both told of it and its edits, diagnostics kept apart, completions merged; hover only the main's; one dying leaves the other" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     // The main server a plugin's, with settings of its own.
     const plugin = @import("../plugin.zig");
@@ -4949,10 +5009,10 @@ test "shownFor (#537): the typescript plugin's tsc7 is TypeScript 7" {
     try testing.expectEqualStrings("TypeScript 7: swala's native tsc", shown.ts_details);
 }
 
-test "reconfigure (#537 review): the built-in zls is compared too: unchanged it runs on, turned off it stops" {
+test "reconfigure (#537 review): a Zig server unchanged runs on, turned off stops" {
     if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
-    try r.init("{}");
+    try r.init(zls_config);
     defer r.deinit();
     _ = try r.open("a.zig", "const a = 1;\n");
     try r.frame(0);

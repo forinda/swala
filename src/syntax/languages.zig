@@ -178,6 +178,13 @@ pub const max_plugins = 64;
 pub const max = all.len + max_plugins;
 
 /// `l`'s place among the built-in languages then the plugins', below `max`.
+/// Whether `l` is one of the lists' (not a plugin language from before
+/// a rescan).
+pub fn listed(l: *const Language) bool {
+    for (lists()) |list| for (list) |x| if (x == l) return true;
+    return false;
+}
+
 pub fn indexOf(l: *const Language) usize {
     for (all, 0..) |x, i| if (x == l) return i;
     for (plugins, all.len..) |x, i| if (x == l) return i;

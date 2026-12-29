@@ -728,7 +728,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     var l: zui.layout.Layout = .init(f.arena);
     const window = try l.node(.none, .{ .dir = .column, .width = .grow, .height = .grow });
     _ = try l.node(window, .{ .width = .grow, .height = .fixed(notice_h) });
-    _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.find_bar.shown) });
+    // The find bar is over the active group only (#609).
+    _ = try l.node(window, .{ .width = .grow, .height = .fixed(if (v.drawing_other) 0 else v.find_bar.shown) });
     const body = try l.node(window, .{ .width = .grow, .height = .grow });
     const gutter = try l.node(body, .{ .width = .fixed(gutter_w), .height = .grow });
     const text = try l.node(body, .{ .width = .grow, .height = .grow });

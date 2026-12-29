@@ -1,6 +1,7 @@
 abort_operation
 add_watch
 cancel_composer
+cancel_server_download
 clear_debug_console
 close_all_tabs
 close_other_tabs
@@ -10,6 +11,7 @@ close_tabs_to_right
 code_actions
 collapse_explorer
 commit
+compare_with_disk
 continue_debugging
 continue_operation
 copy
@@ -51,6 +53,7 @@ markdown_preview_toggle
 mention_in_composer
 move_panel
 move_to_group
+move_view
 new_composer_session
 new_file
 new_file_in_explorer
@@ -89,6 +92,7 @@ quick_open
 rebase_list_toggle
 rebase_onto
 refresh_explorer
+reload_from_disk
 reload_plugins
 remove_all_breakpoints
 rename_file
@@ -96,6 +100,7 @@ rename_symbol
 reopen_closed_tab
 restart_debugging
 restrict_folder
+retry_server_downloads
 reveal_in_explorer
 reveal_in_file_manager
 revert_change
@@ -116,6 +121,9 @@ show_stash
 show_welcome
 skip_operation
 split_editor
+split_editor_down
+split_editor_left
+split_editor_up
 split_terminal
 stage_change
 stage_file
@@ -148,6 +156,7 @@ toggle_outline
 toggle_output
 toggle_panel
 toggle_pin_tab
+toggle_primary_side_bar
 toggle_problems
 toggle_run_and_debug
 toggle_scm_counts

@@ -41,10 +41,15 @@ test "output (#361): toggle_output shows a channel's text as a document; Copy Al
     h.clickNode(.button, "Copy All");
     try h.frame();
     try std.testing.expectEqualStrings("info: ready\nwarning: slow\n", h.w.clipboard() orelse return error.TestNothingCopied);
+    // Clear built the frame Copy All was pressed in too (#606 review).
+    _ = harness.nodeWith(&h.ui, .button, "Clear") orelse return error.TestClearGone;
+    // Each said (no feedback before).
+    try std.testing.expectEqualStrings("Copied 2 lines of zls (zig)", h.view.toasts.entries[h.view.toasts.len - 1].text());
     h.clickNode(.button, "Clear");
     try h.frame();
     try h.frame();
     _ = documentWith(&h, "Output: zls (zig), 0 lines") orelse return error.TestNotCleared;
+    try std.testing.expectEqualStrings("Cleared zls (zig)", h.view.toasts.entries[h.view.toasts.len - 1].text());
     try harness.runJsonForTest(&h.view, "{\"toggle_output\": {}}");
     try h.frame();
     try std.testing.expect(documentWith(&h, "Output:") == null);

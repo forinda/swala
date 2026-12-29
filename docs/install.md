@@ -56,6 +56,10 @@ update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor  # if the icon doesn't show; or log in again
 ```
 
+swala comes with JSON, Markdown and Zig colors and no language servers or composers: those are plugins from the
+[index](plugins.md#language-plugins), offered when you open a file that needs one (with no network, none is
+offered).
+
 That puts swala in your desktop's app launcher with its logo (`share/applications/io.github.forinda.swala.desktop`,
 `share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg`), and its windows show the logo in the task bar.
 Started from the launcher with no file, swala opens an untitled document; Ctrl+S asks where to save it (the

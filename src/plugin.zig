@@ -98,6 +98,7 @@ pub const Server = struct {
 };
 
 pub const Download = @import("lsp/download.zig").Download;
+const minisign = @import("lsp/minisign.zig");
 
 /// A formatter a plugin contributes (#101): a program given a file's text
 /// on stdin that writes it formatted on stdout (`format.zig` runs it).
@@ -1167,12 +1168,12 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
         } else if (std.mem.eql(u8, k, "catalog")) {
             // #263: asked of a catalog when offered, on the systems swala
             // downloads for.
-            const kind = if (e.value_ptr.* == .string) @import("lsp/catalog.zig").Kind.parse(e.value_ptr.string) else null;
-            if (kind == null) {
-                warn("{s}/plugin.json: language_servers.{s}.catalog: not a catalog swala knows (zigtools); left out", .{ path, name });
-            } else if (s.download != null) {
+            // #611: described here, read on every system (checks catch
+            // its mistakes anywhere).
+            const d = try catalogOf(a, path, name, e.value_ptr.*);
+            if (d != null and s.download != null) {
                 warn("{s}/plugin.json: language_servers.{s}: both download and catalog; the first kept", .{ path, name });
-            } else if (@import("lsp/download.zig").system != null) s.download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .catalog = kind };
+            } else if (d != null and @import("lsp/download.zig").system != null) s.download = d;
         } else if (!known(k, &.{ "name", "language" }))
             warn("{s}/plugin.json: language_servers.{s}.{s}: not a setting; left out", .{ path, name, k });
     }
@@ -1440,24 +1441,14 @@ fn downloadOf(a: std.mem.Allocator, path: []const u8, name: []const u8, v: std.j
         warn(bad, .{ path, name, sys, "size isn't a number of bytes up to 512 MiB" });
         return null;
     }
-    const formats = [_]struct { []const u8, @import("lsp/download.zig").Format }{ .{ "gz", .gz }, .{ "tar.gz", .tar_gz }, .{ "tar.xz", .tar_xz }, .{ "zip", .zip }, .{ "none", .none } };
-    const f = str(o, "format") orelse "";
-    const format = for (formats) |x| {
-        if (std.mem.eql(u8, x[0], f)) break x[1];
-    } else {
+    const format = formatOf(str(o, "format") orelse "") orelse {
         warn(bad, .{ path, name, sys, "format isn't gz, tar.gz, tar.xz, zip or none" });
         return null;
     };
     const program = str(o, "program") orelse "";
-    if (format == .tar_gz or format == .tar_xz or format == .zip) {
-        var parts = std.mem.splitScalar(u8, program, '/');
-        const ok = program.len > 0 and program.len <= 1024 and while (parts.next()) |p| {
-            if (p.len == 0 or std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..") or !oneLine(p)) break false;
-        } else true;
-        if (!ok) {
-            warn(bad, .{ path, name, sys, "program isn't a relative path in the archive" });
-            return null;
-        }
+    if (!programFits(format, program)) {
+        warn(bad, .{ path, name, sys, "program isn't a relative path in the archive" });
+        return null;
     }
     // #359: the package unpacked whole, and packages with it.
     var whole = false;
@@ -1488,7 +1479,115 @@ fn downloadOf(a: std.mem.Allocator, path: []const u8, name: []const u8, v: std.j
         }
         with = list;
     }
-    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program, .whole = whole, .with = with };
+    // #603: the version it pins, leading its install folder's name.
+    var version: []const u8 = "";
+    if (o.get("version")) |vv| {
+        if (vv != .string or !@import("lsp/installs.zig").validVersion(vv.string)) {
+            warn(bad, .{ path, name, sys, "version isn't 1 to 40 of A-Z, a-z, 0-9, ., _, +, - (not starting with .)" });
+            return null;
+        }
+        version = vv.string;
+    }
+    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program, .whole = whole, .with = with, .version = version };
+}
+
+/// A download's `format` by its name.
+fn formatOf(f: []const u8) ?@import("lsp/download.zig").Format {
+    const formats = [_]struct { []const u8, @import("lsp/download.zig").Format }{ .{ "gz", .gz }, .{ "tar.gz", .tar_gz }, .{ "tar.xz", .tar_xz }, .{ "zip", .zip }, .{ "none", .none } };
+    for (formats) |x| if (std.mem.eql(u8, x[0], f)) return x[1];
+    return null;
+}
+
+/// An archive's `program`: a relative path in it, no `.` or `..`.
+fn programFits(format: @import("lsp/download.zig").Format, program: []const u8) bool {
+    if (format != .tar_gz and format != .tar_xz and format != .zip) return true;
+    var parts = std.mem.splitScalar(u8, program, '/');
+    return program.len > 0 and program.len <= 1024 and while (parts.next()) |p| {
+        if (p.len == 0 or std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..") or !oneLine(p)) break false;
+    } else true;
+}
+
+/// The old `"catalog": "zigtools"` (#263), read as the zig plugin's
+/// catalog object for one release (#611).
+// ponytail: refused from the next release (#622).
+const legacy_zigtools =
+    \\{ "ask": ["zig", "version"],
+    \\  "url": "https://releases.zigtools.org/v1/zls/select-version?zig_version=${answer}&compatibility=only-runtime",
+    \\  "build": { "url": "/${arch}-${os}/tarball", "sha256": "/${arch}-${os}/shasum", "size": "/${arch}-${os}/size", "version": "/version", "message": "/message" },
+    \\  "minisign": "RWR+9B91GBZ0zOjh6Lr17+zKf5BoSuFvrx2xSeDE57uIYvnKBGmMjOex",
+    \\  "format": "tar.xz", "program": "zls" }
+;
+
+/// A server's `catalog` (#611): the placeholder download its answer
+/// fills, or null (warned, naming what's wrong).
+fn catalogOf(a: std.mem.Allocator, path: []const u8, name: []const u8, value: std.json.Value) error{OutOfMemory}!?Download {
+    const cat = @import("lsp/catalog.zig");
+    var v = value;
+    if (v == .string) {
+        if (!std.mem.eql(u8, v.string, "zigtools")) {
+            warn("{s}/plugin.json: language_servers.{s}.catalog: not a catalog object; left out", .{ path, name });
+            return null;
+        }
+        warn("{s}/plugin.json: language_servers.{s}.catalog: \"zigtools\" is the old form; write the catalog object (docs/plugins.md)", .{ path, name });
+        v = std.json.parseFromSliceLeaky(std.json.Value, a, legacy_zigtools, .{}) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => unreachable,
+        };
+    }
+    const bad = "{s}/plugin.json: language_servers.{s}.catalog: {s}; left out";
+    if (v != .object) {
+        warn(bad, .{ path, name, "not an object" });
+        return null;
+    }
+    const o = v.object;
+    for (o.keys()) |k| if (!known(k, &.{ "ask", "url", "build", "minisign", "signature_url", "format", "program" }))
+        warn("{s}/plugin.json: language_servers.{s}.catalog.{s}: not a setting; left out", .{ path, name, k });
+    var ask: []const []const u8 = &.{};
+    if (o.get("ask")) |x| {
+        if (x != .array or x.array.items.len == 0) {
+            warn(bad, .{ path, name, "ask isn't a list of program and arguments" });
+            return null;
+        }
+        const list = try a.alloc([]const u8, x.array.items.len);
+        for (list, x.array.items) |*out, item| out.* = if (item == .string) item.string else "";
+        ask = list;
+    }
+    const b = o.get("build") orelse .null;
+    if (b != .object) {
+        warn(bad, .{ path, name, "build isn't an object of url, sha256 and size pointers" });
+        return null;
+    }
+    const key = minisign.PublicKey.parse(str(o, "minisign") orelse "") catch {
+        warn(bad, .{ path, name, "minisign isn't a minisign public key" });
+        return null;
+    };
+    const c: cat.Catalog = .{
+        .ask = ask,
+        .url = str(o, "url") orelse "",
+        .build = .{
+            .url = str(b.object, "url") orelse "",
+            .sha256 = str(b.object, "sha256") orelse "",
+            .size = str(b.object, "size") orelse "",
+            .version = str(b.object, "version") orelse "",
+            .message = str(b.object, "message") orelse "",
+        },
+        .key = key,
+        .signature_url = str(o, "signature_url") orelse "${url}.minisig",
+    };
+    if (cat.refusal(&c)) |why| {
+        warn(bad, .{ path, name, why });
+        return null;
+    }
+    const format = formatOf(str(o, "format") orelse "") orelse {
+        warn(bad, .{ path, name, "format isn't gz, tar.gz, tar.xz, zip or none" });
+        return null;
+    };
+    const program = str(o, "program") orelse "";
+    if (!programFits(format, program)) {
+        warn(bad, .{ path, name, "program isn't a relative path in the archive" });
+        return null;
+    }
+    return .{ .url = "", .sha256 = @splat(0), .size = 0, .format = format, .program = program, .catalog = c };
 }
 
 /// One of a download's `with` (#359), checked; null when it isn't one.
@@ -2029,7 +2128,7 @@ pub fn scan(gpa: std.mem.Allocator, io: Io, places: layers.Places, swala_version
             };
             var p = try parse(a, text, id, path, source, swala_version) orelse continue;
             p.grammars = try readQueries(a, io, p.grammars);
-            if (source == .distribution) p.language_servers = try ownDownloads(a, p, places);
+            p.language_servers = try ownHomes(a, io, p, places);
             try seen.put(a, id, {});
             try found.append(a, p);
         }
@@ -2150,22 +2249,88 @@ pub fn roots(a: std.mem.Allocator, places: layers.Places) error{OutOfMemory}![]c
     return list.items;
 }
 
-/// A distribution's plugin (#105) lives where the user can't write: its
-/// servers' downloads go in the user's `swala/servers/<id>/bin/` beside
-/// the plugins folder instead of its own `bin/`.
-fn ownDownloads(a: std.mem.Allocator, p: Plugin, places: layers.Places) error{OutOfMemory}![]const Server {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const user = userRoot(&buf, places) orelse return p.language_servers;
-    const data = std.fs.path.dirname(user) orelse return p.language_servers;
+/// Where each server's download lives (#603): not in the plugin's folder
+/// (a distribution's is the user's to read, not write; an update replaces
+/// a user's) but `<data>/swala/servers/<id>/<program>/<version>/`, the
+/// version `current` names, else the one its pins name (where a download
+/// goes; a catalog's: under `.none`, none yet). Today's `bin/` moved there
+/// once (`installs.migrate`). With no data folder, or a program named
+/// `bin` or starting with `.`, the download is left out.
+fn ownHomes(a: std.mem.Allocator, io: Io, p: Plugin, places: layers.Places) error{OutOfMemory}![]const Server {
+    const installs = @import("lsp/installs.zig");
     const own = try std.fmt.allocPrint(a, "{s}/bin/", .{p.path});
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const data: ?[]const u8 = if (userRoot(&buf, places)) |u| std.fs.path.dirname(u) else null;
     const out = try a.dupe(Server, p.language_servers);
     for (out) |*s| {
-        if (s.download == null or !std.mem.startsWith(u8, s.command[0], own)) continue;
+        const d = s.download orelse continue;
+        if (!std.mem.startsWith(u8, s.command[0], own)) continue;
+        const n = s.command[0][own.len..];
+        const root = data orelse {
+            s.download = null; // nowhere to put it: its install hint said
+            continue;
+        };
+        if (std.mem.eql(u8, n, "bin") or n[0] == '.') {
+            warn("{s}: server {s}: a program named {s} can't be downloaded; left out", .{ p.path, s.name, n });
+            s.download = null;
+            continue;
+        }
+        // ponytail: keyed by plugin id alone, so a plugin replacing
+        // another of the same id (a user's over a distribution's, another
+        // index's, #612's moved plugins) finds its `current` and runs it
+        // until it updates to its own pin; key by source and index once
+        // plugins say where they're from.
+        var hb: [std.fs.max_path_bytes]u8 = undefined;
+        const home = std.fmt.bufPrint(&hb, "{s}/servers/{s}/{s}", .{ root, p.id, n }) catch continue;
+        var vb: [installs.max_name]u8 = undefined;
+        const want: ?[]const u8 = if (d.catalog != null) null else installs.versionName(&vb, d);
+        // As "migrated", never the pin (#606 review): an old program
+        // isn't the pinned release, so the pin's download follows. First
+        // a user's plugin's own bin/, kept (its formatters may run the
+        // same program), then where a distribution's plugin downloaded
+        // before #603 (#612: the plugins swala shipped come from the
+        // index now, by the same id). Once one is moved in, the other
+        // does nothing.
+        var lb: [std.fs.max_path_bytes]u8 = undefined;
+        // What still runs where it was when it couldn't be moved in
+        // (#606 review): its command kept, not one into an empty home.
+        var stays: ?[]const u8 = null;
+        if (p.source != .distribution) {
+            if (std.fmt.bufPrint(&lb, "{s}/bin", .{p.path})) |own_bin| {
+                if (!installs.migrateKeeping(io, own_bin, home, n, "migrated", true)) stays = try legacyProgram(a, io, own_bin, n);
+            } else |_| {}
+        }
+        var sb: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.fmt.bufPrint(&sb, "{s}/servers/{s}/bin", .{ root, p.id })) |shipped| {
+            if (!installs.migrate(io, shipped, home, n, "migrated") and stays == null) stays = try legacyProgram(a, io, shipped, n);
+        } else |_| {}
+        if (Io.Dir.cwd().openDir(io, home, .{ .iterate = true })) |dir_| {
+            var dir = dir_;
+            defer dir.close(io);
+            installs.tidyHome(io, dir, @import("syntax/crash.zig").procAlive);
+        } else |_| {}
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
         const cmd = try a.dupe([]const u8, s.command);
-        cmd[0] = try std.fmt.allocPrint(a, "{s}/servers/{s}/bin/{s}", .{ data, p.id, s.command[0][own.len..] });
+        const there = if (Io.Dir.cwd().openDir(io, home, .{})) |dir_| blk: {
+            var dir = dir_;
+            defer dir.close(io);
+            var cb: [128]u8 = undefined;
+            break :blk installs.readCurrent(io, dir, &cb) != null;
+        } else |_| false;
+        cmd[0] = if (!there and stays != null) stays.? else try a.dupe(u8, installs.program(&pb, io, home, n, want) catch continue);
         s.command = cmd;
+        // Run from where it was: nothing downloaded over it (#606 review:
+        // a download's home is an install's, never the plugin's folder).
+        if (!there and stays != null) s.download = null;
     }
     return out;
+}
+
+/// `<dir>/<name>` when it's a file there (through a link), else null; in `a`.
+fn legacyProgram(a: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8) error{OutOfMemory}!?[]const u8 {
+    const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ dir, name });
+    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return null;
+    return if (st.kind == .file) path else null;
 }
 
 pub fn userRoot(buf: []u8, places: layers.Places) ?[]const u8 {
@@ -3431,21 +3596,89 @@ test "a server's download (#359): a package unpacked whole, packages with it; ba
     }
 }
 
-test "a server's catalog (#263): zigtools read; the command made bin/<name> as a download's; an unknown catalog left out" {
+const zig_catalog =
+    \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
+    \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog":
+    \\    { "ask": ["zig", "version"],
+    \\      "url": "https://releases.zigtools.org/v1/zls/select-version?zig_version=${answer}&compatibility=only-runtime",
+    \\      "build": { "url": "/${arch}-${os}/tarball", "sha256": "/${arch}-${os}/shasum", "size": "/${arch}-${os}/size", "version": "/version", "message": "/message" },
+    \\      "minisign": "RWR+9B91GBZ0zOjh6Lr17+zKf5BoSuFvrx2xSeDE57uIYvnKBGmMjOex",
+    \\      "format": "tar.xz", "program": "zls" } } ] } }
+;
+
+test "a server's catalog (#611): the object read whole, its key parsed; the command made bin/<name> as a download's" {
     if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const before = problems;
+    const p = (try parseTest(a, zig_catalog, "zig")).?;
+    try testing.expectEqual(before, problems);
+    const s = p.language_servers[0];
+    try testing.expectEqualStrings("/p/rust/bin/zls", s.command[0]); // parseTest's folder
+    const d = s.download.?;
+    const c = d.catalog.?;
+    try testing.expectEqual(.tar_xz, d.format);
+    try testing.expectEqualStrings("zls", d.program);
+    try testing.expectEqualStrings("version", c.ask[1]);
+    try testing.expectEqualStrings("/${arch}-${os}/shasum", c.build.sha256);
+    try testing.expectEqualStrings("${url}.minisig", c.signature_url);
+    const want = try minisign.PublicKey.parse("RWR+9B91GBZ0zOjh6Lr17+zKf5BoSuFvrx2xSeDE57uIYvnKBGmMjOex");
+    try testing.expectEqualSlices(u8, &want.id, &c.key.id);
+}
+
+test "a server's catalog (#611): one described wrong left out, what's wrong named; the server stays, found on PATH" {
+    if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    const Case = struct { []const u8, []const u8, []const u8 };
+    for ([_]Case{
+        .{ "\"ask\": [\"zig\", \"version\"]", "\"ask\": \"zig\"", "ask isn't a list of program and arguments" },
+        .{ "\"ask\": [\"zig\", \"version\"]", "\"ask\": [\"/bin/zig\"]", "ask's program isn't a name found on PATH" },
+        .{ "https://releases.zigtools.org", "http://releases.zigtools.org", "url isn't an https:// URL with its host written out" },
+        .{ "https://releases.zigtools.org", "https://${answer}", "url isn't an https:// URL with its host written out" },
+        .{ "${answer}&", "${nope}&", "url takes a variable it can't (${answer} needs ask; ${os}, ${arch})" },
+        .{ "\"url\": \"/${arch}", "\"uri\": \"/${arch}", "build.url, sha256 and size aren't JSON pointers (/a/b)" },
+        .{ "\"/${arch}-${os}/shasum\"", "\"shasum\"", "build.url, sha256 and size aren't JSON pointers (/a/b)" },
+        .{ "\"RWR+", "\"XX", "minisign isn't a minisign public key" },
+        .{ "\"tar.xz\"", "\"rar\"", "format isn't gz, tar.gz, tar.xz, zip or none" },
+        .{ "\"program\": \"zls\"", "\"program\": \"../zls\"", "program isn't a relative path in the archive" },
+    }) |x| {
+        const json = try std.mem.replaceOwned(u8, a, zig_catalog, x[0], x[1]);
+        try testing.expect(!std.mem.eql(u8, json, zig_catalog));
+        const s = (try parseTest(a, json, "zig")).?.language_servers[0];
+        try testing.expect(s.download == null);
+        try testing.expectEqualStrings("zls", s.command[0]);
+        try testing.expect(std.mem.endsWith(u8, last_warning, try std.fmt.allocPrint(a, "{s}; left out", .{x[2]})));
+    }
+}
+
+test "a server's catalog (#611): the old \"zigtools\" read for a release as the zig plugin's object, warned; another name left out" {
+    if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    const new = (try parseTest(a, zig_catalog, "zig")).?.language_servers[0].download.?;
+    const before = problems;
     const p = (try parseTest(a,
         \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
         \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "zigtools" } ] } }
     , "zig")).?;
-    const s = p.language_servers[0];
-    try testing.expectEqualStrings("/p/rust/bin/zls", s.command[0]); // parseTest's folder
-    try testing.expectEqual(.zigtools, s.download.?.catalog.?);
-    const was = std.testing.log_level;
-    std.testing.log_level = .err;
-    defer std.testing.log_level = was;
+    try testing.expectEqual(before + 1, problems);
+    try testing.expect(std.mem.indexOf(u8, last_warning, "\"zigtools\" is the old form") != null);
+    const old = p.language_servers[0].download.?;
+    try testing.expectEqualStrings(new.catalog.?.url, old.catalog.?.url);
+    try testing.expectEqualStrings(new.catalog.?.build.size, old.catalog.?.build.size);
+    try testing.expectEqualSlices(u8, &new.catalog.?.key.id, &old.catalog.?.key.id);
+    try testing.expectEqual(new.format, old.format);
+    try testing.expectEqualStrings(new.program, old.program);
     const q = (try parseTest(a,
         \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
         \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "elsewhere" } ] } }
@@ -3501,76 +3734,25 @@ test "a plugin's linters (#102): when, a pattern with a line group; bad ones lef
     try testing.expect(p.linters[1].on_open and p.linters[1].on_save and !p.linters[1].takesPath());
 }
 
-test "built-in plugins (#105): TypeScript and Emmet's manifests read whole" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const ts = (try parse(a, @embedFile("built_in_typescript"), "typescript", "/usr/share/swala/plugins/typescript", .distribution, "0.5.0")).?;
-    try testing.expectEqual(8, ts.language_servers.len);
-    // #537: TypeScript 7's native tsc for each language, its package
-    // pinned whole (tsc reads the lib files beside it), no Node.
-    for (ts.language_servers[4..], [_][]const u8{ "typescript", "typescriptreact", "javascript", "javascriptreact" }) |sv, lang| {
-        try testing.expectEqualStrings(lang, sv.language);
-        try testing.expect(std.mem.startsWith(u8, sv.name, "typescript-7"));
-        try testing.expectEqualStrings("tsc7", std.fs.path.basename(sv.command[0]));
-        try testing.expectEqualStrings("--lsp", sv.command[1]);
-        try testing.expectEqual(null, sv.runtime);
-        if (@import("lsp/download.zig").system != null) {
-            try testing.expectEqualStrings("package/lib/tsc", sv.download.?.program);
-            try testing.expect(sv.download.?.whole);
-        }
-    }
-    for (ts.language_servers[0..4]) |sv| {
-        // With no pinned download for this system (Windows), the command
-        // stays a name looked up on PATH.
-        const want = if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/typescript/bin/typescript-language-server" else "typescript-language-server";
-        try testing.expectEqualStrings(want, sv.command[0]);
-        if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings("package/lib/cli.mjs", sv.download.?.program);
-        try testing.expectEqual(.node, sv.runtime.?); // #259
-        // #547: swala's own tsserver in a folder not trusted.
-        if (std.mem.startsWith(u8, sv.name, "typescript-language-server")) {
-            const p = sv.untrusted_settings.?.object.get("tsserver").?.object.get("path").?.string;
-            try testing.expectEqualStrings("${download:typescript}/lib/tsserver.js", p);
-        }
-    }
-    const em = (try parse(a, @embedFile("built_in_emmet"), "emmet", "/usr/share/swala/plugins/emmet", .distribution, "0.5.0")).?;
-    try testing.expectEqual(5, em.language_servers.len);
-    try testing.expectEqualStrings("emmet-language-server", em.language_servers[0].command[0]);
-    // #500: SVG (and XML) as XML, emmet's markup syntax.
-    try testing.expectEqualStrings("xml", em.language_servers[4].language);
-    try testing.expectEqualStrings(".svg", em.language_servers[4].file_types[0]);
-    // #263: ZLS asked of zigtools, on PATH first.
-    const zig = (try parse(a, @embedFile("built_in_zig"), "zig", "/usr/share/swala/plugins/zig", .distribution, "0.5.0")).?;
-    try testing.expectEqual(1, zig.language_servers.len);
-    try testing.expectEqualStrings(if (@import("lsp/download.zig").system != null) "/usr/share/swala/plugins/zig/bin/zls" else "zls", zig.language_servers[0].command[0]);
-    if (@import("lsp/download.zig").system != null) try testing.expectEqual(.zigtools, zig.language_servers[0].download.?.catalog.?);
-    // #513: Claude's ACP adapter, off by default, the default composer.
-    const claude = (try parse(a, @embedFile("built_in_claude"), "claude", "/usr/share/swala/plugins/claude", .distribution, "0.8.0")).?;
-    try testing.expect(claude.off_by_default);
-    try testing.expectEqual(1, claude.composers.len);
-    try testing.expectEqualStrings("claude-agent-acp", claude.composers[0].command[0]);
-    try testing.expect(claude.composers[0].default);
-    try testing.expectEqual(.node, claude.composers[0].runtime.?);
-    try testing.expect(claude.composers[0].install_hint.len > 0);
-    // #505: VS Code's JSON server for json and jsonc, taking swala's
-    // schemas; json.schemas an object of strings.
-    const json = (try parse(a, @embedFile("built_in_json"), "json", "/usr/share/swala/plugins/json", .distribution, "0.9.0")).?;
-    try testing.expectEqual(2, json.language_servers.len);
-    for (json.language_servers, [_][]const u8{ "json", "jsonc" }) |sv, lang| {
-        try testing.expectEqualStrings(lang, sv.language);
-        try testing.expect(sv.json_schemas);
-        try testing.expectEqualStrings("vscode-json-language-server", sv.command[0]);
-    }
-    try testing.expectEqualStrings("json.schemas", json.settings.properties[0].key);
-    try testing.expectEqual(0, json.settings.properties[0].default.map.len);
-}
-
-test "built-in plugins (#105): a distribution's plugin downloads its servers into the user's servers folder" {
+test "distribution plugins (#105): one downloads its servers into the user's servers folder" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf) orelse "none";
+    const sum: [64]u8 = @splat('a');
+    // swala ships none since #612; a distribution still may.
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "typescript", "name": "TypeScript", "version": "1.4.0", "swala": ">=0.1.0", "authors": ["x"], "tags": ["x"],
+        \\  "contributes": {{ "language_servers": [ {{ "name": "typescript-language-server", "language": "typescript", "file_types": [".ts"],
+        \\    "command": ["typescript-language-server", "--stdio"], "runtime": "node",
+        \\    "settings": {{ "tsserver": {{ "fallbackPath": "${{download:typescript}}/lib/tsserver.js" }} }},
+        \\    "download": {{ "{s}": {{ "url": "https://x/tls.tgz", "sha256": "{s}", "size": 10, "format": "tar.gz", "program": "package/lib/cli.mjs", "version": "6.1.0",
+        \\      "with": [ {{ "name": "typescript", "url": "https://x/ts.tgz", "sha256": "{s}", "size": 10 }} ] }} }} }} ] }} }}
+    , .{ sys, &sum, &sum });
+    defer testing.allocator.free(manifest);
     try tmp.dir.createDirPath(testing.io, "dist/swala/plugins/typescript");
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dist/swala/plugins/typescript/plugin.json", .data = @embedFile("built_in_typescript") });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "dist/swala/plugins/typescript/plugin.json", .data = manifest });
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
     const dist = try std.fmt.allocPrint(testing.allocator, "{s}/dist", .{root});
@@ -3581,14 +3763,245 @@ test "built-in plugins (#105): a distribution's plugin downloads its servers int
     defer set.deinit();
     const p = set.get("typescript").?;
     try testing.expectEqual(.distribution, p.source);
-    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/bin/typescript-language-server", .{home});
-    defer testing.allocator.free(want);
-    if (@import("lsp/download.zig").system != null) try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
-    // #359: TypeScript downloaded with it, every server its fallback.
-    if (@import("lsp/download.zig").system != null) for (p.language_servers[0..4]) |s| {
+    // #603: in its version's folder, the one its pins name.
+    if (@import("lsp/download.zig").system != null) {
+        var vb: [64]u8 = undefined;
+        const v = @import("lsp/installs.zig").versionName(&vb, p.language_servers[0].download.?);
+        const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/typescript/typescript-language-server/{s}/typescript-language-server", .{ home, v });
+        defer testing.allocator.free(want);
+        try testing.expectEqualStrings(want, p.language_servers[0].command[0]);
+    }
+    // #359: TypeScript downloaded with it, its fallback.
+    if (@import("lsp/download.zig").system != null) for (p.language_servers[0..1]) |s| {
         try testing.expectEqualStrings("typescript", s.download.?.with[0].name);
         try testing.expectEqualStrings("${download:typescript}/lib/tsserver.js", s.settings.?.object.get("tsserver").?.object.get("fallbackPath").?.string);
     };
+}
+
+test "plugins out (#612): a user's zig plugin finds what swala 0.10.0 downloaded for its own" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf).?;
+    const sum: [64]u8 = @splat('a');
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.1.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "zls", "language": "zig", "file_types": [".zig"], "command": ["zls"],
+        \\    "download": {{ "{s}": {{ "url": "https://x/zls.tar.xz", "sha256": "{s}", "size": 10, "format": "tar.xz", "program": "zls", "version": "0.15.1" }} }} }} ] }} }}
+    , .{ sys, &sum });
+    defer testing.allocator.free(manifest);
+    try tmp.dir.createDirPath(io, "home/swala/plugins/zig");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/zig/plugin.json", .data = manifest });
+    // Where 0.10.0 put its shipped zig plugin's download.
+    try tmp.dir.createDirPath(io, "home/swala/servers/zig/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/servers/zig/bin/zls", .data = "old" });
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, io, .{ .xdg_data_home = home, .xdg_data_dirs = "/nonexistent" }, "0.11.0");
+    defer set.deinit();
+    const s = set.get("zig").?.language_servers[0];
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/zig/zls/migrated/zls", .{home});
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(want, s.command[0]);
+    var rb: [8]u8 = undefined;
+    try testing.expectEqualStrings("old", try Io.Dir.cwd().readFile(io, want, &rb));
+    // Moved: 0.10.0's folder is gone.
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "home/swala/servers/zig/bin", .{}));
+}
+
+test "plugins out (#612 review): a user's plugin's own bin/ wins over 0.10.0's shipped download" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf).?;
+    const sum: [64]u8 = @splat('a');
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.1.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "zls", "language": "zig", "file_types": [".zig"], "command": ["zls"],
+        \\    "download": {{ "{s}": {{ "url": "https://x/zls.tar.xz", "sha256": "{s}", "size": 10, "format": "tar.xz", "program": "zls", "version": "0.15.1" }} }} }} ] }} }}
+    , .{ sys, &sum });
+    defer testing.allocator.free(manifest);
+    try tmp.dir.createDirPath(io, "home/swala/plugins/zig/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/zig/plugin.json", .data = manifest });
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/zig/bin/zls", .data = "own" });
+    try tmp.dir.createDirPath(io, "home/swala/servers/zig/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/servers/zig/bin/zls", .data = "old" });
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, io, .{ .xdg_data_home = home, .xdg_data_dirs = "/nonexistent" }, "0.11.0");
+    defer set.deinit();
+    var rb: [8]u8 = undefined;
+    try testing.expectEqualStrings("own", try Io.Dir.cwd().readFile(io, set.get("zig").?.language_servers[0].command[0], &rb));
+}
+
+/// A zig plugin in the user's folder under `root`/home, its own
+/// `bin/` holding what `setup` puts there; scanned; its zls command.
+fn ownBinCommand(tmp: *testing.TmpDir, root: []const u8, setup: *const fn (Io.Dir) anyerror!void, out: []u8) ![]const u8 {
+    const io = testing.io;
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf).?;
+    const sum: [64]u8 = @splat('a');
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.1.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "zls", "language": "zig", "file_types": [".zig"], "command": ["zls"],
+        \\    "download": {{ "{s}": {{ "url": "https://x/zls.tar.xz", "sha256": "{s}", "size": 10, "format": "tar.xz", "program": "zls", "version": "0.15.1" }} }} }} ] }} }}
+    , .{ sys, &sum });
+    defer testing.allocator.free(manifest);
+    try tmp.dir.createDirPath(io, "home/swala/plugins/zig/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/zig/plugin.json", .data = manifest });
+    var bin = try tmp.dir.openDir(io, "home/swala/plugins/zig/bin", .{});
+    defer bin.close(io);
+    try setup(bin);
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, io, .{ .xdg_data_home = home, .xdg_data_dirs = "/nonexistent" }, "0.11.0");
+    defer set.deinit();
+    const ls = set.get("zig").?.language_servers[0];
+    const cmd = ls.command[0];
+    @memcpy(out[0..cmd.len], cmd);
+    // Kept where it was: nothing downloaded into the plugin's folder.
+    if (std.mem.indexOf(u8, cmd, "/plugins/zig/bin/") != null) try testing.expectEqual(null, ls.download);
+    return out[0..cmd.len];
+}
+
+test "plugins out (#606 review): a program that's a relative link to a file beside it still runs: its plugin's own bin/ kept" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    const cmd = try ownBinCommand(&tmp, root, struct {
+        fn f(bin: Io.Dir) !void {
+            try bin.writeFile(testing.io, .{ .sub_path = "real-zls", .data = "own" });
+            try bin.symLink(testing.io, "real-zls", "zls", .{});
+        }
+    }.f, &out);
+    var rb: [8]u8 = undefined;
+    try testing.expectEqualStrings("own", try Io.Dir.cwd().readFile(testing.io, cmd, &rb));
+}
+
+test "plugins out (#606 review): a program that can't be copied stays the one that runs" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    // Root reads what it can't.
+    if (std.os.linux.geteuid() == 0) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    const cmd = try ownBinCommand(&tmp, root, struct {
+        fn f(bin: Io.Dir) !void {
+            try bin.writeFile(testing.io, .{ .sub_path = "zls", .data = "own", .flags = .{ .permissions = .fromMode(0o111) } });
+        }
+    }.f, &out);
+    try testing.expect(std.mem.endsWith(u8, cmd, "/plugins/zig/bin/zls"));
+    // Never a home outside `servers/` (#606 review).
+    try testing.expectEqual(null, @import("lsp/installs.zig").homeOf(cmd));
+}
+
+test "plugins out (#612): a plugin installed over a version folder runs its current" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf).?;
+    const sum: [64]u8 = @splat('a');
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.1.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "zls", "language": "zig", "file_types": [".zig"], "command": ["zls"],
+        \\    "download": {{ "{s}": {{ "url": "https://x/zls.tar.xz", "sha256": "{s}", "size": 10, "format": "tar.xz", "program": "zls", "version": "0.15.1" }} }} }} ] }} }}
+    , .{ sys, &sum });
+    defer testing.allocator.free(manifest);
+    try tmp.dir.createDirPath(io, "home/swala/plugins/zig");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/zig/plugin.json", .data = manifest });
+    try tmp.dir.createDirPath(io, "home/swala/servers/zig/zls/0.14.0");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/servers/zig/zls/0.14.0/zls", .data = "kept" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/servers/zig/zls/current", .data = "0.14.0" });
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    var set = try scan(testing.allocator, io, .{ .xdg_data_home = home, .xdg_data_dirs = "/nonexistent" }, "0.11.0");
+    defer set.deinit();
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/zig/zls/0.14.0/zls", .{home});
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(want, set.get("zig").?.language_servers[0].command[0]);
+}
+
+test "servers by version (#603): a user's plugin's download in the servers folder too, its old bin/ moved there once; no data folder, no download" {
+    if (@import("builtin").os.tag != .linux or @import("lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(io, ".", &buf)];
+    var sys_buf: [32]u8 = undefined;
+    const sys = @import("lsp/download.zig").key(&sys_buf).?;
+    const sum: [64]u8 = @splat('a');
+    const manifest = try std.fmt.allocPrint(testing.allocator,
+        \\{{ "schema": 1, "id": "rust", "name": "Rust", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "ra", "language": "rust", "file_types": [".rs"], "command": ["rust-analyzer"],
+        \\    "download": {{ "{s}": {{ "url": "https://x/ra.gz", "sha256": "{s}", "size": 10, "format": "gz", "version": "2025-01-06" }} }} }} ] }} }}
+    , .{ sys, &sum });
+    defer testing.allocator.free(manifest);
+    try tmp.dir.createDirPath(io, "home/swala/plugins/rust/bin");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/rust/plugin.json", .data = manifest });
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/swala/plugins/rust/bin/rust-analyzer", .data = "old" });
+    const home = try std.fmt.allocPrint(testing.allocator, "{s}/home", .{root});
+    defer testing.allocator.free(home);
+    // Not the machine's distribution plugins (#611: an installed older
+    // swala's warn).
+    var set = try scan(testing.allocator, io, .{ .xdg_data_home = home, .xdg_data_dirs = "/nonexistent" }, "0.5.0");
+    defer set.deinit();
+    const s = set.get("rust").?.language_servers[0];
+    try testing.expectEqualStrings("2025-01-06", s.download.?.version);
+    // Copied as "migrated" (#606 review): it runs until the pin's
+    // download, which it isn't; the plugin's own bin/ left as it was.
+    const want = try std.fmt.allocPrint(testing.allocator, "{s}/swala/servers/rust/rust-analyzer/migrated/rust-analyzer", .{home});
+    defer testing.allocator.free(want);
+    try testing.expectEqualStrings(want, s.command[0]);
+    var rb: [8]u8 = undefined;
+    try testing.expectEqualStrings("old", try Io.Dir.cwd().readFile(io, want, &rb));
+    try testing.expectEqualStrings("old", try tmp.dir.readFile(io, "home/swala/plugins/rust/bin/rust-analyzer", &rb));
+    // The pin is still wanted: not there.
+    const OnPath = struct {
+        pub fn call(_: @This(), _: []const u8) bool {
+            return false;
+        }
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const wants = try @import("lsp/installs.zig").wantsOf(arena.allocator(), io, "rust", set.get("rust").?.language_servers, OnPath{});
+    try testing.expectEqual(1, wants.len);
+    // No data folder: nowhere to put a download.
+    var none = try scan(testing.allocator, io, .{ .xdg_data_dirs = home }, "0.5.0");
+    defer none.deinit();
+    try testing.expectEqual(null, none.get("rust").?.language_servers[0].download);
 }
 
 test "a manifest's settings (#298 review): a setting's warning names its plugin's folder; an integer's bounds compared as integers" {

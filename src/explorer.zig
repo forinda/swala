@@ -106,7 +106,7 @@ pub const Explorer = struct {
     pub fn toggle(e: *Explorer, gpa: std.mem.Allocator, io: ?std.Io, root: []const u8) error{OutOfMemory}!void {
         e.shown = !e.shown;
         e.revealed.clearRetainingCapacity(); // shown again: the file shown revealed
-        if (!e.shown) return;
+        if (!e.shown or root.len == 0) return; // no folder: nothing to read
         errdefer e.shown = false;
         try e.load(gpa, io, root);
     }

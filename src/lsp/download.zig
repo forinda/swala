@@ -45,9 +45,10 @@ pub const Download = struct {
     format: Format,
     /// The program's path in a `tar.gz`, `tar.xz` or `zip`.
     program: []const u8 = "",
-    /// Not pinned but asked of a catalog when it's offered (#263): `url`,
-    /// `sha256` and `size` come from its answer (`lsp/catalog.zig`).
-    catalog: ?@import("catalog.zig").Kind = null,
+    /// Not pinned but asked of a catalog when it's offered (#263, #611):
+    /// `url`, `sha256`, `size` and `version` come from its answer
+    /// (`lsp/catalog.zig`), described by the plugin.
+    catalog: ?@import("catalog.zig").Catalog = null,
     /// `"unpack": "all"` (#359): the package unpacked whole into
     /// `bin/<name>.pkg/` (an npm tarball's top folder, `package/`, left
     /// out), `bin/<name>` a link to `program` in it: a Node server
@@ -57,6 +58,9 @@ pub const Download = struct {
     /// unpacked whole into `bin/<name>.with/<package>/` before the
     /// program is put in place, so a program there means they are too.
     with: []const Package = &.{},
+    /// The version the manifest pins (#603), leading its install
+    /// folder's name (`installs.versionName`); "" for none.
+    version: []const u8 = "",
 };
 
 /// A package a server's download brings with it (#359): TypeScript for
@@ -80,6 +84,10 @@ pub fn copy(gpa: std.mem.Allocator, d: Download) error{OutOfMemory}!Download {
     errdefer gpa.free(out.url);
     out.program = try gpa.dupe(u8, d.program);
     errdefer gpa.free(out.program);
+    out.version = try gpa.dupe(u8, d.version);
+    errdefer gpa.free(out.version);
+    if (d.catalog) |c| out.catalog = try @import("catalog.zig").copy(gpa, c);
+    errdefer if (out.catalog) |c| @import("catalog.zig").free(gpa, c);
     const with = try gpa.alloc(Package, d.with.len);
     var n: usize = 0;
     errdefer {
@@ -101,6 +109,8 @@ pub fn copy(gpa: std.mem.Allocator, d: Download) error{OutOfMemory}!Download {
 
 /// Frees what `copy` made.
 pub fn free(gpa: std.mem.Allocator, d: Download) void {
+    if (d.catalog) |c| @import("catalog.zig").free(gpa, c);
+    gpa.free(d.version);
     for (d.with) |p| {
         gpa.free(p.name);
         gpa.free(p.url);
@@ -112,7 +122,7 @@ pub fn free(gpa: std.mem.Allocator, d: Download) void {
 
 test "download (#359): copied whole, its packages too; out of memory at any point leaks nothing" {
     const with = [_]Package{ .{ .name = "typescript", .url = "https://e.org/t.tgz", .sha256 = @splat(1), .size = 2 }, .{ .name = "b", .url = "https://e.org/b", .sha256 = @splat(2), .size = 3 } };
-    const d: Download = .{ .url = "https://e.org/p.tgz", .sha256 = @splat(3), .size = 4, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with };
+    const d: Download = .{ .url = "https://e.org/p.tgz", .sha256 = @splat(3), .size = 4, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with, .catalog = @import("catalog.zig").zigForTest(undefined) };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn run(gpa: std.mem.Allocator, x: Download) !void {
             const c = try copy(gpa, x);
@@ -120,6 +130,8 @@ test "download (#359): copied whole, its packages too; out of memory at any poin
             try std.testing.expect(c.whole);
             try std.testing.expectEqualStrings("typescript", c.with[0].name);
             try std.testing.expect(c.with[1].url.ptr != x.with[1].url.ptr);
+            // #611: its catalog's strings its own too.
+            try std.testing.expect(c.catalog.?.url.ptr != x.catalog.?.url.ptr);
         }
     }.run, .{d});
 }

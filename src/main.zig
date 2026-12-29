@@ -362,11 +362,22 @@ fn waitRemote(gpa: std.mem.Allocator, io: std.Io, path: []const u8, paths: std.j
     }
 }
 
+/// The process's arguments as NUL-terminated UTF-8 strings, on every system.
+fn argvOf(arena: std.mem.Allocator, args: std.process.Args) ![]const [*:0]const u8 {
+    if (builtin.os.tag != .windows) return args.vector;
+    const all = try args.toSlice(arena);
+    const out = try arena.alloc([*:0]const u8, all.len);
+    for (all, out) |a, *o| o.* = a.ptr;
+    return out;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const env = init.environ_map;
-    const argv = init.minimal.args.vector;
+    // Every system's arguments as UTF-8 (Windows hands over one UTF-16
+    // command line, `args.vector` isn't argv there).
+    const argv = try argvOf(init.arena.allocator(), init.minimal.args);
     // #580: glibc or musl, before any plugin is read (their downloads).
     @import("lsp/download.zig").libc = @import("lsp/download.zig").detectLibc(io, "");
     if (argv.len >= 2 and std.mem.eql(u8, std.mem.span(argv[1]), "--remote")) {
@@ -559,6 +570,9 @@ pub fn main(init: std.process.Init) !u8 {
     view.plugin_panels.output = &out;
     // The project's session (#138): its tabs back; with no arguments and
     // none, the Welcome tab.
+    // Views where `layout.views` puts them first (#497 review), so the
+    // session's side views come back in their own places.
+    view.places = s.config.options.views;
     const restored = try @import("session.zig").restore(view);
     if (args.len < 2 and !restored) try view.showWelcome();
     // What's New after an update (#586): version.txt in the state folder
@@ -599,7 +613,7 @@ pub fn main(init: std.process.Init) !u8 {
     } else null;
     var title_buf: [256]u8 = undefined;
     const title = if (view.welcome_shown or shown == null) "swala" else shown.?.doc.title(&title_buf) catch "swala";
-    var diag: zui.Window.Diagnostics = .{};
+    var diag: WindowDiagnostics = .{};
     var window = zui.Window.openFromEnv(gpa, env, title, &diag) catch |e| {
         var err_buf: [512]u8 = undefined;
         var err_out = std.Io.File.stderr().writer(io, &err_buf);
@@ -794,6 +808,8 @@ const App = struct {
     language: ?[]const u8,
     /// `panel.position` as `apply` last copied it into the view (#495).
     panel_seen: ?configMod.PanelPosition = null,
+    /// `layout.views` as `apply` last copied it into the view (#497).
+    views_seen: ?configMod.ViewPlaces = null,
     watch: ?*Watch = null,
     /// keymap.json's.
     watch_keys: ?*Watch = null,
@@ -1011,6 +1027,7 @@ const App = struct {
             // Another folder: its panel position in force whatever was
             // moved in the last (#556 review).
             app.panel_seen = null;
+            app.views_seen = null;
             app.project.deinit(app.io, app.gpa);
             if (now) |r| {
                 app.project.root = try app.gpa.dupe(u8, r);
@@ -1246,6 +1263,11 @@ const App = struct {
         if (app.panel_seen != app.config.options.panel_position) {
             app.panel_seen = app.config.options.panel_position;
             app.view.dock.position = app.config.options.panel_position;
+        }
+        // The views' places too (#497), each moved to where it lives now.
+        if (app.views_seen == null or !std.meta.eql(app.views_seen.?, app.config.options.views)) {
+            app.views_seen = app.config.options.views;
+            app.view.placeAll(app.config.options.views);
         }
         var o = app.config.options;
         o.tab_width = app.config.tabWidthFor(app.language);
@@ -1685,6 +1707,7 @@ const App = struct {
         try app.view.build(f);
         app.saveDiffLayout();
         app.savePanelPosition();
+        app.saveViewPlaces();
         app.saveChrome();
     }
 
@@ -1743,6 +1766,29 @@ const App = struct {
         }
     }
 
+    /// `move_view` moved a view (#497): every place kept as `layout.views`
+    /// in the user's config.json (those not at their defaults); in force
+    /// now unless a folder sets its own.
+    fn saveViewPlaces(app: *App) void {
+        if (!app.view.views_moved) return;
+        app.view.views_moved = false;
+        if (layoutAbove(app.config.from.views)) {
+            // ponytail: not written, so the folder's own map isn't copied
+            // into the user's; a move for every folder then goes through
+            // config.json by hand.
+            return app.view.say(.info, "This folder sets its own view places: the move is for this window only.", .{});
+        }
+        var aw: std.Io.Writer.Allocating = .init(app.gpa);
+        defer aw.deinit();
+        writeViews(&aw.writer, app.view.places) catch return;
+        @import("settings_window.zig").writeSetting(app.gpa, app.io, app.user_path, "layout.views", aw.written()) catch |e| {
+            std.log.scoped(.swala).warn("layout.views not written: {t}", .{e});
+            return app.view.say(.warning, "The view moved, but config.json couldn't be written ({t}): it's back where it was next time.", .{e});
+        };
+        app.config.options.views = app.view.places;
+        app.views_seen = app.view.places;
+    }
+
     /// The diff view's layout switch moved (#418): kept as `diff.layout`
     /// in the user's config.json, for the next time it opens.
     fn saveDiffLayout(app: *App) void {
@@ -1767,6 +1813,18 @@ const App = struct {
             app.config.options.diff_layout = l;
             app.view.options.diff_layout = l;
         }
+    }
+
+    /// `places` as `layout.views`' value: the views away from their
+    /// defaults, `{}` with none.
+    fn writeViews(out: *std.Io.Writer, places: configMod.ViewPlaces) !void {
+        try out.writeAll("{");
+        var first = true;
+        for (std.enums.values(configMod.ViewId)) |id| if (places.get(id) != configMod.view_places_default.get(id)) {
+            try out.print("{s} \"{t}\": \"{t}\"", .{ if (first) "" else ",", id, places.get(id) });
+            first = false;
+        };
+        try out.writeAll(if (first) "}" else " }");
     }
 
     fn layoutAbove(k: ?@import("layers.zig").Kind) bool {
@@ -1955,8 +2013,11 @@ const App = struct {
         u.len = value.len;
         const now = if (u.key == .icon_set) config.icon_set else config.theme.dark;
         if (std.mem.startsWith(u8, now, p.id) and now.len > p.id.len and now[p.id.len] == ':') return;
+        const was = app.view.notice.serial;
         app.view.say(.info, "Use {s}'s {s}?", .{ p.name, what });
-        app.view.notice.use = u;
+        // Refused (a download's Try Again shows): its Use not put on that
+        // notice (#606 review).
+        if (app.view.notice.serial != was) app.view.notice.use = u;
     }
 
     /// The notice's Use pressed: the set or theme written, read again.
@@ -2201,8 +2262,9 @@ const App = struct {
         if (app.servers) |sv| try sv.restart(if (app.ui) |u| &u.sources else null);
         const summary = msg.written();
         const then = offer_text[0..offer_len];
+        const was = app.view.notice.serial;
         if (summary.len > 0) app.view.say(.info, "Plugins: {s}.{s}{s}", .{ summary, if (then.len > 0) " " else "", then }) else app.view.say(.info, "Plugins reloaded.{s}{s}", .{ if (then.len > 0) " " else "", then });
-        app.view.notice.use = offer;
+        if (app.view.notice.serial != was) app.view.notice.use = offer;
         return true;
     }
 
@@ -2210,6 +2272,17 @@ const App = struct {
     fn takePluginReload(app: *App) !void {
         if (!app.view.plugins_reload) return;
         app.view.plugins_reload = false;
+        // Grammars a crash flag turned off tried again too: a reload
+        // starts afresh (a flag can be left by a swala killed hard).
+        if (app.files) |fs| {
+            const langs = @import("syntax/languages.zig");
+            var back: [langs.max]*const langs.Language = undefined;
+            const n = try fs.retryGrammars(&back);
+            @import("view/groups.zig").resyncSyntax(app.view, fs);
+            for (back[0..n]) |l| if (app.view.crashes_said.fetchRemove(l.names[0])) |kv| app.gpa.free(kv.key);
+        }
+        // Downloads that failed this run tried again too (#599).
+        @import("view/download_bar.zig").retryFailed(app.view);
         _ = try app.followPlugins(true);
     }
 
@@ -2328,6 +2401,13 @@ const App = struct {
                 std.log.warn("plugins' languages left out: {t}", .{e});
             };
             s.listInstalled(app.config) catch |e| std.log.warn("plugins not listed: {t}", .{e});
+            // The plugins' languages made again (a rescan, a plugin turned
+            // on or off): open files moved onto them, their highlighting
+            // in every group (#606 review).
+            if (app.files) |fs| {
+                fs.relinkLanguages() catch |e| std.log.warn("open files' languages not followed: {t}", .{e});
+                @import("view/groups.zig").resyncSyntax(app.view, fs);
+            }
         };
         var fresh = try configMod.Config.loadWith(app.gpa, app.io, app.layersNow(), app.plugins);
         if (how != .folder and fresh.broken & ~app.config.broken != 0) {
@@ -2542,6 +2622,38 @@ test "move_panel (#495): the position written to the user's config.json and in f
     var buf: [256]u8 = undefined;
     const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
     try std.testing.expect(std.mem.indexOf(u8, text, "\"panel.position\": \"left\"") != null);
+}
+
+test "move_view (#497): the places written to the user's config.json, in force at once; layout.views read puts views there" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const user = pb[0..try tmp.dir.realPathFile(std.testing.io, ".", &pb)];
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "{\n  // kept\n  \"tab_width\": 2\n}\n" });
+    var editor = try @import("Editor.zig").init(gpa, "x");
+    defer editor.deinit();
+    var view = try View.init(gpa, &.{}, &editor);
+    defer view.deinit();
+    var config = try configMod.Config.parse(gpa, "{ \"layout.views\": { \"outline\": \"secondary\" } }", "config.json");
+    defer config.deinit();
+    var app: App = .{ .gpa = gpa, .io = std.testing.io, .view = &view, .config = &config, .layers = &.{}, .user_path = user, .language = null };
+    try app.apply();
+    try std.testing.expectEqual(configMod.ViewPlace.secondary, view.places.get(.outline));
+    try std.testing.expect(!view.views_moved);
+    try @import("view/places.zig").move(&view, .search, .secondary);
+    app.saveViewPlaces();
+    try app.apply();
+    try std.testing.expectEqual(configMod.ViewPlace.secondary, view.places.get(.search));
+    try std.testing.expect(!view.views_moved);
+    var buf: [512]u8 = undefined;
+    const text = try tmp.dir.readFile(std.testing.io, "config.json", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "// kept") != null and std.mem.indexOf(u8, text, "\"tab_width\": 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"layout.views\": { \"search\": \"secondary\", \"outline\": \"secondary\" }") != null);
+    // Read back, the same places.
+    var back = try configMod.Config.parse(gpa, text, "config.json");
+    defer back.deinit();
+    try std.testing.expect(std.meta.eql(view.places, back.options.views));
 }
 
 test "move_panel (#556 review): a move in a folder that sets its own position doesn't follow into another folder setting the same" {
@@ -2908,8 +3020,10 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // TypeScript version, which picks a program (#537); a new window and
     // a folder in one, which start swala again (#552); the window's nine
     // pieces, written to the user's config.json (#533); a terminal split
-    // and the keys moved between splits (#585).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3, gated);
+    // and the keys moved between splits (#585); reloading from disk,
+    // which drops the person's edits (#567); the two side bars' toggles,
+    // which may show a terminal (#497).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -3091,6 +3205,8 @@ test "SWALA_STARTUP_EXIT: the run ends after the first frame shown, the start lo
     var env: std.process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("SWALA_FONT_DISCOVERY", "off");
+    // Not the machine's distribution plugins (an installed swala's).
+    try env.put("XDG_DATA_DIRS", "/nonexistent");
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
@@ -3115,6 +3231,8 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
     var env: std.process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("SWALA_FONT_DISCOVERY", "off");
+    // Not the machine's distribution plugins (an installed swala's).
+    try env.put("XDG_DATA_DIRS", "/nonexistent");
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
@@ -3138,7 +3256,11 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
 /// `zui.Window.openFromEnv` in `env`): what's wrong on one line, what to
 /// do on the next. zui's `NoDisplay` and `ConnectionRefused` each cover two
 /// cases, told apart here by the environment and the socket's path.
-fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.process.Environ.Map, diag: zui.Window.Diagnostics) !void {
+/// What zui says about a window it couldn't open: Wayland's and X11's
+/// details; nothing on Windows.
+const WindowDiagnostics = if (@hasDecl(zui.Window, "Diagnostics")) zui.Window.Diagnostics else struct {};
+
+fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.process.Environ.Map, diag: WindowDiagnostics) !void {
     const runtime_dir = env.get("XDG_RUNTIME_DIR");
     const display = env.get("WAYLAND_DISPLAY");
     var buf: [108]u8 = undefined;
@@ -3241,6 +3363,8 @@ fn pluginCommand(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Env
         .get = net.getter(),
         .out = &out.interface,
         .confirm = &in.interface,
+        .download_servers = config.download_servers,
+        .path = env.get("PATH") orelse "",
     }, cmd, id);
 }
 
@@ -3372,6 +3496,7 @@ test {
     _ = @import("lsp/framing.zig");
     _ = @import("lsp/position.zig");
     _ = @import("lsp/download.zig");
+    _ = @import("lsp/installs.zig");
     _ = @import("lsp/schemas.zig");
     _ = @import("schemas.zig");
     _ = @import("lsp/minisign.zig");
@@ -3461,7 +3586,7 @@ test "the desktop entry names swala's app id, its icon and the files it opens" {
 /// Opens a window as `main` does, in `env`, and gives the message for
 /// the error it fails with.
 fn noWindowFor(buf: []u8, env: *const std.process.Environ.Map) ![]const u8 {
-    var diag: zui.Window.Diagnostics = .{};
+    var diag: WindowDiagnostics = .{};
     var w = zui.Window.openFromEnv(std.testing.allocator, env, "t", &diag) catch |e| {
         var out: std.Io.Writer = .fixed(buf);
         try noWindow(&out, std.testing.io, e, env, diag);
@@ -3608,6 +3733,8 @@ test "the theme follows the desktop's color scheme while swala runs, dark when i
     var env: std.process.Environ.Map = .init(gpa);
     defer env.deinit();
     try env.put("SWALA_FONT_DISCOVERY", "off");
+    // Not the machine's distribution plugins (an installed swala's).
+    try env.put("XDG_DATA_DIRS", "/nonexistent");
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
@@ -3847,7 +3974,7 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     var s: Startup = undefined;
     try s.init(gpa, io, &env, &ui, null, .begin(io), false);
     defer s.deinit();
-    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .user_path = s.layers.user_path, .startup = &s };
+    var app: App = .{ .gpa = gpa, .io = io, .view = &s.view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = null, .ui = &ui, .phases = &s.phases, .files = &s.files, .user_path = s.layers.user_path, .startup = &s };
     const said = struct {
         fn text(v: *const View) []const u8 {
             return v.notice.buf[0..v.notice.len];
@@ -3938,6 +4065,20 @@ test "plugins changed from the command line while swala runs (#275): picked up, 
     try std.testing.expect(!s.view.plugins_reload);
     try std.testing.expectEqual(before + 1, s.old_plugins.items.len);
     try std.testing.expectEqualStrings("Plugins reloaded.", said.text(&s.view));
+    // A grammar a crash flag turned off (a gone swala's): tried again.
+    if (@import("syntax/crash.zig").Flags.supported) if (app.files) |fs| if (fs.set.flags) |fl| if (fl.dir) |d| {
+        const level = std.testing.log_level;
+        defer std.testing.log_level = level;
+        std.testing.log_level = .err; // the crash's warning, on purpose
+        try d.writeFile(io, .{ .sub_path = "crashed-json-99999999", .data = "" });
+        fs.set.crashed = @splat(null);
+        const json = @import("syntax/languages.zig").byName("json").?;
+        try std.testing.expect(fs.set.isCrashed(json));
+        try @import("view/test_harness.zig").runJsonForTest(&s.view, "{\"reload_plugins\": {}}");
+        try app.takePluginReload();
+        try std.testing.expect(!fs.set.isCrashed(json));
+        try std.testing.expectError(error.FileNotFound, d.access(io, "crashed-json-99999999", .{}));
+    };
 }
 
 test "plugins installed or removed while swala runs (#100): scanned again, with their servers and languages" {

@@ -541,6 +541,23 @@ pub const Set = struct {
 
     const index = languages.indexOf;
 
+    /// The plugins' languages made again (a rescan): their highlighters
+    /// and parsers dropped, a plugin's index now naming another.
+    pub fn dropPlugins(set: *Set) void {
+        for (set.highlighters[languages.all.len..]) |*h| if (h.*) |*x| {
+            x.deinit();
+            h.* = null;
+        };
+        for (set.parsers[languages.all.len..]) |*p| if (p.*) |*x| {
+            x.deinit();
+            p.* = null;
+        };
+        // Asked again by name (#606 review): another language's answer
+        // isn't this one's.
+        @memset(set.crashed[languages.all.len..], null);
+        set.generation +%= 1;
+    }
+
     /// After `theme` changed in place (another theme loaded): every
     /// highlighter's captures resolved in it again, and the spans that
     /// `Highlights` cached in the old one's styles dropped.
@@ -579,12 +596,33 @@ pub const Set = struct {
         return l.tsLanguage();
     }
 
+    /// Reload Plugins: gone swalas' crash flags deleted and every
+    /// language asked again (`isCrashed`); fills `out` with the
+    /// languages that were off for it. Returns how many.
+    pub fn retryCrashed(set: *Set, out: []*const languages.Language) usize {
+        var n: usize = 0;
+        for ([2][]const *const languages.Language{ &languages.all, languages.plugins }) |list| for (list) |l| {
+            if (set.crashed[index(l)] orelse false) {
+                if (n < out.len) {
+                    out[n] = l;
+                    n += 1;
+                }
+            }
+        };
+        if (set.flags) |f| _ = f.forget();
+        set.crashed = @splat(null);
+        // Spans cached on the lexer's answer go (#606 review): a reload
+        // that stops at a broken config.json restyles nothing.
+        set.generation +%= 1;
+        return n;
+    }
+
     /// Whether `l`'s grammar crashed swala last time it ran (asked once).
     pub fn isCrashed(set: *Set, l: *const languages.Language) bool {
         const slot = &set.crashed[index(l)];
         if (slot.* == null) {
             slot.* = if (set.flags) |f| f.crashed(l.names[0]) else false;
-            if (slot.*.?) log.warn("{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted", .{ l.names[0], set.flags.?.path, l.names[0] });
+            if (slot.*.?) log.warn("{s}: its grammar crashed swala last time; colored by a lexer until Reload Plugins tries it again", .{l.names[0]});
         }
         return slot.*.?;
     }
@@ -685,6 +723,13 @@ pub const Highlights = struct {
         var it = hl.cache.valueIterator();
         while (it.next()) |v| hl.gpa.free(v.*);
         hl.cache.clearRetainingCapacity();
+    }
+
+    /// The plugins' languages made again: embedded trees are kept by a
+    /// language's index, which may name another now (#606 review).
+    pub fn dropInjected(hl: *Highlights) void {
+        hl.clear();
+        hl.clearInjected();
     }
 
     fn clearInjected(hl: *Highlights) void {
@@ -1419,4 +1464,28 @@ test "a plugin's grammar (#215): colors a file, and embedded by name; a query th
     // A Markdown fence names it.
     try expectSpansIn(&set, &languages.markdown, "```plugged\n[2]\n```\n", "```:punctuation plugged\n:literal 2:number ```:punctuation \n:literal");
     try expectSpansIn(&set, &broken, "{\"a\": 1}", "1:number");
+}
+
+test "retryCrashed (#606 review): spans cached on the lexer's answer dropped (the generation moves)" {
+    var set = Set.init(std.testing.allocator, &@import("../theme.zig").Theme.dark);
+    defer set.deinit();
+    const before = set.generation;
+    var out: [4]*const languages.Language = undefined;
+    _ = set.retryCrashed(&out);
+    try std.testing.expect(set.generation != before);
+}
+
+test "dropPlugins (#606 review): a plugin's crash answer isn't kept for the language at its index after a rescan" {
+    var set = Set.init(std.testing.allocator, &@import("../theme.zig").Theme.dark);
+    defer set.deinit();
+    const rb: languages.Language = .{ .names = &.{"ruby"}, .extensions = &.{".rb"}, .highlights = "", .injections = "" };
+    const lua: languages.Language = .{ .names = &.{"lua"}, .extensions = &.{".lua"}, .highlights = "", .injections = "" };
+    const one = [_]*const languages.Language{&rb};
+    languages.plugins = &one;
+    defer languages.plugins = &.{};
+    set.crashed[Set.index(&rb)] = true;
+    const two = [_]*const languages.Language{ &lua, &rb };
+    languages.plugins = &two;
+    set.dropPlugins();
+    try std.testing.expect(!set.isCrashed(&lua));
 }

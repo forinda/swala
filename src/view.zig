@@ -16,6 +16,7 @@
 //! `view/test_harness.zig`.
 
 const std = @import("std");
+const places = @import("view/places.zig");
 const zui = @import("zui");
 const Background = @import("syntax/Background.zig");
 const dock = @import("view/dock.zig");
@@ -80,7 +81,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets, move_view, move_view_place };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -199,6 +200,8 @@ pub const View = struct {
     /// The window had the focus last frame: getting it back reads the
     /// repository's status again.
     was_focused: bool = true,
+    /// When the open files' stamps were last looked at (#567).
+    disk_checked_ms: i64 = 0,
     /// The activity bar (#164) and the status bar (#139) are shown.
     // ponytail: no setting or menu item hides them yet (#149).
     activity_bar_shown: bool = true,
@@ -315,6 +318,25 @@ pub const View = struct {
     backups: @import("hot_exit.zig").Backups = .{},
     /// A menu bar item chosen, run in the next frame (`buildChrome`).
     menu_action: ?keymap.Action = null,
+    /// Where each view lives (#497): `layout.views` as the app last
+    /// copied it, or as `move_view` moved it since.
+    places: @import("config.zig").ViewPlaces = @import("config.zig").view_places_default,
+    /// The view each side bar's toggle hid last, shown again by it (as
+    /// VS Code's side bar toggle).
+    place_last: std.EnumArray(@import("config.zig").ViewPlace, ?@import("config.zig").ViewId) = .initFill(null),
+    /// The side views shown at the last `places.sync`.
+    places_seen: std.EnumSet(@import("config.zig").ViewId) = .empty,
+    /// `move_view` moved one: the app writes `layout.views`.
+    views_moved: bool = false,
+    /// Move View…'s view, chosen in the palette's first step.
+    move_view_pick: ?@import("config.zig").ViewId = null,
+    /// A view's Move to… menu, while open.
+    /// Which side bar held the keys last frame (#497 review): hiding its
+    /// view gives them back to the text, else they stay where they are.
+    bar_keys: std.EnumArray(@import("config.zig").ViewPlace, bool) = .initFill(false),
+    /// The Move to… menu's choice, applied by `places.sync` next frame.
+    move_pending: ?struct { view: @import("config.zig").ViewId, to: @import("config.zig").ViewPlace } = null,
+    move_menu: ?struct { view: @import("config.zig").ViewId, owner: zui.Id, anchor: zui.DrawList.Rect } = null,
     /// A menu showed in the last frame (the menu bar's, a context
     /// menu): Escape is its, not the bars' and panels' behind it.
     menu_up: bool = false,
@@ -418,6 +440,14 @@ pub const View = struct {
     group: usize = 0,
     /// The next new group's key.
     group_key: u32 = 1,
+    /// Each group's strip and text this frame (#609), by `groups.cells`.
+    cells: [@import("view/groups.zig").max]@import("view/groups.zig").Cell = undefined,
+    cells_len: usize = 0,
+    /// Drawing a group with another under it: no bottom dock under its
+    /// text (`bottomHeight`).
+    upper_cell: bool = false,
+    /// The tab strips' height this frame (`buildChrome`).
+    strip_h: f32 = 0,
     /// The active group's text to take the keys in the next frame.
     group_focus: bool = false,
     /// Drawing an editor group not active.
@@ -666,6 +696,11 @@ pub const View = struct {
         output: ?[]const u8 = null,
         /// A plugin's icon set or theme offered (#405): Use writes it.
         use: ?Use = null,
+        /// A server's download that failed by itself (#599): Try Again.
+        retry: bool = false,
+        /// The opening of a file changed on disk under unsaved edits
+        /// (#567): Reload, Compare.
+        disk: ?u64 = null,
 
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
@@ -1135,19 +1170,8 @@ pub const View = struct {
             v.plugins_shown = false;
             return;
         }
-        v.hideSideViews();
+        @import("view/places.zig").clearFor(v, .plugins);
         v.plugins_shown = true;
-    }
-
-    /// Every view of the side bar hidden (#488): one shows at a time.
-    pub fn hideSideViews(v: *View) void {
-        v.explorer.hide();
-        v.scm.shown = false;
-        v.outline_shown = false;
-        v.debug_shown = false;
-        v.composer_shown = false;
-        v.plugins_shown = false;
-        v.project.open = false;
     }
 
     /// Plugin `id`'s details in the tab, shown; `pin` keeps the tab,
@@ -1254,7 +1278,8 @@ pub const View = struct {
     /// The dock's height as `layoutBottom` sized it this frame, with
     /// the divider above it (0 hidden).
     pub fn bottomHeight(v: *const View) f32 {
-        if (!v.dock.below) return 0;
+        // A group above another in its column (#609): the dock isn't under it.
+        if (!v.dock.below or v.upper_cell) return 0;
         const r = v.dock.rect;
         return r.h + @as(f32, if (r.h > 0) v.bottom_line else 0);
     }
@@ -1341,9 +1366,20 @@ pub const View = struct {
     }
 
     pub fn toggleSecondarySideBar(v: *View) Editor.Error!void {
-        v.secondary.shown = !v.secondary.shown;
-        // The keys back on the text only when they were in it.
-        if (!v.secondary.shown and v.secondary.held) v.group_focus = true;
+        try @import("view/places.zig").toggleBar(v, .secondary);
+    }
+
+    /// The views each put where `p` says (#497: `layout.views` read
+    /// again), each shown one shown in its new place.
+    pub fn placeAll(v: *View, p: @import("config.zig").ViewPlaces) void {
+        places.placeAll(v, p);
+        v.views_moved = false;
+    }
+
+    /// `toggle_primary_side_bar` (#497): its view hidden, or the one it
+    /// hid shown again.
+    pub fn togglePrimarySideBar(v: *View) Editor.Error!void {
+        try @import("view/places.zig").toggleBar(v, .primary);
     }
 
     /// The panel on the left or right of `main` (#495), its whole height:
@@ -1504,10 +1540,12 @@ pub const View = struct {
         }
         const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
         const use: []const zui.Action = &.{ .{ .name = "use", .label = "Use" }, .{ .name = "not_now", .label = "Not Now" } };
+        const retry: []const zui.Action = &.{.{ .name = "retry", .label = "Try Again" }};
+        const disk: []const zui.Action = &.{ .{ .name = "reload", .label = "Reload" }, .{ .name = "compare", .label = "Compare" } };
         const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.client.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
-            .actions = if (n.output != null) show_output else if (n.use != null) use else &.{},
+            .actions = if (n.output != null) show_output else if (n.use != null) use else if (n.retry) retry else if (n.disk != null) disk else &.{},
         });
         for (r.pressed) |k| {
             if (n.output) |channel| v.problems.showOutput(channel);
@@ -1515,7 +1553,11 @@ pub const View = struct {
             if (n.use) |u| if (k == 0) {
                 v.use_chosen = u;
             };
-            n.revealed = false;
+            if (n.retry) @import("view/download_bar.zig").retryFailed(v);
+            const was = n.serial;
+            if (n.disk) |serial| @import("view/disk_watch.zig").act(v, serial, k);
+            // One it put in its place (a failure said) stays (#606 review).
+            if (n.serial == was) n.revealed = false;
         }
         if (n.card_h != r.height) f.redrawIn(0); // placed by it next frame
         n.card_h = r.height;
@@ -1527,6 +1569,12 @@ pub const View = struct {
 
     pub fn say(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
         const n = &v.notice;
+        // A download's failure (#599) shown with Try Again isn't replaced
+        // by news: its Try Again would go with it.
+        if (severity == .info and n.revealed and n.retry) {
+            log.info(fmt, args);
+            return;
+        }
         var w: std.Io.Writer = .fixed(&n.buf);
         w.print(fmt, args) catch {}; // cut short: what fits
         var len = w.buffered().len;
@@ -1540,12 +1588,14 @@ pub const View = struct {
         n.since_ms = null;
         n.output = null;
         n.use = null;
+        n.retry = false;
+        n.disk = null;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a
     /// terminal opened if none is; again, hidden and the keys back.
     pub fn toggleTerminal(v: *View) Editor.Error!void {
-        dock.toggle(v, .terminal);
+        try @import("view/places.zig").toggle(v, .terminal);
     }
 
     /// `new_terminal` (#93): another terminal in the dock.
@@ -1603,7 +1653,7 @@ pub const View = struct {
             const flagged = set.flags != null and set.isCrashed(l);
             const probed: ?@import("syntax/probe.zig").Verdict = if (l.library) |b| b.probed else null;
             const text = if (flagged)
-                clipped(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until {s}/crashed-{s}-* is deleted. Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib })
+                clipped(&buf, "{s}: its grammar crashed swala last time; colored by a lexer until Reload Plugins tries it again (its flag: {s}/crashed-{s}-*). Its library: {s}.\n", .{ l.names[0], set.flags.?.path, l.names[0], lib })
             else if (probed) |pv| switch (pv) {
                 .works => continue,
                 .refused => |why| clipped(&buf, "{s}: {s}: {s}; colored by a lexer, never loaded into swala.\n", .{ l.names[0], lib, why }),
@@ -1628,7 +1678,7 @@ pub const View = struct {
         if (n > 1)
             v.say(.warning, "{d} grammars can't be used, {s}'s among them, so their files are colored without them.", .{ n, name })
         else if (first_flag)
-            v.say(.warning, "{s}'s grammar crashed swala last time, so its files are colored without it.", .{name})
+            v.say(.warning, "{s}'s grammar crashed swala last time, so its files are colored without it. Reload Plugins tries it again.", .{name})
         else switch (l.library.?.probed.?) {
             .crashed => v.say(.warning, "{s}'s grammar crashed its check, so its files are colored without it.", .{name}),
             .timed_out => v.say(.warning, "{s}'s grammar didn't finish its check in time, so its files are colored without it.", .{name}),
@@ -1812,6 +1862,8 @@ pub const View = struct {
         const bar_rect: zui.DrawList.Rect = .{ .x = main.x, .y = main.y, .w = bar_w, .h = main.h };
         main.x += bar_w;
         main.w -= bar_w;
+        // A view that showed itself wins its side bar (#497).
+        places.sync(v);
         // The secondary side bar right of the editor (#496), a fraction of
         // the window less the activity bar: the side bar doesn't move it.
         var second: ?zui.DrawList.Rect = null;
@@ -1823,9 +1875,9 @@ pub const View = struct {
             second = parts[1];
         } else v.secondary.close_id = .none;
         var side: ?zui.DrawList.Rect = null;
-        if (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open) {
+        if (places.inPlace(v, .primary)) |id| {
             // One side bar: its width the explorer's, whichever shows.
-            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else if (v.composer_shown) "Composer" else "Explorer" });
+            const parts = try zui.widgets.split(f, @src(), main, .row, &v.explorer.fraction, .{ .min_a = 120, .min_b = 200, .label = places.titleOf(id) });
             side = parts[0];
             main = parts[1];
         }
@@ -1848,7 +1900,16 @@ pub const View = struct {
         // A side view shown by a key this frame (#488: Ctrl+Shift+F, then
         // typing in the same frame): its part of the window now, as the
         // split will give it next frame, so what's typed lands in it.
-        if (side == null and (v.explorer.shown or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown or v.project.open)) {
+        if (second == null and v.secondary.shown) {
+            // The secondary side bar too (#497).
+            const share = if (std.math.isNan(v.secondary.width)) 0.22 else v.secondary.width;
+            const w_second = @max(0, @min(main.w - 200 * f.scale, @max(160 * f.scale, @round(main.w * share))));
+            second = .{ .x = main.x + main.w - w_second, .y = main.y, .w = w_second, .h = main.h };
+            main.w -= w_second;
+            area = .{ .x = main.x, .y = main.y + tabs_h, .w = main.w, .h = @max(0, main.h - tabs_h) };
+            f.redrawIn(0);
+        }
+        if (side == null and places.inPlace(v, .primary) != null) {
             const share = if (std.math.isNan(v.explorer.fraction)) 0.22 else v.explorer.fraction;
             const w_side = @max(0, @min(main.w - 200 * f.scale, @max(120 * f.scale, @round(main.w * share))));
             side = .{ .x = main.x, .y = main.y, .w = w_side, .h = main.h };
@@ -1871,14 +1932,14 @@ pub const View = struct {
             // below may draw none.
             if (v.regions.get(.side_bar).background) |bg| try f.draw(.{ .rect = .{ .bounds = sr, .color = bg } });
             try f.draw(.{ .rect = .{ .bounds = .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, .color = f.theme.colors.surface } });
-            const heading = if (v.project.open) "Search" else if (v.scm.shown) "Source Control" else if (v.outline_shown) "Outline" else if (v.plugins_shown) "Plugins" else if (v.debug_shown) "Run and Debug" else if (v.composer_shown) "Composer" else std.fs.path.basename(v.project.root);
-            // The explorer's tools at the header's end (#355).
-            const tools = v.options.chrome.explorer_tools and v.explorer.shown and !v.project.open and !v.scm.shown and !v.outline_shown and !v.plugins_shown and !v.debug_shown and !v.composer_shown;
-            const tools_w = if (tools) try explorerTools(v, f, .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }) else 0;
-            if (sr.w > 2 * inset + tools_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - tools_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
+            if (places.inPlace(v, .primary)) |id| {
+                const end_w = try headerEnd(v, f, @src(), .{ .x = sr.x, .y = sr.y, .w = sr.w, .h = head }, id);
+                const heading = if (id == .explorer) std.fs.path.basename(v.project.root) else places.titleOf(id);
+                if (sr.w > 2 * inset + end_w) try zui.widgets.label(f, .{ .x = sr.x + inset, .y = sr.y, .w = sr.w - 2 * inset - end_w, .h = head }, heading, .{ .color = f.theme.colors.text_muted });
+            }
             side = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = sr.h - head };
         }
-        if (second) |sr| try buildSecondary(v, f, sr);
+        const second_body = if (second) |sr| try buildSecondary(v, f, sr) else null;
         // The window's focus back: the repository and the files may have
         // changed.
         if (f.focused and !v.was_focused) {
@@ -1891,6 +1952,8 @@ pub const View = struct {
             // Files come or gone outside swala, told to the servers (#262).
             try @import("view/lsp_info.zig").focusBack(v);
         }
+        // Open files changed on disk (#567).
+        try @import("view/disk_watch.zig").frame(v, f, f.focused and !v.was_focused);
         // Away: the files as they are, for the focus back to compare.
         if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
@@ -1900,7 +1963,7 @@ pub const View = struct {
             v.git_marks.poll(v.editor.gpa, bg.io, d.path, d.eol == .crlf, &v.editor.buffer.text, v.editor.buffer.changes, bg.wake);
         };
         // The file shown, revealed in the explorer when it changes (#147).
-        if (v.explorer.shown and !v.scm.shown) if (v.document) |d| if (!d.isUntitled() and !std.mem.eql(u8, d.path, v.explorer.revealed.items)) {
+        if (v.explorer.shown) if (v.document) |d| if (!d.isUntitled() and !std.mem.eql(u8, d.path, v.explorer.revealed.items)) {
             v.explorer.revealed.clearRetainingCapacity();
             try v.explorer.revealed.appendSlice(v.editor.gpa, d.path);
             try v.explorer.reveal(v.editor.gpa, d.path);
@@ -1915,104 +1978,75 @@ pub const View = struct {
         // An agent's search runs with Search hidden (#488): its results
         // taken in all the same.
         if (!v.project.open) try v.project.poll(v.editor.gpa);
-        if (v.project.open) {
-            // Search (#488).
-            if (side) |r| {
-                try f.beginNode(.{ .role = .group, .label = "Search", .bounds = r });
-                defer f.endNode();
-                if (try v.project.build(f, r, v)) |c| if (try v.openMatch(c)) {
-                    f.focus(groups.idOf(v, v.group));
-                    moved = true;
-                };
-            }
-        } else if (v.plugins_shown) {
-            // The app draws it there, after the view (main.zig).
-            v.plugins_area = side;
-        } else if (v.debug_shown) {
-            if (side) |r| if (try @import("view/run_debug.zig").build(v, f, r)) {
-                moved = true;
-            };
-        } else if (v.composer_shown) {
-            if (side) |r| try @import("view/composer.zig").build(v, f, r);
-        } else if (v.outline_shown) {
-            if (side) |r| if (try @import("view/lsp_info.zig").buildOutline(v, f, r)) {
-                moved = true;
-            };
-        } else if (v.scm.shown) {
-            v.scm.fetching = v.fetcher.busy();
-            v.scm.doing = v.fetcher.doing();
-            v.scm.verb = v.fetcher.verb();
-            v.scm.box.gpa = v.editor.gpa;
-            v.scm.box.busy = v.committing.busy();
-            v.scm.box.op_busy = v.sequencing.busy();
-            v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
-            if (v.scm.status) |st| if (st.fetched_s != null) {
-                // "Fetched 3 min ago" kept current.
-                f.redrawIn(60_000);
-            };
-            v.scm.counts = v.options.chrome.scm_counts;
-            if (side) |r| if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
-                if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
-            };
-        } else if (side) |r| {
-            if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
-                if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
-            }
-            if (v.explorer.shown) {
-                const fm = @import("view/file_menu.zig");
-                try fm.explorer(v, f, r);
-                try @import("view/dropping.zig").explorer(v, f, r);
-                // Rename's field submitted (#531): done, or why not under it.
-                if (v.explorer.rename_wanted) |w| {
-                    v.explorer.rename_wanted = null;
-                    if (try fm.renamed(v, w.from, w.name)) |why| {
-                        if (v.explorer.naming) |*n| n.why = why;
-                    } else {
-                        v.explorer.cancelNew(v.editor.gpa);
-                        // Enter's: the tree again; the focus gone elsewhere
-                        // stays there (#568 review).
-                        if (!w.left) v.explorer.focus_list = true;
-                    }
-                }
-            }
-        }
+        if (side) |r| if (places.inPlace(v, .primary)) |id| {
+            if (try buildSideView(v, f, id, r)) moved = true;
+        };
+        try places.buildMenu(v, f);
+        if (second_body) |r| if (places.inPlace(v, .secondary)) |id| {
+            var scope: @import("region.zig").Scope = undefined;
+            scope.begin(f, @import("region.zig").secondaryOf(v.regions));
+            defer scope.end(f);
+            if (try buildSideView(v, f, id, r)) moved = true;
+        };
+        places.noteKeys(v, f, side, second);
         side_scope.end(f);
         v.settings_area = null;
         v.plugin_tab_area = null;
         // The editor groups side by side (#188): the others first, as
         // they were; then the active one, its id taken now (a key may
         // have changed which it is).
-        const cols = try groups.columns(f, groups.count(v), area);
-        for (cols, 0..) |col, k| {
-            if (k > 0) try @import("divider.zig").vertical(f, col.x - @max(1, @round(f.scale)), area.y, area.h);
+        // Rows in columns (#609): the cells buildChrome laid the strips in.
+        // Again now the dock is laid out (#609 review): rows share what's
+        // above it. Strips laid out before it moved: drawn again next frame.
+        {
+            const cs = try groups.cells(v, f, area, v.strip_h);
+            const same = cs.len == v.cells_len and for (cs, v.cells[0..cs.len]) |a, b| {
+                if (!std.meta.eql(a, b)) break false;
+            } else true;
+            if (!same) f.redrawIn(0);
+            @memcpy(v.cells[0..cs.len], cs);
+            v.cells_len = cs.len;
+        }
+        const cells = v.cells[0..v.cells_len];
+        const line_w = @max(1, @round(f.scale));
+        for (cells, 0..) |cell, k| {
+            if (cell.top and cell.body.x > area.x) try @import("divider.zig").vertical(f, cell.body.x - line_w, area.y, area.h);
+            if (!cell.top) try @import("divider.zig").horizontal(f, cell.strip.x, cell.strip.y - line_w, cell.strip.w);
             if (k == v.group) continue;
             const was = v.group;
             groups.activate(v, k);
             defer groups.activate(v, was);
-            try v.drawOther(f, metrics, col, notice_h, k);
+            v.upper_cell = !cell.last;
+            defer v.upper_cell = false;
+            try v.drawOther(f, metrics, cell.body, if (cell.top) notice_h else 0, k);
         }
         if (v.group_wanted) |k| {
             v.group_wanted = null;
             groups.focus(v, k);
             f.redrawIn(0);
         }
-        const here = cols[v.group];
+        const here_cell = cells[@min(v.group, cells.len - 1)];
+        const here = here_cell.body;
+        v.upper_cell = !here_cell.last;
+        defer v.upper_cell = false;
+        // The bars over the editor sit over the top row only.
+        const notice_h_active = if (here_cell.top) notice_h else 0;
         const here_id = groups.idOf(v, v.group);
         try f.pushId(groups.scopeOf(v, v.group));
         if (v.welcome_shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             if (try welcome.build(f, page, &v.keymap, &v.recent, v.canStartWindows())) |c| try v.followWelcome(f, c);
         } else if (v.about_shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             try v.buildAbout(f, page);
         } else if (v.settings_shown) {
             // The app draws the rows there, after the view (main.zig).
-            v.settings_area = v.pageRect(here, notice_h);
+            v.settings_area = v.pageRect(here, notice_h_active);
         } else if (v.plugin_tab_shown) {
             // A plugin's details (#348): the app's too.
-            v.plugin_tab_area = v.pageRect(here, notice_h);
+            v.plugin_tab_area = v.pageRect(here, notice_h_active);
         } else if (v.review.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             // Filled, as the text is: only what changed is drawn again.
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             const first = f.semantics.nodes.items.len;
@@ -2032,25 +2066,25 @@ pub const View = struct {
                 f.redrawIn(0);
             } else if (!v.review.shown) f.focus(here_id);
         } else if (tabs.emptyShown(v) and !v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             if (try @import("view/empty_page.zig").build(f, page, &v.keymap)) |a| {
                 v.menu_action = a;
                 f.redrawIn(0);
             }
         } else if (@import("view/image_view.zig").shown(v) and !v.diff_view.shown) {
-            try @import("view/image_view.zig").build(v, f, v.pageRect(here, notice_h), here_id);
+            try @import("view/image_view.zig").build(v, f, v.pageRect(here, notice_h_active), here_id);
         } else if (@import("view/binary_page.zig").shown(v) and !v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             try @import("view/binary_page.zig").build(v, f, page);
         } else if (v.md_preview_shown and !v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             if (try @import("view/markdown_preview.zig").build(v, f, page)) |a| try v.followPreview(f, a);
         } else if (@import("view/rebase_list.zig").shown(v)) {
-            try @import("view/rebase_list.zig").build(v, f, v.pageRect(here, notice_h), here_id);
+            try @import("view/rebase_list.zig").build(v, f, v.pageRect(here, notice_h_active), here_id);
         } else if (@import("view/notebook_view.zig").shown(v) and !v.diff_view.shown) {
-            try @import("view/notebook_view.zig").build(v, f, v.pageRect(here, notice_h));
+            try @import("view/notebook_view.zig").build(v, f, v.pageRect(here, notice_h_active));
         } else if (v.diff_view.shown) {
-            const page = v.pageRect(here, notice_h);
+            const page = v.pageRect(here, notice_h_active);
             try f.draw(.{ .rect = .{ .bounds = page, .color = f.theme.colors.background } });
             if (try @import("view/diff_view.zig").build(v, f, metrics, page)) |line| {
                 // Enter on a row: that line in the text, the keys there.
@@ -2060,7 +2094,7 @@ pub const View = struct {
                 f.focus(here_id);
                 f.redrawIn(0);
             } else if (!v.diff_view.shown) f.focus(here_id);
-        } else try v.drawText(f, metrics, here, notice_h, here_id, moved);
+        } else try v.drawText(f, metrics, here, notice_h_active, here_id, moved);
         if (v.focus_text_now) {
             v.focus_text_now = false;
             v.focus_text = false;
@@ -2076,7 +2110,8 @@ pub const View = struct {
             if (!taken) f.focus(here_id);
         }
         f.popId();
-        try @import("view/dropping.zig").targets(v, f, cols);
+        v.upper_cell = false;
+        try @import("view/dropping.zig").targets(v, f, cells);
         // After the text: it comes first in the Tab order.
         if (try regionBuild(v, f, .status_bar, @import("view/status_bar.zig").build, status_rect)) |a| {
             v.menu_action = a;
@@ -2327,6 +2362,7 @@ test {
     _ = @import("view/tests/terminal_test.zig");
     _ = @import("view/tests/terminal_split_test.zig");
     _ = @import("view/tests/context_menu_test.zig");
+    _ = @import("view/tests/disk_watch_test.zig");
     _ = @import("view/terminal_panel.zig");
     _ = @import("view/plugin_panel.zig");
     _ = @import("view/status_bar.zig");
@@ -2354,6 +2390,7 @@ test {
     _ = @import("view/tests/formatting_test.zig");
     _ = @import("view/tests/linting_test.zig");
     _ = @import("view/tests/tabs_test.zig");
+    _ = @import("view/tests/groups_drag_test.zig");
     _ = @import("view/tests/welcome_test.zig");
     _ = @import("view/tests/about_test.zig");
     _ = @import("view/tests/plugins_test.zig");
@@ -2361,6 +2398,7 @@ test {
     _ = @import("view/tests/dock_test.zig");
     _ = @import("view/tests/secondary_side_bar_test.zig");
     _ = @import("view/tests/panel_position_test.zig");
+    _ = @import("view/tests/move_view_test.zig");
     _ = @import("view/tests/snippets_test.zig");
     _ = @import("view/tests/output_test.zig");
     _ = @import("view/tests/theme_pick_test.zig");
@@ -2579,10 +2617,88 @@ test "Ctrl+W on the Welcome tab closes it, not the file behind it" {
     try @import("view/test_harness.zig").expectContents(&h, "cat");
 }
 
+/// Side view `id` in `r` (#497: either side bar); whether the caret
+/// moved (a match, a frame, a symbol opened).
+fn buildSideView(v: *View, f: *zui.Ui.Frame, id: places.ViewId, r: zui.DrawList.Rect) !bool {
+    var moved = false;
+    switch (id) {
+        .search => {
+            // Search (#488).
+            try f.beginNode(.{ .role = .group, .label = "Search", .bounds = r });
+            defer f.endNode();
+            if (try v.project.build(f, r, v)) |c| if (try v.openMatch(c)) {
+                f.focus(groups.idOf(v, v.group));
+                moved = true;
+            };
+        },
+        .plugins => {
+            // The app draws it there, after the view (main.zig).
+            v.plugins_area = r;
+        },
+        .run_and_debug => {
+            if (try @import("view/run_debug.zig").build(v, f, r)) moved = true;
+        },
+        .composer => try @import("view/composer.zig").build(v, f, r),
+        .terminal => try @import("view/input.zig").buildTerminal(v, f, r),
+        .outline => {
+            if (try @import("view/lsp_info.zig").buildOutline(v, f, r)) moved = true;
+        },
+        .source_control => {
+            v.scm.fetching = v.fetcher.busy();
+            v.scm.doing = v.fetcher.doing();
+            v.scm.verb = v.fetcher.verb();
+            v.scm.box.gpa = v.editor.gpa;
+            v.scm.box.busy = v.committing.busy();
+            v.scm.box.op_busy = v.sequencing.busy();
+            v.scm.now_s = if (v.project.background) |bg| @intCast(@divFloor(std.Io.Clock.real.now(bg.io).nanoseconds, std.time.ns_per_s)) else 0;
+            if (v.scm.status) |st| if (st.fetched_s != null) {
+                // "Fetched 3 min ago" kept current.
+                f.redrawIn(60_000);
+            };
+            v.scm.counts = v.options.chrome.scm_counts;
+            if (try v.scm.build(f, r, @import("diff_colors.zig").resolve(v.diff_colors, f.theme))) |o| {
+                if (try @import("view/scm_actions.zig").take(v, o)) moved = true;
+            }
+        },
+        .explorer => {
+            if (v.project.root.len == 0) {
+                // Its button the side bar's F6 stop (#606 review).
+                if (try @import("view/empty_page.zig").explorer(f, r, &v.explorer.list_id, &v.explorer.focus_list)) {
+                    v.menu_action = .open_folder;
+                    f.redrawIn(0);
+                }
+            } else {
+                if (try v.explorer.build(f, v.editor.gpa, r, if (v.project.background) |bg| bg.io else null, v.project.root, if (v.options.explorer_git_status) if (v.scm.status) |*st| .{ .marks = &st.marks, .colors = @import("diff_colors.zig").resolve(v.diff_colors, f.theme) } else null else null)) |pick| {
+                    if (try tabs.openPreview(v, f, pick.path, pick.pin)) moved = true;
+                }
+                if (v.explorer.shown) {
+                    const fm = @import("view/file_menu.zig");
+                    try fm.explorer(v, f, r);
+                    try @import("view/dropping.zig").explorer(v, f, r);
+                    // Rename's field submitted (#531): done, or why not under it.
+                    if (v.explorer.rename_wanted) |w| {
+                        v.explorer.rename_wanted = null;
+                        if (try fm.renamed(v, w.from, w.name)) |why| {
+                            if (v.explorer.naming) |*n| n.why = why;
+                        } else {
+                            v.explorer.cancelNew(v.editor.gpa);
+                            // Enter's: the tree again; the focus gone elsewhere
+                            // stays there (#568 review).
+                            if (!w.left) v.explorer.focus_list = true;
+                        }
+                    }
+                }
+            }
+        },
+    }
+    return moved;
+}
+
 /// The secondary side bar in `sr` (#496): a region under its colors (the
-/// side bar's unless a theme sets its own), a header with Close, and,
-/// until views can move there, what it's for.
-fn buildSecondary(v: *View, f: *zui.Ui.Frame, sr: zui.DrawList.Rect) !void {
+/// side bar's unless a theme sets its own), a header (a toggle per view
+/// living there, the shown one's Move to…, Close), and the view's room
+/// (#497); with none there, what it's for.
+fn buildSecondary(v: *View, f: *zui.Ui.Frame, sr: zui.DrawList.Rect) !?zui.DrawList.Rect {
     const region = @import("region.zig");
     const colors = region.secondaryOf(v.regions);
     var scope: region.Scope = undefined;
@@ -2602,12 +2718,89 @@ fn buildSecondary(v: *View, f: *zui.Ui.Frame, sr: zui.DrawList.Rect) !void {
         f.escape_taken = true;
         v.group_focus = true;
     };
-    // No name of its own beside the region's (read once); Close only
-    // where it fits.
+    // A toggle per view living here, from the left (as the activity bar's).
+    var x = sr.x + @round(4 * f.scale);
+    const shown = places.inPlace(v, .secondary);
+    for (places.order) |id| if (places.placeOf(v, id) == .secondary and places.canShow(v, id)) {
+        // Room kept for Move and Close.
+        // ponytail: views past the room get no toggle here (Move View…
+        // and their keys still show them); a "More Views" menu when
+        // many live here.
+        if (x + head > close.x - head) break;
+        const r: zui.DrawList.Rect = .{ .x = x, .y = sr.y, .w = head, .h = head };
+        var kb: [64]u8 = undefined;
+        const keys = v.keymap.shortcut(&kb, places.actionOf(id));
+        const tip = if (keys) |k| try std.fmt.allocPrint(f.arena, "{s} ({s})", .{ places.titleOf(id), k }) else places.titleOf(id);
+        if (try zui.widgets.iconButton(f, @src(), r, places.iconOf(id), places.titleOf(id), .{ .variant = .flat, .key = @backingInt(id) })) try places.toggle(v, id);
+        const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
+        node.role = .toggle_button;
+        node.state.pressed = shown == id;
+        // Its keys, not its name again.
+        if (keys) |k| node.description = try f.arena.dupe(u8, k);
+        if (shown == id) try f.draw(.{ .rect = .{ .bounds = .{ .x = r.x + @round(4 * f.scale), .y = r.y + r.h - @round(2 * f.scale), .w = r.w - @round(8 * f.scale), .h = @round(2 * f.scale) }, .color = f.theme.colors.accent } });
+        try zui.widgets.tooltip(f, @src(), r, tip, .{ .key = @backingInt(id) });
+        // The counts the activity bar shows for them there.
+        const count: usize = switch (id) {
+            .source_control => v.scm.changed(),
+            .plugins => v.plugin_updates,
+            else => 0,
+        };
+        if (count > 0) {
+            const pad = @round(2 * f.scale);
+            try @import("view/activity_bar.zig").countBadge(v, f, .{ .x = r.x, .y = r.y + r.h / 2, .w = r.w - pad, .h = r.h / 2 - pad }, count, if (id == .plugins) "updates" else "changed");
+        }
+        x += head;
+    };
+    const any_here = x > sr.x + @round(4 * f.scale);
+    var body_rect: ?zui.DrawList.Rect = null;
+    if (shown) |id| {
+        const left = x + @round(4 * f.scale);
+        _ = try headerEnd(v, f, @src(), .{ .x = left, .y = sr.y, .w = @max(0, close.x - left), .h = head }, id);
+        body_rect = .{ .x = sr.x, .y = sr.y + head, .w = sr.w, .h = @max(0, sr.h - head) };
+    } else {
+        const body: zui.DrawList.Rect = .{ .x = sr.x + inset, .y = sr.y + head + inset, .w = @max(0, sr.w - 2 * inset), .h = @max(0, sr.h - head - 2 * inset) };
+        if (body.w > 0 and body.h > 0) {
+            var kb: [64]u8 = undefined;
+            const text = if (any_here) "Choose a view above." else if (v.keymap.shortcut(&kb, "move_view")) |k|
+                try std.fmt.allocPrint(f.arena, "Move a view here with Move View… ({s}) or a view's Move To button.", .{k})
+            else if (v.keymap.shortcut(&kb, "open_palette")) |k|
+                try std.fmt.allocPrint(f.arena, "Move a view here with Move View… in the Command Palette ({s}) or a view's Move To button.", .{k})
+            else
+                "Move a view here with Move View… in the Command Palette or a view's Move To button.";
+            try zui.widgets.label(f, body, text, .{ .color = f.theme.colors.text_muted, .wrap = true });
+        }
+    }
+    // Close last, at the right end: the Tab order as drawn. No name of
+    // its own beside the region's (read once); only where it fits.
     if (sr.w >= head) if (try zui.widgets.iconButton(f, close_src, close, zui.icons.lucide.x, "Close Secondary Side Bar", .{ .variant = .flat })) try v.toggleSecondarySideBar();
-    // ponytail: empty until side views can move here (the next story).
-    const body: zui.DrawList.Rect = .{ .x = sr.x + inset, .y = sr.y + head + inset, .w = @max(0, sr.w - 2 * inset), .h = @max(0, sr.h - head - 2 * inset) };
-    if (body.w > 0 and body.h > 0) try zui.widgets.label(f, body, "A place for side views beside the editor. Moving views here comes in a later version; close it with Ctrl+Alt+B.", .{ .color = f.theme.colors.text_muted, .wrap = true });
+    return body_rect;
+}
+
+/// A side bar header's end for view `id` in `head`, right to left: its
+/// Move to… button, the explorer's tools (#355), the terminal's New,
+/// Split and Kill; the width they take.
+fn headerEnd(v: *View, f: *zui.Ui.Frame, comptime src: std.builtin.SourceLocation, head: zui.DrawList.Rect, id: places.ViewId) !f32 {
+    const b = head.h;
+    if (head.w < b) return 0;
+    var used = b;
+    // Left to right, as drawn: the tools, then Move to….
+    const rest: zui.DrawList.Rect = .{ .x = head.x, .y = head.y, .w = head.w - b, .h = b };
+    if (id == .explorer and v.options.chrome.explorer_tools) {
+        const t = try explorerTools(v, f, rest);
+        // Too narrow for both: the tools kept, Move to… left to Move
+        // View… (View menu, palette).
+        if (t == 0) {
+            const all = try explorerTools(v, f, head);
+            if (all > 0) return all;
+        }
+        used += t;
+    }
+    if (id == .terminal and rest.w >= 4 * b) {
+        try @import("view/dock.zig").terminalActions(v, f, .{ .x = rest.x + rest.w - 3 * b, .y = rest.y, .w = 3 * b, .h = b });
+        used += 3 * b;
+    }
+    try places.moveButton(v, f, src, .{ .x = head.x + head.w - b, .y = head.y, .w = b, .h = b }, id);
+    return used;
 }
 
 /// The explorer header's buttons (#355), right to left from `head`'s

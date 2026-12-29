@@ -29,15 +29,15 @@ pub const State = struct {
 const Toggle = struct { icon: zui.icons.Icon, label: []const u8, action: keymap.Action };
 
 const toggles = [_]Toggle{
-    .{ .icon = zui.icons.lucide.panel_left, .label = "Toggle Primary Side Bar", .action = .toggle_explorer },
+    .{ .icon = zui.icons.lucide.panel_left, .label = "Toggle Primary Side Bar", .action = .toggle_primary_side_bar },
     .{ .icon = zui.icons.lucide.panel_bottom, .label = "Toggle Panel", .action = .toggle_panel },
     .{ .icon = zui.icons.lucide.panel_right, .label = "Toggle Secondary Side Bar", .action = .toggle_secondary_side_bar },
 };
 
 fn shown(v: *const View, i: usize) bool {
     return switch (i) {
-        // Any side view: the bar is there.
-        0 => v.explorer.shown or v.project.open or v.scm.shown or v.outline_shown or v.plugins_shown or v.debug_shown or v.composer_shown,
+        // Any view in it: the bar is there.
+        0 => @import("places.zig").inPlace(v, .primary) != null,
         1 => v.dock.open,
         else => v.secondary.shown,
     };
@@ -61,17 +61,16 @@ pub fn buttons(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !void {
     if (v.options.chrome.title_buttons) for (toggles, 0..) |t, i| {
         const r: zui.DrawList.Rect = .{ .x = x, .y = rect.y, .w = side, .h = side };
         const b: zui.DrawList.Rect = .{ .x = r.x + inner, .y = r.y + inner, .w = r.w - 2 * inner, .h = r.h - 2 * inner };
-        const off: ?[]const u8 = if (i == 0 and !shown(v, 0) and !v.hasProject()) "no folder open" else null;
-        if (try zui.widgets.iconButton(f, @src(), b, t.icon, t.label, .{ .key = i, .variant = .flat, .disabled = off != null }) and off == null) {
-            // Any side view showing: the bar hidden, whichever it is.
-            if (i == 0 and shown(v, 0)) v.hideSideViews() else v.menu_action = t.action;
+        if (try zui.widgets.iconButton(f, @src(), b, t.icon, t.label, .{ .key = i, .variant = .flat })) {
+            // The side bars' toggles bring back the view they hid (#497).
+            v.menu_action = t.action;
             f.redrawIn(0);
         }
         const node = &f.semantics.nodes.items[f.semantics.nodes.items.len - 1];
         node.role = .toggle_button;
         node.state.pressed = shown(v, i);
         const tip = try tipOf(v, f, t.label, @tagName(t.action));
-        node.description = if (off) |why| try std.fmt.allocPrint(f.arena, "{s}: {s}", .{ tip, why }) else tip;
+        node.description = tip;
         // Pressed: an accent bar under it, as the editor actions mark theirs.
         if (node.state.pressed) try f.draw(.{ .rect = .{ .bounds = .{ .x = b.x, .y = b.y + b.h, .w = b.w, .h = @round(2 * f.scale) }, .color = f.theme.colors.accent } });
         try zui.widgets.tooltip(f, @src(), r, node.description, .{ .key = i });

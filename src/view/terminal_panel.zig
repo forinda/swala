@@ -34,6 +34,9 @@
 //!
 //! - Bold and italic cells drawn in synthetic bold and italic.
 
+/// zui watches fds here, handles on Windows (z-ui#1064), where the
+/// terminal doesn't run.
+const posix_fds = @import("builtin").os.tag != .windows;
 const std = @import("std");
 const zui = @import("zui");
 
@@ -107,7 +110,7 @@ pub const Term = struct {
     id: zui.Id = .none,
 
     fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
-        if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
+        if (comptime posix_fds) if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
         // An agent's program killed, not only hung up: one ignoring
         // SIGHUP doesn't outlive its release (#516 review).
         if (t.capture != null) t.pty.kill();
@@ -248,6 +251,8 @@ pub const Terminals = struct {
     /// Paste chosen from the menu (#487): the clipboard read by the view,
     /// which waits for it (`View.terminal_paste`).
     menu_paste: bool = false,
+    /// What the menu's Copy or Clear did, for the view's toast.
+    menu_said: ?[]const u8 = null,
     /// The menu opened by Shift+right click while the program has the
     /// mouse (#487): where, and whether it's up.
     shift_menu: bool = false,
@@ -751,7 +756,7 @@ pub const Terminals = struct {
         if (p.orphans.items.len > 0) f.redrawIn(100);
         var buf: [64 * 1024]u8 = undefined;
         for (p.list.items) |t| {
-            if (!t.watched and !t.closed) if (f.sources) |s| {
+            if (comptime posix_fds) if (!t.watched and !t.closed) if (f.sources) |s| {
                 s.watchFd(t.pty.primary, .{ .readable = true }) catch |e| log.warn("terminal {d}: output not watched: {t}", .{ t.number, e });
                 t.watched = true;
             };
@@ -759,7 +764,7 @@ pub const Terminals = struct {
             while (!t.closed and got < max_read) {
                 const n = t.pty.read(&buf) catch {
                     t.closed = true;
-                    if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.primary);
+                    if (comptime posix_fds) if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.primary);
                     t.watched = false;
                     break;
                 };
@@ -1031,11 +1036,12 @@ pub const Terminals = struct {
         f.focus(p.grid_id);
     }
 
-    pub fn copy(p: *Terminals, f: *zui.Ui.Frame) !bool {
-        const t = p.current() orelse return false;
-        const text = try t.screen.selectionText(f.arena) orelse return false;
-        _ = try f.copy(text);
-        return true;
+    /// The selection copied: where it went (zui's `Copied`), null with
+    /// nothing selected.
+    pub fn copy(p: *Terminals, f: *zui.Ui.Frame) !?zui.Ui.Clipboard.Copied {
+        const t = p.current() orelse return null;
+        const text = try t.screen.selectionText(f.arena) orelse return null;
+        return try f.copy(text);
     }
 
     /// A mouse event at (`x`, `y`) for the program, when it asked for
@@ -1296,10 +1302,17 @@ pub const Terminals = struct {
             if (p.shift_menu) pick = try zui.widgets.popupMenu(f, p.grid_id, p.shift_menu_at, &p.shift_menu, &items, .{ .label = "Terminal" });
         }
         if (pick) |got| switch (got.item) {
-            0 => _ = try p.copy(f),
+            0 => p.menu_said = if (try p.copy(f)) |went| switch (went) {
+                .published => "Copied the selection",
+                .local => "Copied the selection, for swala only: the desktop's clipboard didn't take it",
+                .failed => "Couldn't copy the selection: there's no clipboard",
+            } else "Nothing selected to copy",
             1 => p.menu_paste = true,
             2 => t.screen.selectAll(),
-            3 => t.screen.clear(),
+            3 => {
+                t.screen.clear();
+                p.menu_said = "Terminal cleared";
+            },
             5 => p.openNew(),
             6 => p.openSplit(),
             7 => p.kill_number = t.number, // as the strip's Kill, next frame
