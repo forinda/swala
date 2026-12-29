@@ -34,6 +34,9 @@
 //!
 //! - Bold and italic cells drawn in synthetic bold and italic.
 
+/// zui watches fds here, handles on Windows (z-ui#1064), where the
+/// terminal doesn't run.
+const posix_fds = @import("builtin").os.tag != .windows;
 const std = @import("std");
 const zui = @import("zui");
 
@@ -107,7 +110,7 @@ pub const Term = struct {
     id: zui.Id = .none,
 
     fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
-        if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
+        if (comptime posix_fds) if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
         // An agent's program killed, not only hung up: one ignoring
         // SIGHUP doesn't outlive its release (#516 review).
         if (t.capture != null) t.pty.kill();
@@ -753,7 +756,7 @@ pub const Terminals = struct {
         if (p.orphans.items.len > 0) f.redrawIn(100);
         var buf: [64 * 1024]u8 = undefined;
         for (p.list.items) |t| {
-            if (!t.watched and !t.closed) if (f.sources) |s| {
+            if (comptime posix_fds) if (!t.watched and !t.closed) if (f.sources) |s| {
                 s.watchFd(t.pty.primary, .{ .readable = true }) catch |e| log.warn("terminal {d}: output not watched: {t}", .{ t.number, e });
                 t.watched = true;
             };
@@ -761,7 +764,7 @@ pub const Terminals = struct {
             while (!t.closed and got < max_read) {
                 const n = t.pty.read(&buf) catch {
                     t.closed = true;
-                    if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.primary);
+                    if (comptime posix_fds) if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.primary);
                     t.watched = false;
                     break;
                 };

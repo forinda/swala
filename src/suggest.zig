@@ -248,6 +248,17 @@ pub fn pick(index: []const Entry, want: Want, skip: Skip, version: []const u8) ?
     return null;
 }
 
+/// The index's entry `id` when it fits `version` and isn't skipped (#612:
+/// a plugin `plugins.enabled` names but isn't installed).
+pub fn pickId(index: []const Entry, id: []const u8, skip: Skip, version: []const u8) ?*const Entry {
+    for (index) |*e| {
+        if (!std.mem.eql(u8, e.id, id)) continue;
+        if (among(skip.installed, e.id) or among(skip.disabled, e.id) or among(skip.declined, e.id) or among(skip.shown, e.id)) return null;
+        return if (plugin.fits(e.swala, version) orelse false) e else null;
+    }
+    return null;
+}
+
 fn anyHits(patterns: []const []const u8, name: []const u8) bool {
     for (patterns) |p| if (hits(p, name)) return true;
     return false;
@@ -381,6 +392,17 @@ test "pick (#217): installed, disabled, declined and already shown plugins never
         @field(skip, field) = &.{"python"};
         try testing.expectEqual(null, pick(i.entries, want, skip, "0.3.0"));
     }
+}
+
+test "pickId (#612): the entry by id when it fits and isn't skipped" {
+    var i = try parse(testing.allocator, sample);
+    defer i.deinit();
+    try testing.expectEqualStrings("python", pickId(i.entries, "python", .{}, "0.3.0").?.id);
+    try testing.expect(pickId(i.entries, "python", .{ .installed = &.{"python"} }, "0.3.0") == null);
+    try testing.expect(pickId(i.entries, "python", .{ .declined = &.{"python"} }, "0.3.0") == null);
+    try testing.expect(pickId(i.entries, "python", .{ .shown = &.{"python"} }, "0.3.0") == null);
+    try testing.expect(pickId(i.entries, "python", .{}, "0.2.0") == null);
+    try testing.expect(pickId(i.entries, "rust", .{}, "0.3.0") == null);
 }
 
 test "declined (#217): kept across a restart; a missing file is none" {

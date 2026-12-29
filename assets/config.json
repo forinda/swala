@@ -152,7 +152,7 @@
   "file_types": {},
 
   // Language servers by LSP language id: a command and the file types it
-  // takes; null turns one off. zls is built in for Zig when it's on PATH.
+  // takes; null turns one off. Plugins give them (none built in).
   // { "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] } }
   // A plugin's server by its full name: { "rust": "rust:rust-analyzer" }.
   "language_servers": {},

@@ -166,10 +166,50 @@ fn pidOf(name: []const u8, language: []const u8) ?u32 {
 
 /// Whether process `pid` is running: it has a `/proc` entry (Linux).
 pub fn procAlive(io: Io, pid: u32) bool {
-    var buf: [32]u8 = undefined;
-    const p = std.fmt.bufPrint(&buf, "/proc/{d}", .{pid}) catch return false;
-    Io.Dir.cwd().access(io, p, .{}) catch return false;
-    return true;
+    switch (@import("builtin").os.tag) {
+        .linux => {
+            var buf: [32]u8 = undefined;
+            const p = std.fmt.bufPrint(&buf, "/proc/{d}", .{pid}) catch return false;
+            Io.Dir.cwd().access(io, p, .{}) catch return false;
+            return true;
+        },
+        .windows => {
+            // Another user's process can't be opened, but is there.
+            const h = win.OpenProcess(win.query_limited, 0, pid) orelse return win.GetLastError() == win.access_denied;
+            defer _ = win.CloseHandle(h);
+            var code: u32 = 0;
+            if (win.GetExitCodeProcess(h, &code) == 0) return true;
+            return code == win.still_active;
+        },
+        else => {
+            // Signal 0: checked, not sent; EPERM is someone else's.
+            if (pid == 0 or pid > std.math.maxInt(i32)) return false;
+            const rc = std.c.kill(@intCast(pid), @fromBackingInt(@intCast(0)));
+            return rc == 0 or std.c.errno(rc) == .PERM;
+        },
+    }
+}
+
+/// The kernel32 calls `procAlive` needs on Windows.
+const win = struct {
+    const HANDLE = *anyopaque;
+    const query_limited: u32 = 0x1000; // PROCESS_QUERY_LIMITED_INFORMATION
+    const still_active: u32 = 259;
+    const access_denied: u32 = 5;
+    extern "kernel32" fn OpenProcess(access: u32, inherit: i32, pid: u32) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn GetExitCodeProcess(h: HANDLE, code: *u32) callconv(.winapi) i32;
+    extern "kernel32" fn CloseHandle(h: HANDLE) callconv(.winapi) i32;
+    extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+    extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+};
+
+/// This process's id, on every system.
+pub fn ownPid() u32 {
+    return switch (@import("builtin").os.tag) {
+        .linux => @intCast(std.os.linux.getpid()),
+        .windows => win.GetCurrentProcessId(),
+        else => @intCast(std.c.getpid()),
+    };
 }
 
 /// This process's flag names for every language, made ahead so a
@@ -234,6 +274,11 @@ fn testFlags(dir: Io.Dir, pid: u32) Flags {
         }
     }.alive;
     return f;
+}
+
+test "procAlive: this process is, a pid no process has isn't, on every system" {
+    try std.testing.expect(procAlive(std.testing.io, @import("../lsp/installs.zig").ownPid()));
+    try std.testing.expect(!procAlive(std.testing.io, 0x7ffffff0));
 }
 
 test "a flag is there while a language is parsed, and stays if swala dies then" {

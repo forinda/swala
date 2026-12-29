@@ -930,6 +930,8 @@ pub const Modified = struct {
 
 /// The adapter's ends watched, so what it says wakes the window.
 pub fn watchIn(s: *Session, sources: *zui.Sources) void {
+    // zui watches handles on Windows (z-ui#1064); a session runs on Linux only.
+    if (comptime builtin.os.tag == .windows) return;
     const live = s.state != .idle and s.client.state != .dead;
     const from = if (live) s.client.from else -1;
     const to = if (live and s.client.wantsWrite()) s.client.to else -1;

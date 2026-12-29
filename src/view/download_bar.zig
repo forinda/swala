@@ -9,11 +9,12 @@
 //! "Not now" (or closing the bar) holds for the run; a failure says why
 //! and offers to try again.
 //!
-//! A server asked of a catalog (#263, `lsp/catalog.zig`) takes three
-//! steps after Download: the catalog's answer for this system (zigtools:
-//! for the Zig on the merged `PATH`), the build's `.minisig`, then the
-//! build, checked against the catalog's SHA-256 and the signature under
-//! the catalog's pinned key before it's unpacked.
+//! A server asked of a catalog (#263, #611, `lsp/catalog.zig`) takes its
+//! steps after Download: the catalog's `ask` program run in the folder
+//! (ZLS's: `zig version`; not in a folder not trusted), the catalog's
+//! answer for this system, the build's signature, then the build,
+//! checked against the answer's SHA-256 and the signature under the
+//! plugin's key before it's unpacked.
 // ponytail: unpacked on the frame thread (a program of up to
 // `download.max_program` bytes), as plugin installs are.
 
@@ -364,7 +365,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         actions[0] = .{ .name = "cancel", .label = "Cancel" };
         n_actions = 1;
     } else if (s.id) |id| {
-        if (s.found) |fd| w.print("Downloading {s} {s}", .{ name, fd.version }) catch {} else if (!sv.wants_runtime and dl.with.len > 0)
+        if (s.found) |fd| w.print("Downloading {s} {s}", .{ name, fd.download.version }) catch {} else if (!sv.wants_runtime and dl.with.len > 0)
             w.print("Downloading {s} ({d} of {d}, {s})", .{ name, s.part + 1, dl.with.len + 1, if (s.part < dl.with.len) dl.with[s.part].name else name }) catch {}
         else
             w.print("Downloading {s}", .{name}) catch {};
@@ -385,8 +386,12 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         for (dl.with) |p| size += p.size;
         w.print("{s} {s} is out ({d:.1} MB). Download it?", .{ name, if (dl.version.len > 0) dl.version else "update", @as(f64, @floatFromInt(size)) / 1e6 }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
-    } else if (dl.catalog != null) {
-        w.print("{s} isn't installed, so {s} files have no language server. Download the build that fits your Zig?", .{ name, sv.language }) catch {};
+    } else if (dl.catalog) |c| {
+        // #611: the words from what it asks, no key of their own.
+        if (c.ask.len > 0)
+            w.print("{s} isn't installed, so {s} files have no language server. Download the build that fits your {s}?", .{ name, sv.language, c.ask[0] }) catch {}
+        else
+            w.print("{s} isn't installed, so {s} files have no language server. Download it?", .{ name, sv.language }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     } else {
         var size = dl.size;
@@ -437,10 +442,9 @@ fn start(v: *View, f: anytype, sv: *Servers.Server) !void {
     const s = &v.server_download;
     // A catalog's server: asked first, and again when there's no
     // signature to check the build by (one failed or never came).
-    if (!sv.wants_runtime) if (sv.download.?.catalog) |kind| if (s.found == null or s.signature.len == 0) {
-        _ = kind;
+    if (!sv.wants_runtime) if (sv.download.?.catalog != null) if (s.found == null or s.signature.len == 0) {
         s.forgetCatalog();
-        return ask(v, sv);
+        return ask(v, f, sv);
     };
     var tbuf: [std.fs.max_path_bytes]u8 = undefined;
     const t = targetOf(s, v.servers.?, sv, &tbuf) orelse return s.fail("no folder for it", .{});
@@ -476,17 +480,27 @@ fn start(v: *View, f: anytype, sv: *Servers.Server) !void {
     log.info("{s}: downloading {s}", .{ t.name, dl.url });
 }
 
-/// A catalog asked which build fits (#263): zigtools for the Zig on the
-/// merged `PATH`.
-fn ask(v: *View, sv: *Servers.Server) !void {
+/// A catalog asked which build fits (#263, #611): its `ask` program run
+/// first (ZLS's: `zig version`), in the folder open, its answer the
+/// question's; a catalog that asks nothing asked at once.
+fn ask(v: *View, f: anytype, sv: *Servers.Server) !void {
     const s = &v.server_download;
     const servers = v.servers.?;
     const fs = servers.files;
     const gpa = v.editor.gpa;
-    var zig_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const c = sv.download.?.catalog.?;
+    if (c.ask.len == 0) {
+        s.why_len = 0;
+        return question(v, f, sv, "");
+    }
     const root: ?[]const u8 = if (v.project.root.len > 0) v.project.root else null;
-    const zig = format.program(&zig_buf, gpa, fs.io, fs.env, root, fs.config.env, "zig") orelse
-        return s.fail("Zig isn't installed, and {s} needs it; install Zig first", .{nameOf(sv)});
+    // It runs a program: not in a folder not trusted (#611). With none
+    // open, only when Download is pressed (`byItself` never is then).
+    if (root) |r| if (!v.trust.trusts(r))
+        return s.fail("its build is picked by running {s}; trust the folder first", .{c.ask[0]});
+    var prog_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const prog = format.program(&prog_buf, gpa, fs.io, fs.env, root, fs.config.env, c.ask[0]) orelse
+        return s.fail("{s} isn't installed, and {s} needs it; install {s} first", .{ c.ask[0], nameOf(sv), c.ask[0] });
     s.why_len = 0;
     s.step = .version;
     // One still running from before: its answer is this one's, unless
@@ -496,17 +510,19 @@ fn ask(v: *View, sv: *Servers.Server) !void {
     // doesn't stop the window (`probed` takes its answer).
     var env = try format.envFor(gpa, fs.env, root, fs.config.env);
     defer if (env) |*e| e.deinit();
-    s.probe = format.Job.start(gpa, fs.io, &.{ zig, "version" }, null, "", .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{ .env = if (env) |*e| e else null, .timeout_ms = version_ms }) catch |e| {
+    var argv_buf: [8][]const u8 = undefined;
+    argv_buf[0] = prog;
+    for (c.ask[1..], argv_buf[1..c.ask.len]) |x, *o| o.* = x;
+    // No folder open: not swala's own working folder (it may be any
+    // project's, untrusted; #611 review), the root.
+    s.probe = format.Job.start(gpa, fs.io, argv_buf[0..c.ask.len], root orelse "/", "", .{ .ctx = fs.wake.ctx, .call = fs.wake.call }, .{ .env = if (env) |*e| e else null, .timeout_ms = catalog.ask_ms }) catch |e| {
         s.step = .file;
-        return s.fail("{s} didn't start ({t})", .{ zig, e });
+        return s.fail("{s} didn't start ({t})", .{ c.ask[0], e });
     };
 }
 
-/// `zig version`, at most.
-const version_ms = 5000;
-
-/// The `zig version` probe's answer, once it's in: the catalog asked
-/// for that version. `f`: as `start`'s.
+/// The `ask` probe's answer, once it's in: the catalog asked with it.
+/// `f`: as `start`'s.
 pub fn probed(v: *View, f: anytype) !void {
     const s = &v.server_download;
     const j = s.probe orelse return;
@@ -523,18 +539,28 @@ pub fn probed(v: *View, f: anytype) !void {
         // `ask` sets `.version` again when it starts one; else its
         // failure shows.
         s.step = .file;
-        return ask(v, sv);
+        return ask(v, f, sv);
     }
     s.step = .file;
     const servers = v.servers orelse return;
     const sv = live(s, servers, null) orelse return;
-    const kind = sv.download.?.catalog orelse return;
-    const version = switch (j.outcome) {
+    const c = sv.download.?.catalog orelse return;
+    const said = switch (j.outcome) {
         .text => |t| std.mem.trim(u8, t, " \t\r\n"),
-        .failed => |why| return s.fail("Zig didn't say its version ({s})", .{why}),
+        // Its catalog may have changed while it ran (a reload): no `ask`
+        // indexed blind (#611 review).
+        .failed => |why| return s.fail("{s} didn't answer ({s})", .{ if (c.ask.len > 0) c.ask[0] else "its program", why }),
     };
-    var url_buf: [512]u8 = undefined;
-    const url = catalog.url(&url_buf, kind, version) catch return s.fail("Zig's version can't be asked of the catalog", .{});
+    return question(v, f, sv, said);
+}
+
+/// The catalog asked with `said` (`ask`'s answer, trimmed).
+fn question(v: *View, f: anytype, sv: *Servers.Server, said: []const u8) !void {
+    const s = &v.server_download;
+    const c = &sv.download.?.catalog.?;
+    var url_buf: [catalog.max_template]u8 = undefined;
+    const url = catalog.question(&url_buf, c, said, download.system orelse "") catch
+        return s.fail("{s}'s answer isn't one swala can ask with", .{if (c.ask.len > 0) c.ask[0] else "its catalog"});
     s.id = f.fetch(.{ .url = url, .headers = &.{.{ .name = "User-Agent", .value = "swala" }}, .limits = .{ .body_bytes = 64 << 10 } }) catch |e| return s.fail("{t}", .{e});
     s.step = .catalog;
     log.info("{s}: asking {s}", .{ nameOf(sv), url });
@@ -564,10 +590,10 @@ pub fn answered(v: *View, f: anytype, fetched: []const zui.Ui.Fetched) !void {
         const a = s.arena.?.allocator();
         switch (s.step) {
             .catalog => {
-                const ans = catalog.answer(a, sv.download.?.catalog.?, res.body, download.system orelse "") catch
-                    return s.fail("the catalog's answer couldn't be read", .{});
+                const ans = try catalog.answer(a, sv.download.?, res.body, download.system orelse "");
                 switch (ans) {
                     .none => |why| return s.fail("{s}", .{why}),
+                    .bad => |why| return s.fail("the catalog's answer couldn't be read: {s}", .{why}),
                     .found => |fd| s.found = fd,
                 }
                 s.id = f.fetch(.{ .url = s.found.?.signature, .headers = &.{.{ .name = "User-Agent", .value = "swala" }}, .limits = .{ .body_bytes = 4 << 10 } }) catch |e| return s.fail("{t}", .{e});
@@ -622,7 +648,7 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
         const gpa = v.editor.gpa;
         const bytes = download.readDownload(gpa, io, bin, t.name) catch |e| return s.fail("it couldn't be read ({t})", .{e});
         defer gpa.free(bytes);
-        if (dl.catalog) |kind| minisign.verify(kind.key(), s.signature, bytes, s.found.?.file) catch |e| {
+        if (dl.catalog) |c| minisign.verify(c.key, s.signature, bytes, s.found.?.file) catch |e| {
             // Not this signature again: the next try asks afresh.
             s.forgetCatalog();
             var buf: [std.fs.max_name_bytes + 16]u8 = undefined;

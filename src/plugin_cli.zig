@@ -145,8 +145,9 @@ pub fn run(e: Env, cmd: []const u8, id: ?[]const u8) error{ OutOfMemory, WriteFa
 
 /// #599: the servers `id`'s plugin pins that aren't there downloaded into
 /// their homes (`installs`), a line each; one that fails is said, the
-/// plugin kept. A catalog's server (its build depends on the folder's
-/// Zig) and Node are left to the window.
+/// plugin kept. A catalog's server (its build depends on what its
+/// `ask` answers in the folder: run here it'd ask in the shell's working
+/// folder) and Node are left to the window.
 /// ponytail: each download held in memory whole (at most its pinned
 /// size); one at a time.
 fn fetchServers(e: Env, id: []const u8) error{ OutOfMemory, WriteFailed }!void {

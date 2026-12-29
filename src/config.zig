@@ -27,7 +27,7 @@
 //!   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
 //!   "language_servers": {                // by LSP language id (#46)
 //!     "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
-//!     "zig": null,                       // no zls (built in when on PATH)
+//!     "zig": null,                       // the zig plugin's zls off
 //!   },
 //! }
 //! ```
@@ -395,7 +395,7 @@ pub const LanguageServer = struct {
     /// The LSP language id (`zig`, `rust`, `typescript`): the key.
     language: []const u8,
     /// The program and its arguments; null turns the language's server
-    /// off (`"zig": null`: no built-in zls).
+    /// off (`"zig": null`: the zig plugin's zls off).
     command: ?[]const []const u8,
     /// The files it takes (as `file_types`' patterns: `.rs`, `Cargo.lock`);
     /// none: the files swala knows to be in `language`.
@@ -554,9 +554,6 @@ pub const Config = struct {
     /// writes into the user's config starts from these.
     plugins_off: []const []const u8 = &.{},
     plugins_on: []const []const u8 = &.{},
-    /// The zig plugin is off (disabled, or off by default and not
-    /// enabled): the built-in zls, its stand-in, off too.
-    zig_off: bool = false,
     /// The enabled plugins' composers (#513), the default first, then by
     /// plugin id.
     composers: []const ComposerOf = &.{},
@@ -1073,8 +1070,7 @@ pub const Config = struct {
 
     /// `merge` by language, a server set with only a `binary` (#151)
     /// or `settings` (#537) laid over the one below it (settings merged
-    /// key by key, the layer's winning); one naming no program left out
-    /// (but Zig's: the built-in zls).
+    /// key by key, the layer's winning); one naming no program left out.
     fn mergeServers(a: std.mem.Allocator, below: []const LanguageServer, over: []const LanguageServer, file: []const u8) error{OutOfMemory}![]const LanguageServer {
         const laid = try a.dupe(LanguageServer, over);
         for (laid) |*o| if (o.command == null and o.pick == null and (o.binary != null or o.settings != null)) for (below) |old| {
@@ -1094,7 +1090,7 @@ pub const Config = struct {
         const all = try merge(LanguageServer, "language", a, below, laid);
         var out: std.ArrayList(LanguageServer) = try .initCapacity(a, all.len);
         for (all) |ls| {
-            if (ls.command == null and ls.pick == null) if (ls.binary) |b| if (b.path == null and !std.mem.eql(u8, ls.language, "zig")) {
+            if (ls.command == null and ls.pick == null) if (ls.binary) |b| if (b.path == null) {
                 log.warn("{s}: language_servers.{s}.binary: no path, and no server set below to run; left out", .{ file, ls.language });
                 continue;
             };
@@ -1486,7 +1482,6 @@ pub const Config = struct {
         var owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         var type_owner: std.StringHashMapUnmanaged([]const u8) = .empty;
         for (set.plugins) |*p| {
-            if (std.mem.eql(u8, p.id, "zig")) c.zig_off = off(p, disabled, enabled_ids);
             if (off(p, disabled, enabled_ids)) continue;
             for (p.composers) |*one| {
                 const at = if (one.default) defaults: {
@@ -2329,21 +2324,6 @@ test "plugins.enabled (#513): a folder's own lists, trusted or not, don't turn a
     }
 }
 
-test "plugins.enabled (#522 review): a zig plugin off by default and not enabled marks the built-in zls off; enabled, not" {
-    var set = try testManifests(&.{
-        .{ "zig", "{ \"schema\": 1, \"id\": \"zig\", \"name\": \"Zig\", \"version\": \"1.0.0\", \"swala\": \">=0.0.1\", \"off_by_default\": true }" },
-    });
-    defer set.deinit();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var off_ = try loadTest(&tmp, "{}", "{}", &set);
-    defer off_.deinit();
-    try testing.expect(off_.zig_off);
-    var on = try loadTest(&tmp, "{}", "{ \"plugins\": { \"enabled\": [\"zig\"] } }", &set);
-    defer on.deinit();
-    try testing.expect(!on.zig_off);
-}
-
 test "plugins.suggest turns suggestions off; on by default (#217)" {
     var set = try testPlugins(&.{rust_plugin});
     defer set.deinit();
@@ -2653,13 +2633,10 @@ test "binary: a server's program, arguments and variables; a layer's binary alon
     try testing.expectEqual(2, b.env.len);
     try testing.expect(b.ignore_system_path);
     try testing.expectEqual(.project, b.from);
-    // A binary without a path names no program: kept for a server it
-    // can lay over (zig's built in zls), else left out.
-    try testing.expectEqual(2, c.language_servers.len);
-    for (c.language_servers) |ls| {
-        try testing.expect(!std.mem.eql(u8, ls.language, "bad"));
-        if (std.mem.eql(u8, ls.language, "zig")) try testing.expectEqualStrings("ZLS", ls.binary.?.env[0].name);
-    }
+    // A binary without a path names no program: left out with no server
+    // below to lay over, Zig's too (#612: no zls built in).
+    try testing.expectEqual(1, c.language_servers.len);
+    try testing.expectEqualStrings("rust", c.language_servers[0].language);
 }
 
 test "language_servers (#537): a layer's settings alone laid over the server below it, merged key by key; nothing below, left out; an untrusted folder's gated" {

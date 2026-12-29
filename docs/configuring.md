@@ -119,7 +119,7 @@ as "Needs a trusted folder"). A plugin's own configurations (Debug the file) sta
 
 ### JSON schemas
 
-With the built-in JSON plugin's server installed ([Plugins › Built-in plugins](plugins.md#built-in-plugins)), a
+With the json plugin's server installed ([Plugins › Language plugins](plugins.md#language-plugins)), a
 `.json` or `.jsonc` file is checked against its schema, and its completion and hover come from it. The schema is the
 file's own `$schema`, else the `json.schemas` entries whose globs match the file:
 
@@ -210,7 +210,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "language_servers": {                // by LSP language id
     "rust": { "command": ["rust-analyzer"], "file_types": [".rs"] },
     "typescript": { "command": ["typescript-language-server", "--stdio"], "file_types": [".ts", ".tsx"] },
-    "zig": null                        // no zls
+    "zig": null                        // the zig plugin's zls off
   }
 }
 ```
@@ -240,7 +240,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `linters` | none | Plugins' linters per language: `false` runs none, a list of names (or `<plugin>:<name>`) only those |
 | `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
 | `file_types` | none | A file name's extension (with its dot) or whole name → a language |
-| `language_servers` | `zls` for Zig, when on `PATH` | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); a layer's `settings` alone (or `binary` alone) is laid over the server set below it: `settings` merged key by key (`"typescript": { "settings": { "tsserver": { "path": "…" } } }`), a `binary` replacing the one below whole (repeat its `path`, `args` and `env`); settings alone over a server turned off leave it off; a change to a server's command or settings starts it again; `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`), or `server` in an object with `settings` or `binary` laid on it (`{ "server": "rust:rust-analyzer", "settings": {…} }`). A plugin's add-on servers (Emmet's) run beside the one set here ([Plugins](plugins.md)) |
+| `language_servers` | none (plugins give them) | By [language id](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem): `command` (the program and its arguments), `file_types` and `settings` (sent to it as `initializationOptions`), `binary` (its program: `path`, `args`, `env`, `ignore_system_path`; [above](using.md#language-servers)); a layer's `settings` alone (or `binary` alone) is laid over the server set below it: `settings` merged key by key (`"typescript": { "settings": { "tsserver": { "path": "…" } } }`), a `binary` replacing the one below whole (repeat its `path`, `args` and `env`); settings alone over a server turned off leave it off; a change to a server's command or settings starts it again; `null` turns one off; a string picks a plugin's server (`"rust": "rust:rust-analyzer"`), or `server` in an object with `settings` or `binary` laid on it (`{ "server": "rust:rust-analyzer", "settings": {…} }`). A plugin's add-on servers (Emmet's) run beside the one set here ([Plugins](plugins.md)) |
 | `plugins` | `{ "disabled": [], "enabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `enabled`: plugins that are off by default turned on (Claude's composer); `disabled` wins; both lists are read from your settings, else the machine's, never a folder's; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions; `download_servers` (true): a plugin's language servers and Node.js downloaded by themselves in a trusted folder, false asks first in a bar (yours or the machine's only, not a folder's) ([Plugins](plugins.md)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 

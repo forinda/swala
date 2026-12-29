@@ -302,7 +302,7 @@ pub fn migrateKeeping(io: Io, legacy: []const u8, home: []const u8, name: []cons
 
 /// This process's id (0 where there's none to read).
 pub fn ownPid() u32 {
-    return if (@import("builtin").os.tag == .linux) @intCast(std.os.linux.getpid()) else 0;
+    return @import("../syntax/crash.zig").ownPid();
 }
 
 /// A download a server still needs (#599): its home and program, or
@@ -542,7 +542,7 @@ test "wantsOf (#599): a pinned server whose program isn't there is wanted, once 
         .{ .name = "d", .language = "d", .file_types = &.{}, .command = try at(a, root, "onpath/v1-aaaaaaaaaaaa/onpath"), .download = dl },
         .{ .name = "e", .language = "e", .file_types = &.{}, .command = try at(a, root, "cat/.none/cat"), .download = blk: {
             var d = dl;
-            d.catalog = .zigtools;
+            d.catalog = @import("catalog.zig").zigForTest(undefined);
             break :blk d;
         } },
         .{ .name = "f", .language = "f", .file_types = &.{}, .command = &.{"plain"} },

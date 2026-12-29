@@ -196,8 +196,16 @@ const Net = struct {
     }
 };
 
+/// The key the rig's catalog signs with (#611: the plugin's, not a
+/// global).
+fn testPair() !std.crypto.sign.Ed25519.KeyPair {
+    return std.crypto.sign.Ed25519.KeyPair.generateDeterministic(@splat(3));
+}
+const test_id: [8]u8 = @splat(5);
+
 /// A rig with the Zig plugin's zls (`<tmp>/zig/bin/zls`, not there),
-/// asked of zigtools; `b.zig` shown.
+/// asked of the zig plugin's catalog under the test key; `b.zig` shown,
+/// its folder trusted (`ask` runs a program).
 fn zigRig(r: *LspRig, servers: *[1]LanguageServer) !void {
     try r.init("x\n");
     var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -205,12 +213,13 @@ fn zigRig(r: *LspRig, servers: *[1]LanguageServer) !void {
     const a = r.arena.allocator();
     const cmd = try a.alloc([]const u8, 1);
     cmd[0] = try std.fmt.allocPrint(a, "{s}/zig/bin/zls", .{root});
-    servers.* = .{.{ .language = "zig", .command = cmd, .file_types = &.{".zig"}, .plugin = "zig", .download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .catalog = .zigtools } }};
+    servers.* = .{.{ .language = "zig", .command = cmd, .file_types = &.{".zig"}, .plugin = "zig", .download = .{ .url = "", .sha256 = @splat(0), .size = 0, .format = .tar_xz, .program = "zls", .catalog = catalog.zigForTest(try minisign.testKey(try testPair(), test_id)) } }};
     r.config.language_servers = servers;
     r.config.download_servers = false; // the bar asking first
     r.fake.fail = error.NotFound;
-    // The rig's own text started the built-in zls: gone with the folder.
+    // The rig's own text started its zls: gone with the folder.
     try r.servers.setRoot(null, r.servers.root);
+    try trustRoot(r);
     try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "b.zig", .data = "const x = 1;\n" });
     _ = try r.view.openFile("b.zig");
     try r.frame();
@@ -243,11 +252,9 @@ test "#263: a catalog's server offered without a size; its answer, the signature
     var servers: [1]LanguageServer = undefined;
     try zigRig(&r, &servers);
     defer r.deinit();
-    _ = harness.nodeWith(&r.ui, .status, "zls isn't installed, so zig files have no language server. Download the build that fits your Zig?") orelse return error.TestNoOffer;
-    const kp = try std.crypto.sign.Ed25519.KeyPair.generateDeterministic(@splat(3));
-    const id: [8]u8 = @splat(5);
-    catalog.test_key = try minisign.testKey(kp, id);
-    defer catalog.test_key = null;
+    _ = harness.nodeWith(&r.ui, .status, "zls isn't installed, so zig files have no language server. Download the build that fits your zig?") orelse return error.TestNoOffer;
+    const kp = try testPair();
+    const id = test_id;
     const a = r.arena.allocator();
     const s = &r.view.server_download;
     const sv = r.servers.offer().?;
@@ -278,6 +285,8 @@ test "#263: a catalog's server offered without a size; its answer, the signature
         try putDownload(&r, sv, ".zls.download", tarball);
         var ib: [std.fs.max_path_bytes]u8 = undefined;
         const zls_at = try installed(&r, sv, &ib, "zls");
+        // #611: its version folder from the answer's version.
+        try testing.expect(std.mem.indexOf(u8, zls_at, "/0.15.1-") != null);
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         var gb: [std.fs.max_path_bytes]u8 = undefined;
         var pdb: [std.fs.max_path_bytes]u8 = undefined;
@@ -298,7 +307,7 @@ test "#263: a catalog's server offered without a size; its answer, the signature
             // for, said), not the same build with the same signature.
             try bar.begin(&r.view, &net, sv);
             try testing.expect(s.id == null);
-            try testing.expectEqualStrings("Zig isn't installed, and zls needs it; install Zig first", s.why_buf[0..s.why_len]);
+            try testing.expectEqualStrings("zig isn't installed, and zls needs it; install zig first", s.why_buf[0..s.why_len]);
             s.reset();
         }
     }
@@ -330,7 +339,7 @@ test "#263: the catalog's \"no build\" said; no Zig on PATH said before asking" 
     r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = true, .x = p.x, .y = p.y } });
     r.w.inject(.{ .pointer_button = .{ .button = .left, .pressed = false, .x = p.x, .y = p.y } });
     try r.frame();
-    _ = harness.nodeWith(&r.ui, .alert, "Zig isn't installed, and zls needs it; install Zig first") orelse return error.TestNotSaid;
+    _ = harness.nodeWith(&r.ui, .alert, "zig isn't installed, and zls needs it; install zig first") orelse return error.TestNotSaid;
 }
 
 test "#259: a server whose own copy has no Node to run it offers Node.js; the download put in swala's runtimes, the server started" {
@@ -1005,4 +1014,100 @@ test "#599 (#606 review): retrying hides the failure said; a new package pin isn
     r.config.download_servers = false; // the bar's frames consume it too
     try r.frame();
     try testing.expect(!r.view.server_download.cancel_asked);
+}
+
+test "#611: in an open folder not trusted, the catalog's ask isn't run; said with what to do" {
+    if (@import("../../lsp/download.zig").system == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    var env: @import("../../env_probe.zig").Env = undefined;
+    const sv = try probeRig(&r, &servers, &env);
+    defer r.deinit();
+    defer env.deinit();
+    defer r.files.env = null;
+    try r.view.trust.set(r.view.editor.gpa, r.view.project.root, false);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\necho 0.15.1\n", .flags = .{ .permissions = .executable_file } });
+    const s = &r.view.server_download;
+    s.server = sv;
+    var net: Net = .{};
+    try bar.begin(&r.view, &net, sv);
+    try testing.expect(s.probe == null and s.id == null);
+    try testing.expectEqualStrings("its build is picked by running zig; trust the folder first", s.why_buf[0..s.why_len]);
+    try testing.expectEqualStrings("", net.url());
+}
+
+test "#611: the catalog's ask timing out said; an answer it can't ask with refused, nothing fetched" {
+    if (@import("../../lsp/download.zig").system == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    var env: @import("../../env_probe.zig").Env = undefined;
+    const sv = try probeRig(&r, &servers, &env);
+    defer r.deinit();
+    defer env.deinit();
+    defer r.files.env = null;
+    const was = catalog.ask_ms;
+    catalog.ask_ms = 100;
+    defer catalog.ask_ms = was;
+    const s = &r.view.server_download;
+    s.server = sv;
+    var net: Net = .{};
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\nexec /bin/sleep 2\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    for (0..400) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.step != .version) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqual(.file, s.step);
+    try testing.expect(std.mem.startsWith(u8, s.why_buf[0..s.why_len], "zig didn't answer ("));
+    try testing.expectEqualStrings("", net.url());
+    s.reset();
+    s.server = sv;
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "zigbin/zig", .data = "#!/bin/sh\necho '0.15.1 x=y'\n", .flags = .{ .permissions = .executable_file } });
+    try bar.begin(&r.view, &net, sv);
+    for (0..400) |_| {
+        try bar.probed(&r.view, &net);
+        if (s.step != .version) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqualStrings("zig's answer isn't one swala can ask with", s.why_buf[0..s.why_len]);
+    try testing.expectEqualStrings("", net.url());
+}
+
+test "#611: a catalog that asks nothing asked at once; its offer says so" {
+    if (@import("../../lsp/download.zig").system == null) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try zigRig(&r, &servers);
+    defer r.deinit();
+    var c = catalog.zigForTest(try minisign.testKey(try testPair(), test_id));
+    c.ask = &.{};
+    c.url = "https://c.example/${os}/${arch}.json";
+    const sv = r.servers.offer().?;
+    // The server's own copy swapped for this one's, put back before it's freed.
+    const own = sv.download.?.catalog.?;
+    defer sv.download.?.catalog = own;
+    sv.download.?.catalog.?.ask = c.ask;
+    sv.download.?.catalog.?.url = c.url;
+    try r.frame();
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .status, "zls isn't installed, so zig files have no language server. Download it?") orelse return error.TestNoOffer;
+    const s = &r.view.server_download;
+    s.server = sv;
+    var net: Net = .{};
+    try bar.begin(&r.view, &net, sv);
+    try testing.expectEqual(.catalog, s.step);
+    var want_buf: [64]u8 = undefined;
+    const d = @import("../../lsp/download.zig").system.?;
+    const dash = std.mem.indexOfScalar(u8, d, '-').?;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want_buf, "https://c.example/{s}/{s}.json", .{ d[0..dash], d[dash + 1 ..] }), net.url());
 }
