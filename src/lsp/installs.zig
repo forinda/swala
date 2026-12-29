@@ -253,6 +253,74 @@ pub fn ownPid() u32 {
     return if (@import("builtin").os.tag == .linux) @intCast(std.os.linux.getpid()) else 0;
 }
 
+/// A download a server still needs (#599): its home and program, or
+/// swala's Node (`home` null).
+pub const Want = struct {
+    /// `<data>/swala/servers/<plugin>/<program>`; null: swala's Node.
+    home: ?[]const u8,
+    name: []const u8,
+    dl: download.Download,
+    /// The plugin it's for, for messages.
+    plugin: []const u8,
+};
+
+/// What a failure is remembered by: its home and version, or Node.
+pub fn wantKey(w: Want) u64 {
+    var h = std.hash.Wyhash.init(0);
+    h.update(w.home orelse "node");
+    h.update(&w.dl.sha256);
+    return h.final();
+}
+
+/// `servers`' (a plugin's, `plugin.Server`s) pinned downloads whose
+/// program isn't there and that `onPath.call(name)` doesn't find, once per
+/// program; a catalog's left out (its build depends on the folder's Zig).
+pub fn wantsOf(a: std.mem.Allocator, io: Io, plugin: []const u8, servers: anytype, onPath: anytype) error{OutOfMemory}![]Want {
+    var out: std.ArrayList(Want) = .empty;
+    each: for (servers) |s| {
+        const d = s.download orelse continue;
+        if (d.catalog != null or s.command.len == 0) continue;
+        const prog = s.command[0];
+        if (!std.fs.path.isAbsolute(prog)) continue;
+        const name = std.fs.path.basename(prog);
+        const home = std.fs.path.dirname(std.fs.path.dirname(prog) orelse continue) orelse continue;
+        // Only a home under `servers/<plugin>/` (`plugin.ownHomes`): a
+        // commit prunes folders in it.
+        const servers_dir = std.fs.path.dirname(std.fs.path.dirname(home) orelse continue) orelse continue;
+        if (!std.mem.eql(u8, std.fs.path.basename(servers_dir), "servers")) continue;
+        for (out.items) |w| if (std.mem.eql(u8, w.home.?, home)) continue :each;
+        // The pinned version's program, not only the one running: an
+        // update's pin wants its own (#599 review).
+        var vb: [max_name]u8 = undefined;
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const pinned = std.fmt.bufPrint(&pb, "{s}/{s}/{s}", .{ home, versionName(&vb, d), name }) catch continue;
+        if (Io.Dir.cwd().statFile(io, pinned, .{})) |st| if (st.kind == .file) continue else {} else |_| {}
+        if (onPath.call(name)) continue;
+        try out.append(a, .{ .home = try a.dupe(u8, home), .name = try a.dupe(u8, name), .dl = d, .plugin = plugin });
+    }
+    return out.items;
+}
+
+/// The partial folder `w` (a server's, `home` set) downloads into.
+pub fn partialOf(buf: []u8, w: Want) error{NoSpaceLeft}![]const u8 {
+    var vb: [max_name]u8 = undefined;
+    var nb: [max_name + 32]u8 = undefined;
+    const partial = try partialName(&nb, ownPid(), versionName(&vb, w.dl));
+    return std.fmt.bufPrint(buf, "{s}/{s}", .{ w.home orelse return error.NoSpaceLeft, partial });
+}
+
+/// `partial` (holding `w`'s program) made its version and `current`
+/// moved, the version `running` named kept; the program's path in `buf`.
+pub fn finish(io: Io, w: Want, partial: []const u8, running: ?[]const u8, buf: []u8) ![]const u8 {
+    const home_path = w.home orelse return error.NoHome;
+    var home = try Io.Dir.cwd().openDir(io, home_path, .{ .iterate = true });
+    defer home.close(io);
+    var vb: [max_name]u8 = undefined;
+    const version = versionName(&vb, w.dl);
+    try commit(io, home, std.fs.path.basename(partial), version, running, @import("../syntax/crash.zig").procAlive);
+    return std.fmt.bufPrint(buf, "{s}/{s}/{s}", .{ home_path, version, w.name });
+}
+
 const testing = std.testing;
 
 fn testDl(sum: u8, version: []const u8, with: []const download.Package) download.Download {
@@ -393,4 +461,71 @@ test "installs (#603): today's bin/ moved into a version once, its package and p
     // Again: nothing there, nothing changed.
     migrate(io, legacy, home, "tsls", "v2");
     try testing.expectEqualStrings("v1\n", try tmp.dir.readFile(io, "servers/ts/tsls/current", &buf));
+}
+
+test "wantsOf (#599): a pinned server whose program isn't there is wanted, once per program; there, on PATH, a catalog's or without a download, not" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPath(io, &rb)];
+    const Server = @import("../plugin.zig").Server;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const at = struct {
+        fn f(al: std.mem.Allocator, r: []const u8, rest: []const u8) ![]const []const u8 {
+            const c = try al.alloc([]const u8, 1);
+            c[0] = try std.fmt.allocPrint(al, "{s}/servers/p/{s}", .{ r, rest });
+            return c;
+        }
+    }.f;
+    const dl = testDl(0xaa, "v1", &.{});
+    try tmp.dir.createDirPath(io, "servers/p/have/v1-aaaaaaaaaaaa");
+    try tmp.dir.writeFile(io, .{ .sub_path = "servers/p/have/v1-aaaaaaaaaaaa/have", .data = "x" });
+    const servers = [_]Server{
+        .{ .name = "a", .language = "a", .file_types = &.{}, .command = try at(a, root, "ls/v1-aaaaaaaaaaaa/ls"), .download = dl },
+        .{ .name = "b", .language = "b", .file_types = &.{}, .command = try at(a, root, "ls/v1-aaaaaaaaaaaa/ls"), .download = dl }, // the same program
+        .{ .name = "c", .language = "c", .file_types = &.{}, .command = try at(a, root, "have/v1-aaaaaaaaaaaa/have"), .download = dl },
+        .{ .name = "d", .language = "d", .file_types = &.{}, .command = try at(a, root, "onpath/v1-aaaaaaaaaaaa/onpath"), .download = dl },
+        .{ .name = "e", .language = "e", .file_types = &.{}, .command = try at(a, root, "cat/.none/cat"), .download = blk: {
+            var d = dl;
+            d.catalog = .zigtools;
+            break :blk d;
+        } },
+        .{ .name = "f", .language = "f", .file_types = &.{}, .command = &.{"plain"} },
+    };
+    const onPath = struct {
+        pub fn call(_: @This(), name: []const u8) bool {
+            return std.mem.eql(u8, name, "onpath");
+        }
+    }{};
+    const wants = try wantsOf(a, io, "p", &servers, onPath);
+    try testing.expectEqual(1, wants.len);
+    try testing.expectEqualStrings("ls", wants[0].name);
+    try testing.expectEqualStrings("p", wants[0].plugin);
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&hb, "{s}/servers/p/ls", .{root}), wants[0].home.?);
+    try testing.expect(wantKey(wants[0]) != wantKey(.{ .home = "/elsewhere", .name = "ls", .dl = dl, .plugin = "p" }));
+}
+
+test "finish (#599): a partial holding the program made its version, current naming it, the program's path given back" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const root = rb[0..try tmp.dir.realPath(io, &rb)];
+    var hb: [std.fs.max_path_bytes]u8 = undefined;
+    const w: Want = .{ .home = try std.fmt.bufPrint(&hb, "{s}/servers/p/ls", .{root}), .name = "ls", .dl = testDl(0xbb, "v2", &.{}), .plugin = "p" };
+    var pb: [std.fs.max_path_bytes]u8 = undefined;
+    const partial = try partialOf(&pb, w);
+    try std.Io.Dir.cwd().createDirPath(io, partial);
+    var fb: [std.fs.max_path_bytes]u8 = undefined;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&fb, "{s}/ls", .{partial}), .data = "x" });
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    const got = try finish(io, w, partial, null, &out);
+    var want_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want_buf, "{s}/v2-bbbbbbbbbbbb/ls", .{w.home.?}), got);
+    var cb: [32]u8 = undefined;
+    try testing.expectEqualStrings("v2-bbbbbbbbbbbb\n", try tmp.dir.readFile(io, "servers/p/ls/current", &cb));
 }

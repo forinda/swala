@@ -343,7 +343,7 @@ fn request(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8,
 /// `call`, given up on (`error.Timeout`) when the reply hasn't come
 /// within `timeout_ms` of sending: a swala stopped or busy doesn't hold
 /// the caller. Elsewhere than Linux, `call`.
-pub fn callWithin(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: u32) ![]u8 {
+pub fn callWithin(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: u32) anyerror![]u8 { // anyerror: Timeout only where it can time out (Linux)
     return request(gpa, io, path, method, params, timeout_ms);
 }
 

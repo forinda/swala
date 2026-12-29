@@ -669,6 +669,8 @@ pub const View = struct {
         output: ?[]const u8 = null,
         /// A plugin's icon set or theme offered (#405): Use writes it.
         use: ?Use = null,
+        /// A server's download that failed by itself (#599): Try Again.
+        retry: bool = false,
 
         /// When it was first drawn (an info notice goes `notice_ms` after).
         since_ms: ?i64 = null,
@@ -1507,10 +1509,11 @@ pub const View = struct {
         }
         const show_output: []const zui.Action = &.{.{ .name = "output", .label = "Show Output" }};
         const use: []const zui.Action = &.{ .{ .name = "use", .label = "Use" }, .{ .name = "not_now", .label = "Not Now" } };
+        const retry: []const zui.Action = &.{.{ .name = "retry", .label = "Try Again" }};
         const r = try zui.widgets.infoBar(f, @src(), .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = f.client.h }, n.text(), &n.revealed, .{
             .severity = n.severity,
             .key = n.serial,
-            .actions = if (n.output != null) show_output else if (n.use != null) use else &.{},
+            .actions = if (n.output != null) show_output else if (n.use != null) use else if (n.retry) retry else &.{},
         });
         for (r.pressed) |k| {
             if (n.output) |channel| v.problems.showOutput(channel);
@@ -1518,6 +1521,7 @@ pub const View = struct {
             if (n.use) |u| if (k == 0) {
                 v.use_chosen = u;
             };
+            if (n.retry) @import("view/download_bar.zig").retryFailed(v);
             n.revealed = false;
         }
         if (n.card_h != r.height) f.redrawIn(0); // placed by it next frame
@@ -1530,6 +1534,12 @@ pub const View = struct {
 
     pub fn say(v: *View, severity: zui.widgets.Severity, comptime fmt: []const u8, args: anytype) void {
         const n = &v.notice;
+        // A download's failure (#599) shown with Try Again isn't replaced
+        // by news: its Try Again would go with it.
+        if (severity == .info and n.revealed and n.retry) {
+            log.info(fmt, args);
+            return;
+        }
         var w: std.Io.Writer = .fixed(&n.buf);
         w.print(fmt, args) catch {}; // cut short: what fits
         var len = w.buffered().len;
@@ -1543,6 +1553,7 @@ pub const View = struct {
         n.since_ms = null;
         n.output = null;
         n.use = null;
+        n.retry = false;
     }
 
     /// `toggle_terminal` (#93): the dock shown and given the keys, a

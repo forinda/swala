@@ -124,6 +124,8 @@ pub fn resolve(a: std.mem.Allocator, io: std.Io, map: *Map, argv: []const []cons
     const executable = struct {
         fn is(i: std.Io, path: []const u8) bool {
             const st = std.Io.Dir.cwd().statFile(i, path, .{}) catch return false;
+            // Windows has no execute bit: a file is a program by its name.
+            if (builtin.os.tag == .windows) return st.kind == .file;
             return st.kind == .file and st.permissions.toMode() & 0o111 != 0;
         }
     }.is;
