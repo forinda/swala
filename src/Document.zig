@@ -299,7 +299,9 @@ pub fn finishSave(d: *Document, p: *PendingSave) SaveError!void {
     // The new file's stat comes from the save itself, before the rename:
     // nothing can fail after the file is replaced (but on Windows, see
     // `Rope.save`).
-    d.disk = .of(try p.file.replace(d.io));
+    const st = try p.file.replace(d.io);
+    d.disk = .of(st);
+    d.permissions = st.permissions;
     d.saved = p.mark;
     d.deleted = false;
 }

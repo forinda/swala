@@ -43,6 +43,8 @@ fn checkOne(v: *View, o: *Files.Open) error{OutOfMemory}!void {
     };
     d.deleted = false;
     const now: Document.Disk = .of(st);
+    // A chmod moves no stamp: kept for a deleted file made again.
+    if (st.kind == .file and st.inode == d.disk.inode) d.permissions = st.permissions;
     if (std.meta.eql(now, d.disk)) return;
     // This change dealt with already: said, or a reload that failed (a
     // file past `max_reload`) not tried each poll.

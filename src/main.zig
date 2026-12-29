@@ -2928,8 +2928,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // TypeScript version, which picks a program (#537); a new window and
     // a folder in one, which start swala again (#552); the window's nine
     // pieces, written to the user's config.json (#533); a terminal split
-    // and the keys moved between splits (#585).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3, gated);
+    // and the keys moved between splits (#585); reloading from disk,
+    // which drops the person's edits (#567).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {

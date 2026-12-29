@@ -193,3 +193,20 @@ test "#567 security review: a deleted file made again keeps its permissions; rel
     defer arena.deinit();
     try testing.expectError(error.NotAllowed, @import("../../commands.zig").run(&r.view, arena.allocator(), 7, "reload_from_disk", null));
 }
+
+test "#567 security review: a chmod while open is what a deleted file is made again with" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    try openB(&r, "secret\n");
+    const f = try r.tmp.dir.openFile(testing.io, "b.txt", .{});
+    try f.setPermissions(testing.io, .fromMode(0o600));
+    f.close(testing.io);
+    try watch.check(&r.view);
+    try r.tmp.dir.deleteFile(testing.io, "b.txt");
+    try watch.check(&r.view);
+    try r.view.document.?.save();
+    const st = try r.tmp.dir.statFile(testing.io, "b.txt", .{});
+    try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+}
