@@ -22,6 +22,8 @@ fn openB(r: *LspRig, body: []const u8) !void {
 }
 
 test "#567: a clean file rewritten in place is reloaded as one undo step" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("x\n");
     defer r.deinit();
@@ -42,6 +44,8 @@ test "#567: a clean file rewritten in place is reloaded as one undo step" {
 }
 
 test "#567: a clean file replaced by a rename (same size) is reloaded" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("x\n");
     defer r.deinit();
@@ -55,6 +59,8 @@ test "#567: a clean file replaced by a rename (same size) is reloaded" {
 }
 
 test "#567: a deleted file's tab says so and keeps its text; back, it's read again" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("x\n");
     defer r.deinit();
@@ -74,6 +80,8 @@ test "#567: a deleted file's tab says so and keeps its text; back, it's read aga
 }
 
 test "#567: changed while edited: not reloaded, said once with Reload and Compare" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("x\n");
     defer r.deinit();
@@ -110,6 +118,8 @@ test "#567: changed while edited: not reloaded, said once with Reload and Compar
 }
 
 test "#567 review: a deleted file counts as unsaved and Ctrl+S makes it again" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("x\n");
     defer r.deinit();
@@ -125,6 +135,8 @@ test "#567 review: a deleted file counts as unsaved and Ctrl+S makes it again" {
 }
 
 test "#567 review: a refused save says why with Reload; Reload's edits come back with undo; commands" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const level = testing.log_level;
     defer testing.log_level = level;
     testing.log_level = .err;
@@ -151,6 +163,8 @@ test "#567 review: a refused save says why with Reload; Reload's edits come back
 }
 
 test "#567 review: a big clean file is said, not read in the frame; a FIFO in its place isn't compared" {
+    // The rig's server runs over Linux pipes.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var r: LspRig = undefined;
     try r.init("x\n");
     defer r.deinit();
