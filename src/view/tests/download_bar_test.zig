@@ -911,3 +911,52 @@ test "#599 review: cancel_server_download and retry_server_downloads as commands
     try bar.pump(&r.view, &more);
     try testing.expectEqualStrings("https://127.0.0.1:1/ra.gz", more.url());
 }
+
+test "#599 security review: installed but its launch fails: said, not downloaded again by itself" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    const gz = try archive.testGzip(testing.allocator, "#!/bin/sh\n");
+    defer testing.allocator.free(gz);
+    const sv = r.view.server_download.server.?;
+    sv.download.?.sha256 = sha256Of(gz);
+    try putDownload(&r, sv, ".ra.download", gz);
+    // Still failing to launch (a folder mounted noexec, say).
+    try bar.take(&r.view, &.{.{ .id = net.next, .result = .{ .status = 200, .size = gz.len, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .alert, "ra is installed, but it didn't start") orelse return error.TestNotSaid;
+    for (0..3) |_| {
+        var again: Net = .{};
+        try bar.pump(&r.view, &again);
+        try testing.expectEqual(0, again.url_len);
+        try r.frame();
+    }
+}
+
+test "#599 security review: no folder open, the file's folder not trusted: nothing downloads by itself" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    var servers: [1]LanguageServer = undefined;
+    try autoRig(&r, &servers);
+    defer r.deinit();
+    try r.view.trust.set(r.view.editor.gpa, r.view.project.root, false);
+    const where = try r.arena.allocator().dupe(u8, r.view.project.root);
+    r.view.project.root = "";
+    try r.servers.setRoot(null, where);
+    try r.frame();
+    try r.frame();
+    try testing.expect(r.servers.offer() != null); // it does want one
+    var net: Net = .{};
+    try bar.pump(&r.view, &net);
+    try testing.expectEqual(0, net.url_len);
+}

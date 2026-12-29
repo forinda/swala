@@ -110,6 +110,17 @@ pub const State = struct {
         return dl;
     }
 
+    /// `key` kept among the failures (the oldest let go past `max_failed`).
+    fn remember(s: *State, key: u64) void {
+        if (s.hasFailed(key)) return;
+        if (s.failed_len == max_failed) {
+            std.mem.copyForwards(u64, s.failed[0 .. max_failed - 1], s.failed[1..]);
+            s.failed_len -= 1;
+        }
+        s.failed[s.failed_len] = key;
+        s.failed_len += 1;
+    }
+
     fn hasFailed(s: *const State, key: u64) bool {
         return std.mem.indexOfScalar(u64, s.failed[0..s.failed_len], key) != null;
     }
@@ -158,7 +169,10 @@ pub fn pump(v: *View, f: anytype) !void {
 /// not trusted the bar asks first.
 pub fn byItself(v: *const View, servers: *const Servers) bool {
     if (!servers.config.download_servers) return false;
-    return v.project.root.len == 0 or v.trust.trusts(v.project.root);
+    // The folder servers start in: the project's, else the file's
+    // (`Servers.root`); none at all, nothing of a folder's to run.
+    const root = if (v.project.root.len > 0) v.project.root else servers.root;
+    return root.len == 0 or v.trust.trusts(root);
 }
 
 /// #599: the downloads that failed tried again (Try Again, Reload Plugins).
@@ -213,15 +227,7 @@ pub fn cancel(v: *View, f: anytype) void {
 /// notice) and remembered, the state cleared for the next.
 fn sayFailed(v: *View, servers: *const Servers, sv: *const Servers.Server) void {
     const s = &v.server_download;
-    const key = keyOf(servers, sv);
-    if (!s.hasFailed(key)) {
-        if (s.failed_len == max_failed) {
-            std.mem.copyForwards(u64, s.failed[0 .. max_failed - 1], s.failed[1..]);
-            s.failed_len -= 1;
-        }
-        s.failed[s.failed_len] = key;
-        s.failed_len += 1;
-    }
+    s.remember(keyOf(servers, sv));
     const name = if (sv.wants_runtime) "Node.js" else nameOf(sv);
     log.warn("{s}: not downloaded: {s}", .{ name, s.why() });
     // Asked for: what it leaves, not a warning.
@@ -658,12 +664,20 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
         if (sv.wants_runtime) {
             if (servers.runtimeInstalled())
                 v.say(.info, "Node.js {s} is installed; {s} is running.", .{ runtime.node_version, nameOf(sv) })
-            else
+            else {
                 v.say(.warning, "Node.js {s} is installed, but {s} didn't start; the log says why.", .{ runtime.node_version, nameOf(sv) });
+                // Not downloaded again by itself (#599 review).
+                s.remember(keyOf(servers, sv));
+                Servers.decline(sv);
+            }
         } else if (servers.installed(sv)) {
             v.say(.info, "{s} is installed and running.", .{nameOf(sv)});
         } else {
             v.say(.warning, "{s} is installed, but it didn't start; the log says why.", .{nameOf(sv)});
+            // A launch that fails again (noexec) isn't downloaded again
+            // by itself, over and over (#599 review).
+            s.remember(keyOf(servers, sv));
+            Servers.decline(sv);
         }
         s.reset();
     };
