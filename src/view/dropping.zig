@@ -256,12 +256,14 @@ pub fn targets(v: *View, f: *zui.Ui.Frame, cells: []const groups.Cell) !void {
         const page = if (td) |x| @import("tabs.zig").pageOfTag(x.tag) else null;
         const wide = if (on_strip) groups.Zone.middle else groups.zoneOf(cell.body, d.at.x, d.at.y, true);
         // A page beside its own group needs a file behind it there.
-        const bare = page != null and from.? == key and !@import("tabs.zig").fileBehind(v);
+        const bare = page != null and from.? == key and !@import("tabs.zig").fileBehindIn(v, key);
         const zone = if (room and !bare) wide else .middle;
         // Onto its own group's middle: nothing to do (at `max`, said).
         const own = td != null and zone == .middle and from.? == key;
         if (own and wide == .middle) continue;
-        const copy = v.ctrl_down and page == null and td != null;
+        // Ctrl, or a group's only file split beside it: `moveTo` copies.
+        const sole = zone != .middle and from != null and from.? == key and @import("tabs.zig").soleFileIn(v, key);
+        const copy = (v.ctrl_down or sole) and page == null and td != null;
         const words = if (bare and wide != .middle) try f.arena.dupe(u8, "Show a file in this group first to split it") else try zoneWords(v, f.arena, td, page, zone, wide, copy, own);
         try f.describe(.{ .id = f.id(@src(), (@as(usize, key) << 8) | (@as(usize, @intFromBool(copy)) << 4) | zoneCode(zone)), .role = .status, .label = words, .bounds = cell.body });
         if (own) continue;

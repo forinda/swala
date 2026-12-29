@@ -454,6 +454,54 @@ test "groups (#609 review): the words say move or copy as the drop does; files f
     try release(&h, b.x + b.w / 2, b.y + b.h - 11);
 }
 
+test "groups (#609, #606 review): a page beside its own group asks for a file there, not in the group with the keys" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try testing.expect(try groups.split(&h.view));
+    try frames(&h, 2);
+    groups.focus(&h.view, 1);
+    // The new group: a stand-in behind a page, no file.
+    try h.view.showAbout();
+    try h.view.closeTabNow(t.open[0]);
+    try frames(&h, 2);
+    try testing.expect(groups.count(&h.view) == 2 and !@import("../tabs.zig").fileBehind(&h.view));
+    groups.focus(&h.view, 0);
+    try h.view.showWelcome();
+    try frames(&h, 2);
+    const b = body(&h, 0);
+    try dragTab(&h, "Welcome", b.x + 10, b.y + b.h / 2, false);
+    // The keys to the second group mid-drag: the Welcome tab's own group
+    // still has its files.
+    groups.focus(&h.view, 1);
+    h.w.inject(.{ .pointer_motion = .{ .x = b.x + 11, .y = b.y + b.h / 2 } });
+    try frames(&h, 2);
+    try testing.expect(!status(&h, "Show a file in this group first"));
+    try testing.expect(status(&h, "Drop to move Welcome to a new group to the left"));
+    h.key(.escape, .{});
+    try release(&h, b.x + 11, b.y + b.h / 2);
+}
+
+test "groups (#609, #606 review): a group's only file split beside it says copy: the file stays" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var t: Tabs = undefined;
+    try t.init(&h);
+    defer t.deinit(&h);
+    try h.view.closeTabNow(t.open[1]);
+    try h.view.closeTabNow(t.open[2]);
+    try frames(&h, 2);
+    const b = body(&h, 0);
+    try dragTab(&h, "a.txt", b.x + b.w - 20, b.y + b.h / 2, false);
+    try testing.expect(status(&h, "Drop to copy a.txt to a new group to the right"));
+    h.key(.escape, .{});
+    try release(&h, b.x + b.w - 19, b.y + b.h / 2);
+}
+
 test "groups (#609 review): Split Editor Down, Up and Left are commands in the palette" {
     var h: Harness = undefined;
     try h.init("");

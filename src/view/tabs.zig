@@ -648,7 +648,9 @@ fn tabMenu(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, list: []const *F
                 fm.tab = list[k - off].serial;
             }
         };
-    } else if (e == .key and e.key.pressed and ((e.key.sym == .menu and !e.key.mods.shift) or (e.key.sym == .f10 and e.key.mods.shift))) {
+    } else if (!v.drawing_other and e == .key and e.key.pressed and ((e.key.sym == .menu and !e.key.mods.shift) or (e.key.sym == .f10 and e.key.mods.shift))) {
+        // The key only to the group with the keys (#606 review: each
+        // group's strip sees the same key).
         fm.page_group = here;
         fm.page = pageShownNow(v);
         if (fm.page == null and list.len > 0) fm.tab = list[shown_at].serial;
@@ -982,7 +984,18 @@ fn pageShownNow(v: *const View) ?Page {
 /// A file of the group's behind its pages: not the stand-in (#411), nor
 /// an untitled one nobody typed in (a new group needs one of its own).
 pub fn fileBehind(v: *const View) bool {
-    for (v.tabs.items) |o| if (!o.stand_in and !(o.doc.isUntitled() and !o.doc.modified())) return true;
+    return anyFile(v.tabs.items);
+}
+
+/// `fileBehind` for the group keyed `key` (#606 review: a tab dragged
+/// from a group that isn't the active one).
+pub fn fileBehindIn(v: *const View, key: u32) bool {
+    for (v.groups.items) |g| if (g.key == key) if (g.saved) |sv| return anyFile(sv.tabs.items);
+    return fileBehind(v);
+}
+
+fn anyFile(tabs: []const *Files.Open) bool {
+    for (tabs) |o| if (!o.stand_in and !(o.doc.isUntitled() and !o.doc.modified())) return true;
     return false;
 }
 
@@ -999,6 +1012,14 @@ pub fn hasPage(v: *const View, p: Page) bool {
 /// Whether the active group has a page tab open.
 pub fn hasPages(v: *const View) bool {
     return v.welcome or v.about or v.settings_tab or v.plugin_tab;
+}
+
+/// Whether group `key` holds one file tab and no page: split beside its
+/// own group, `moveTo` copies it (#606 review: the drop's words say so).
+pub fn soleFileIn(v: *const View, key: u32) bool {
+    for (v.groups.items) |g| if (g.key == key) if (g.saved) |sv|
+        return sv.tabs.items.len == 1 and !(sv.welcome or sv.about or sv.settings_tab or sv.plugin_tab);
+    return v.tabs.items.len == 1 and !hasPages(v);
 }
 
 /// A page tab's drag tag (#609): above every file serial.
