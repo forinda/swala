@@ -350,19 +350,25 @@ pub fn wantKey(w: Want) u64 {
 /// `servers`' (a plugin's, `plugin.Server`s) pinned downloads whose
 /// program isn't there and that `onPath.call(name)` doesn't find, once per
 /// program; a catalog's left out (its build depends on the folder's Zig).
+/// The install home of `program` (`<home>/<version>/<name>`): only a
+/// home under `servers/<plugin>/` (`plugin.ownHomes`), since a commit
+/// prunes folders in it; null for a program anywhere else (a plugin's
+/// own `bin/` kept, #606 review).
+pub fn homeOf(prog: []const u8) ?[]const u8 {
+    if (!std.fs.path.isAbsolute(prog)) return null;
+    const home = std.fs.path.dirname(std.fs.path.dirname(prog) orelse return null) orelse return null;
+    const servers_dir = std.fs.path.dirname(std.fs.path.dirname(home) orelse return null) orelse return null;
+    return if (std.mem.eql(u8, std.fs.path.basename(servers_dir), "servers")) home else null;
+}
+
 pub fn wantsOf(a: std.mem.Allocator, io: Io, plugin: []const u8, servers: anytype, onPath: anytype) error{OutOfMemory}![]Want {
     var out: std.ArrayList(Want) = .empty;
     each: for (servers) |s| {
         const d = s.download orelse continue;
         if (d.catalog != null or s.command.len == 0) continue;
         const prog = s.command[0];
-        if (!std.fs.path.isAbsolute(prog)) continue;
         const name = std.fs.path.basename(prog);
-        const home = std.fs.path.dirname(std.fs.path.dirname(prog) orelse continue) orelse continue;
-        // Only a home under `servers/<plugin>/` (`plugin.ownHomes`): a
-        // commit prunes folders in it.
-        const servers_dir = std.fs.path.dirname(std.fs.path.dirname(home) orelse continue) orelse continue;
-        if (!std.mem.eql(u8, std.fs.path.basename(servers_dir), "servers")) continue;
+        const home = homeOf(prog) orelse continue;
         for (out.items) |w| if (std.mem.eql(u8, w.home.?, home)) continue :each;
         // The pinned version's program, not only the one running: an
         // update's pin wants its own (#599 review).

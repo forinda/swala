@@ -541,6 +541,20 @@ pub const Set = struct {
 
     const index = languages.indexOf;
 
+    /// The plugins' languages made again (a rescan): their highlighters
+    /// and parsers dropped, a plugin's index now naming another.
+    pub fn dropPlugins(set: *Set) void {
+        for (set.highlighters[languages.all.len..]) |*h| if (h.*) |*x| {
+            x.deinit();
+            h.* = null;
+        };
+        for (set.parsers[languages.all.len..]) |*p| if (p.*) |*x| {
+            x.deinit();
+            p.* = null;
+        };
+        set.generation +%= 1;
+    }
+
     /// After `theme` changed in place (another theme loaded): every
     /// highlighter's captures resolved in it again, and the spans that
     /// `Highlights` cached in the old one's styles dropped.

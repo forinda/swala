@@ -2319,6 +2319,9 @@ fn ownHomes(a: std.mem.Allocator, io: Io, p: Plugin, places: layers.Places) erro
         } else |_| false;
         cmd[0] = if (!there and stays != null) stays.? else try a.dupe(u8, installs.program(&pb, io, home, n, want) catch continue);
         s.command = cmd;
+        // Run from where it was: nothing downloaded over it (#606 review:
+        // a download's home is an install's, never the plugin's folder).
+        if (!there and stays != null) s.download = null;
     }
     return out;
 }
@@ -3867,8 +3870,11 @@ fn ownBinCommand(tmp: *testing.TmpDir, root: []const u8, setup: *const fn (Io.Di
     defer testing.allocator.free(home);
     var set = try scan(testing.allocator, io, .{ .xdg_data_home = home, .xdg_data_dirs = "/nonexistent" }, "0.11.0");
     defer set.deinit();
-    const cmd = set.get("zig").?.language_servers[0].command[0];
+    const ls = set.get("zig").?.language_servers[0];
+    const cmd = ls.command[0];
     @memcpy(out[0..cmd.len], cmd);
+    // Kept where it was: nothing downloaded into the plugin's folder.
+    if (std.mem.indexOf(u8, cmd, "/plugins/zig/bin/") != null) try testing.expectEqual(null, ls.download);
     return out[0..cmd.len];
 }
 
@@ -3910,6 +3916,8 @@ test "plugins out (#606 review): a program that can't be copied stays the one th
         }
     }.f, &out);
     try testing.expect(std.mem.endsWith(u8, cmd, "/plugins/zig/bin/zls"));
+    // Never a home outside `servers/` (#606 review).
+    try testing.expectEqual(null, @import("lsp/installs.zig").homeOf(cmd));
 }
 
 test "plugins out (#612): a plugin installed over a version folder runs its current" {

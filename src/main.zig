@@ -2244,7 +2244,14 @@ const App = struct {
         // config.json not reading just now: the settings in use kept,
         // the refresh waiting for it (`reload`).
         const serial = app.view.notice.serial;
-        if (!try app.reloadWith(.plugins)) {
+        const kept = try app.reloadWith(.plugins);
+        // The plugins' languages made again: open files moved onto them
+        // (#606 review), then their highlighting in every group.
+        if (app.files) |fs| {
+            try fs.relinkLanguages();
+            @import("view/groups.zig").resyncSyntax(app.view, fs);
+        }
+        if (!kept) {
             app.plugins_pending = true;
             return true;
         }

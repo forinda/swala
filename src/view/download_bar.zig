@@ -281,7 +281,9 @@ fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server,
         .dl = servers.node_download orelse return null,
     };
     const dl = s.downloadOf(sv);
-    const home = std.fs.path.dirname(std.fs.path.dirname(ownOf(sv)) orelse return null) orelse return null;
+    // Never a folder that isn't an install's home (#606 review): a
+    // commit prunes in it.
+    const home = installs.homeOf(ownOf(sv)) orelse return null;
     var t: Target = .{ .bin = "", .name = nameOf(sv), .dl = dl, .home = home };
     const v = installs.versionName(&t.version_buf, dl);
     t.version_len = v.len;
