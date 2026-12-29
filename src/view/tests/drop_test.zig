@@ -215,9 +215,8 @@ test "drop (#542): a folder from outside dropped into its own subfolder is refus
     defer p.deinit();
     defer h.view.show(&h.editor, null, null) catch {};
     try p.tmp.dir.createDirPath(std.testing.io, "src/lib");
-    h.key(.b, .{ .ctrl = true });
-    try frames(&h, 2);
-    h.key(.b, .{ .ctrl = true });
+    // Read again (#607: showing the bar again keeps its tree).
+    try harness.runJsonForTest(&h.view, "{\"refresh_explorer\": {}}");
     try frames(&h, 2);
     h.clickNode(.treeitem, "src");
     try frames(&h, 2);
