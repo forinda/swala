@@ -144,7 +144,7 @@ pub fn stale(v: *View) void {
 /// it isn't the one blamed (the older cancelled), edits timed.
 pub fn frame(v: *View, f: *zui.Ui.Frame) !void {
     const gpa = v.editor.gpa;
-    const want = (v.options.inline_blame or v.blame != null or @import("git_lens.zig").wanted(v)) and v.files != null;
+    const want = (v.options.inline_blame or v.blame_annotations or v.blame != null or @import("git_lens.zig").wanted(v)) and v.files != null;
     if (!want) return;
     const s = try stateOf(v);
     const bg = v.project.background orelse return;
@@ -267,6 +267,17 @@ pub fn commitAt(v: *View, line: usize) error{OutOfMemory}!?At {
 /// "2 days ago" for `c`, in `a`.
 pub fn ago(a: std.mem.Allocator, s: *const State, c: *const blame.Commit) []const u8 {
     return agoOf(a, s, c);
+}
+
+/// HEAD's line (0-based) for line `line` of the shown text now; null
+/// when typed since, past the text, or not known (#577).
+pub fn headLine(v: *View, line: usize) error{OutOfMemory}!?u32 {
+    const s = v.blame orelse return null;
+    const here = shown(v) orelse return null;
+    if (s.serial != here.serial or s.got == null) return null;
+    try remap(v, s);
+    if (line >= s.map.items.len) return null;
+    return s.map.items[line];
 }
 
 fn at(v: *View, s: *State, line: usize) error{OutOfMemory}!?At {

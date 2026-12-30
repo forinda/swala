@@ -165,6 +165,7 @@ show_accessibility_help	Show Accessibility Help
 show_change	Show Change Against HEAD
 show_code_lens_actions	Show Code Lens Actions
 show_hover	Show Hover
+show_line_history	Git: Show Line History
 show_plugins	View: Show Plugins
 show_release_notes	What's New
 show_stash	Git: Show Latest Stash
@@ -199,6 +200,7 @@ sync	Git: Sync
 terminate_task	Terminate Task
 title_case	Title Case
 toggle_activity_bar	Toggle Activity Bar
+toggle_blame_annotations	Git: Toggle Blame Annotations
 toggle_block_comment	Toggle Block Comment
 toggle_breakpoint	Toggle Breakpoint
 toggle_composer	Toggle Composer

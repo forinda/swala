@@ -14,6 +14,11 @@ const fetching = @import("../view/fetching.zig");
 const Repo = @import("../git/Repo.zig");
 const blaming = @import("../view/blaming.zig");
 
+fn lineHistoryJson(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return try @import("../view/line_history.zig").json(v, c.arena);
+}
+
 fn blameJson(v: *View, c: Call) Error!?[]const u8 {
     if (c.args.count() != 0) return error.BadArguments;
     return try blaming.json(v, c.arena);
@@ -25,6 +30,25 @@ pub const commands = [_]Spec{
         .title = "Git: Toggle Inline Blame",
         .description = "Show or hide the commit that last changed the caret's line, at the line's end and in the status bar (the inline_blame setting, for this run).",
         .run = simple(blaming.toggle),
+    },
+    .{
+        .name = "toggle_blame_annotations",
+        .title = "Git: Toggle Blame Annotations",
+        .description = "Show or hide each line's author and date in a column left of the line numbers, lines of one commit grouped and shaded by age (newer warmer); a click on one opens its commit.",
+        .run = simple(@import("../view/blame_gutter.zig").toggle),
+    },
+    .{
+        .name = "show_line_history",
+        .title = "Git: Show Line History",
+        .description = "List the commits that changed the selected lines (the caret's line with none), newest first, as git log -L gives them from HEAD; one chosen opens its changes. Lines typed since HEAD have none.",
+        .run = simple(@import("../view/line_history.zig").show),
+    },
+    .{
+        .name = "line_history",
+        .title = null,
+        .description = "The last show_line_history's commits, JSON: {ready, of, commits: [{commit, author, time (seconds since the epoch), summary, ranges: [[from, to]] (the lines in that commit, from 1)}]}; {ready: false} while it's read.",
+        .run = lineHistoryJson,
+        .action = false,
     },
     .{
         .name = "blame",

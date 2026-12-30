@@ -1479,6 +1479,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("worktrees.zig").buildPalette(v, f);
             return false;
         },
+        .line_history => {
+            try @import("line_history.zig").buildPalette(v, f);
+            return false;
+        },
         .snippets => {
             try @import("snippeting.zig").buildPalette(v, f);
             return false;

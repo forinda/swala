@@ -168,6 +168,7 @@ show_accessibility_help	fields=true terminal=false edits=false
 show_change	fields=true terminal=false edits=false
 show_code_lens_actions	fields=false terminal=false edits=true
 show_hover	fields=false terminal=false edits=true
+show_line_history	fields=false terminal=false edits=false
 show_plugins	fields=true terminal=true edits=false
 show_release_notes	fields=true terminal=false edits=false
 show_stash	fields=true terminal=false edits=false
@@ -197,6 +198,7 @@ switch_worktree	fields=true terminal=false edits=false
 sync	fields=true terminal=false edits=false
 terminate_task	fields=false terminal=true edits=false
 toggle_activity_bar	fields=true terminal=true edits=false
+toggle_blame_annotations	fields=false terminal=false edits=false
 toggle_breakpoint	fields=false terminal=false edits=true
 toggle_composer	fields=true terminal=false edits=false
 toggle_conceal	fields=true terminal=false edits=false
