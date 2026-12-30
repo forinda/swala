@@ -219,7 +219,17 @@ test "tasks (#574 review): a task naming the shown file needs that file's folder
     const dir = buf[0..try other.dir.realPathFile(std.testing.io, ".", &buf)];
     try std.testing.expect(try r.h.view.openFile(try std.fmt.allocPrint(r.arena.allocator(), "{s}/x.sh", .{dir})));
     try r.h.frame();
-    try tasks_view.runTask(&r.h.view, .{ .label = "run it", .kind = .process, .command = "sh", .args = &.{"${file}"} }, null);
-    try std.testing.expectEqual(null, r.last());
-    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Trust the file's folder") != null);
+    // Every file variable, wherever it is: command, args, cwd, env.
+    const variants = [_]@import("../../tasks.zig").Task{
+        .{ .label = "a", .kind = .process, .command = "sh", .args = &.{"${file}"} },
+        .{ .label = "b", .command = "cat ${relativeFile}" },
+        .{ .label = "c", .command = "ls", .cwd = "${fileDirname}" },
+        .{ .label = "d", .command = "env", .env = &.{.{ .name = "F", .value = "${fileBasename}" }} },
+    };
+    for (variants) |t| {
+        r.h.view.notice.len = 0;
+        try tasks_view.runTask(&r.h.view, t, null);
+        try std.testing.expectEqual(null, r.last());
+        try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Trust the file's folder") != null);
+    }
 }

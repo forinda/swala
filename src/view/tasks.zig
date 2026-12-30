@@ -125,15 +125,10 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     errdefer arena.deinit();
     const a = arena.allocator();
     var map = if (fs.env) |e| try e.merged(a, v.project.root, fs.config.env) else try @import("fetching.zig").fallbackEnv(a);
-    const vars: launch.Vars = .{ .root = v.project.root, .file = bp_view.shownPath(v) };
+    var file_read = false;
+    const vars: launch.Vars = .{ .root = v.project.root, .file = bp_view.shownPath(v), .file_read = &file_read };
     var why: []const u8 = "";
     const said = "Task {s} can't run: {s}";
-    // A task naming the shown file runs it: that file's folder must be
-    // trusted too (#574 review), as a run's.
-    if (usesFile(t)) if (runnables.refusal(v, vars.file)) |w| {
-        arena.deinit();
-        return v.say(.info, "{s}", .{w});
-    };
     // A shell task's command goes to /bin/sh: each variable's value
     // quoted for it (`run_file.fill`), so a file named `$(…)` is a name
     // (#574 review). A process task's isn't read by a shell.
@@ -164,6 +159,13 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     }
     const env = try a.alloc(env_probe.Var, t.env.len);
     for (t.env, env) |x, *y| y.* = .{ .name = x.name, .value = launch.fillArg(a, x.value, &map, vars, &why) catch x.value };
+    // A task naming the shown file (any file variable, anywhere: the
+    // filler says) runs it: that file's folder must be trusted too
+    // (#574 review), as a run's.
+    if (file_read) if (runnables.refusal(v, vars.file)) |w| {
+        arena.deinit();
+        return v.say(.info, "{s}", .{w});
+    };
     const s = try runnables.of(v);
     s.token +%= 1;
     const pattern_ok = if (t.pattern) |p| try tasks.patternOk(a, p) else false;
@@ -181,14 +183,6 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     for (t.env, kept_env) |x, *y| y.* = .{ .name = try a.dupe(u8, x.name), .value = try a.dupe(u8, x.value) };
     kept.env = kept_env;
     s.task = .{ .arena = arena, .task = kept, .cwd = try a.dupe(u8, cwd), .token = s.token };
-}
-
-/// Whether a task names the shown file (`${file}`, `${fileDirname}`…).
-fn usesFile(t: tasks.Task) bool {
-    if (std.mem.indexOf(u8, t.command, "${file") != null) return true;
-    for (t.args) |x| if (std.mem.indexOf(u8, x, "${file") != null) return true;
-    if (t.cwd) |c| if (std.mem.indexOf(u8, c, "${file") != null) return true;
-    return false;
 }
 
 fn dupeAll(a: std.mem.Allocator, xs: []const []const u8) ![]const []const u8 {

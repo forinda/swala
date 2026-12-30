@@ -284,7 +284,7 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   `message`, `code`, as a plugin linter's): once the task ends, each line it matches is a problem in that file when the
   file is open, listed in the Problems panel; named matchers (`$tsc`) aren't read yet. Tasks run only in a trusted
   folder, and one naming the shown file (`${file}`…) only when that file's folder is trusted too. In a shell task's
-  `command` each variable's value is quoted for the shell: don't quote it again.
+  `command` each variable's value is quoted for the shell where it sits, inside quotes or not.
 - **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
   language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
   as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the

@@ -99,18 +99,59 @@ pub fn quote(a: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 
     return out.toOwnedSlice(a);
 }
 
-/// `template` with each `${…}` filled as launch.json fills it and quoted;
-/// an unknown one `error.Unsupported` (`why` its name).
+/// `template` with each `${…}` filled as launch.json fills it, quoted
+/// for `/bin/sh` where it sits (#574 review): outside quotes as one
+/// single-quoted word, inside double quotes with `\ " $ `` ` escaped,
+/// inside single quotes with each `'` as `'\''`; an unknown one
+/// `error.Unsupported` (`why` its name).
 pub fn fill(a: std.mem.Allocator, template: []const u8, map: *const std.process.Environ.Map, vars: launch.Vars, why: *[]const u8) (launch.ResolveError || error{OutOfMemory})![]const u8 {
     var out: std.ArrayList(u8) = .empty;
+    var state: enum { none, single, double } = .none;
     var i: usize = 0;
-    while (std.mem.indexOfPos(u8, template, i, "${")) |at| {
-        const end = std.mem.indexOfScalarPos(u8, template, at, '}') orelse break;
-        try out.appendSlice(a, template[i..at]);
-        try out.appendSlice(a, try quote(a, try launch.fillArg(a, template[at .. end + 1], map, vars, why)));
-        i = end + 1;
+    while (i < template.len) {
+        const c = template[i];
+        if (c == '$') if (i + 1 < template.len and template[i + 1] == '{') {
+            if (std.mem.indexOfScalarPos(u8, template, i, '}')) |end| {
+                const value = try launch.fillArg(a, template[i .. end + 1], map, vars, why);
+                switch (state) {
+                    .none => try out.appendSlice(a, try quote(a, value)),
+                    .double => for (value) |x| {
+                        if (x == '\\' or x == '"' or x == '$' or x == '`') try out.append(a, '\\');
+                        try out.append(a, x);
+                    },
+                    .single => for (value) |x| if (x == '\'') try out.appendSlice(a, "'\\''") else try out.append(a, x),
+                }
+                i = end + 1;
+                continue;
+            }
+        };
+        switch (state) {
+            .none => switch (c) {
+                '\'' => state = .single,
+                '"' => state = .double,
+                '\\' => if (i + 1 < template.len) {
+                    try out.appendSlice(a, template[i .. i + 2]);
+                    i += 2;
+                    continue;
+                },
+                else => {},
+            },
+            .single => if (c == '\'') {
+                state = .none;
+            },
+            .double => switch (c) {
+                '"' => state = .none,
+                '\\' => if (i + 1 < template.len) {
+                    try out.appendSlice(a, template[i .. i + 2]);
+                    i += 2;
+                    continue;
+                },
+                else => {},
+            },
+        }
+        try out.append(a, c);
+        i += 1;
     }
-    try out.appendSlice(a, template[i..]);
     return out.items;
 }
 
@@ -304,4 +345,23 @@ pub fn stopRunning(v: *View) error{}!void {
     if (t.ended) return v.say(.info, "It has ended already.", .{});
     t.pty.kill();
     v.say(.info, "Stopped.", .{});
+}
+
+test "fill (#574 review): a value reaches the shell as itself outside quotes, inside double quotes and inside single quotes" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var map: std.process.Environ.Map = .init(gpa);
+    defer map.deinit();
+    const nasty = "/w/a b;$(echo X)`echo Y`\"q\" 'p' \\n $HOME!.txt";
+    for ([_][]const u8{ "printf %s ${file}", "printf %s \"${file}\"", "printf %s '${file}'", "printf %s \"x\"${file}'y'", "printf %s \\\"${file}" }, [_][]const u8{ "", "", "", "x", "\"" }, [_][]const u8{ "", "", "", "y", "" }) |template, pre, post| {
+        var why: []const u8 = "";
+        const cmd = try fill(a, template, &map, .{ .file = nasty }, &why);
+        const res = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", cmd } });
+        defer gpa.free(res.stdout);
+        defer gpa.free(res.stderr);
+        try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ pre, nasty, post }), res.stdout);
+    }
 }
