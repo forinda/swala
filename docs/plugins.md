@@ -44,7 +44,11 @@ sets for now (formatters and linters come later):
     "runners": [
       { "tag": "rust-main", "title": "Rust", "languages": ["rust"], // runs what runnables tag rust-main
         "command": ["cargo", "run", "--", "${args}"],                // "${args}" alone: the arguments you gave, one each
-        "debug": { "type": "lldb-dap", "program": "${workspaceFolder}/target/debug/${workspaceFolderBasename}" } } // optional: Debug
+        "debug": { "type": "lldb-dap", "program": "${workspaceFolder}/target/debug/${workspaceFolderBasename}" } }, // optional: Debug
+      { "tag": "rust-test", "languages": ["rust"],           // a tag ending -test: Run Test, Debug Test
+        "command": ["cargo", "test", "--", "--exact", "${test}"], // ${test}: the test's name, quotes taken off
+        "all": ["cargo", "test"],                             // optional: Run All, the file's tests
+        "result_pattern": "^test (?<test>\\S+) \\.\\.\\. (?<status>ok|FAILED)" } // optional: each test's result
     ],
     "composers": [
       { "name": "agent", "title": "Agent",   // an agent for composers
@@ -268,7 +272,14 @@ configurations' are (`${file}`, `${fileDirname}`, `${workspaceFolder}`, `${symbo
 `${args}` alone becomes the arguments you gave it, one each. It runs in a new terminal, without a shell, in the
 folder open, and only when the folder is trusted. `debug` is a launch configuration (its `type` a debugger's) for
 Debug: its `args`, `env` and `cwd` are what Run would be given; there is no build step before it yet. swala's own Zig
-grammar has a runnables query for `main` (tag `zig-main`).
+grammar has a runnables query for `main` (tag `zig-main`) and for each `test` (tag `zig-test`).
+
+A runner whose tag ends `-test` runs tests: its lenses are Run Test and Debug Test, a string `@symbol` has its quotes
+taken off, and `${test}` (in `command` and in `debug`'s strings) is the test's name. Its output is kept; `all` (a
+command as `command` is) adds Run All above the file's first test, run with `${symbol}` empty, and `result_pattern`
+(a regex of at most 1024 bytes with `test` and `status` groups, over each line of the output) gives each test's own
+result: a status starting `pass`, `ok` or `success` passed, `fail`, `error`, `not ok` or `panic` failed (any case),
+others (skipped) left out. Without one the run's exit is the result of what it ran.
 
 A composer (`composers`, at most 8) is an agent: a program speaking the [Agent Client
 Protocol](https://agentclientprotocol.com/) on stdin and stdout, which reads, edits and runs code in your folder at

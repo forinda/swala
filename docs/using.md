@@ -257,6 +257,13 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   environment (`NAME=value …`) and working folder, and the next Run, Run Without Debugging (the caret's entry point)
   or Run Last (`Ctrl+F5`) runs it the same way. A file with unsaved edits is saved first. Runs only in a trusted
   folder: they run the project's code.
+- <a id="tests"></a>**Run Test and Debug Test** above each test (a Zig `test`, or whatever a plugin's test runner
+  takes), and **Run All** above the file's first when its runner can run them all. Once a run ends its result shows
+  until you edit the file: "Run Test (passed)", "Run Test (failed)", the counts on Run All and in the status bar
+  ("Tests: 3 passed, 1 failed"; press it to run the failures again), a failed test's line underlined as an error.
+  Each test's own result comes from the run's output when the runner says how to read it, else the run's exit stands
+  for what it ran. **Rerun Last Test** and **Rerun Failed Tests** (the Run menu, the palette) run them again: one
+  failed, that test; several, the file's tests (Run All) or, when the runner can't, the first of them.
 - **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
   language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
   as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the

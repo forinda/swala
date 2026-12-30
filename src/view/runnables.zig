@@ -24,6 +24,7 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const lenses = @import("../lenses.zig");
 const run_file = @import("run_file.zig");
+const test_runs = @import("test_runs.zig");
 const runs = @import("../runs.zig");
 const launch = @import("../debug/launch.zig");
 const highlight = @import("../syntax/highlight.zig");
@@ -44,7 +45,7 @@ pub const State = struct {
     recent: runs.Recent = .{},
     /// The editor, the tree's ops, the enabled plugins and the window the
     /// lenses were made for: made again when any moves.
-    key: [5]u64 = .{ 0, 0, 0, 0, 0 },
+    key: [6]u64 = .{ 0, 0, 0, 0, 0, 0 },
     /// The run waiting in the terminal's slot.
     token: u64 = 0,
     // The dialog.
@@ -63,8 +64,13 @@ pub const State = struct {
     file_runs: std.ArrayList(run_file.FileRun) = .empty,
     repls: std.ArrayList(run_file.Repl) = .empty,
     last_run: ?u32 = null,
+    /// The last test run and its results (#573, `test_runs.zig`); moved
+    /// whenever they change, for the lenses.
+    last_test: ?test_runs.Last = null,
+    results_gen: u64 = 0,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+        if (s.last_test) |*l| l.deinit();
         if (s.pending) |*p| p.text.deinit(gpa);
         s.file_runs.deinit(gpa);
         s.repls.deinit(gpa);
@@ -86,7 +92,7 @@ pub fn of(v: *View) error{OutOfMemory}!*State {
 }
 
 /// What a lens of `source` carries.
-const Action = struct { tag: []const u8, symbol: []const u8, debug: bool = false };
+const Action = struct { tag: []const u8, symbol: []const u8, debug: bool = false, all: bool = false };
 
 fn enabledPlugins(v: *const View) []const *const @import("../plugin.zig").Plugin {
     return if (v.files) |fs| fs.config.enabled else &.{};
@@ -103,7 +109,8 @@ pub fn refresh(v: *View, from: usize, to: usize) error{OutOfMemory}!void {
     const text = hl.text orelse return;
     const enabled = enabledPlugins(v);
     const step = from / window;
-    const key: [5]u64 = .{ @intFromPtr(v.editor), hl.ops, @intFromPtr(enabled.ptr), enabled.len, step << 32 | (to / window + 1 - step) };
+    const gen: u64 = if (v.runs) |s| s.results_gen else 0;
+    const key: [6]u64 = .{ @intFromPtr(v.editor), hl.ops, @intFromPtr(enabled.ptr), enabled.len, step << 32 | (to / window + 1 - step), gen };
     if (v.runs) |s| if (std.mem.eql(u64, &s.key, &key)) return;
     // Nothing runs without a runner: no state made for files that can't.
     const any = for (enabled) |p| {
@@ -131,17 +138,35 @@ pub fn refresh(v: *View, from: usize, to: usize) error{OutOfMemory}!void {
     const hi = (to / window + 2) * window;
     try h.runnablesIn(a, &tree, &text, lo, hi, max_runnables, &found);
     var items: std.ArrayList(lenses.Input) = .empty;
+    var tests: std.ArrayList(test_runs.Placed) = .empty;
+    const results = test_runs.current(v);
+    // Run All once a file, on its first test whose runner has it (#573).
+    var all_done = false;
     for (found.items) |r| {
         const got = runs.runnerFor(enabled, r.tag) orelse continue;
         // Where the tree's text had it, moved through edits since.
         const at = b.followLineStart(text.lineStartAt(@min(r.start, text.len())), hl.ops);
+        const is_test = test_runs.isTest(r.tag);
+        if (is_test and !all_done and got.runner.all != null) {
+            all_done = true;
+            const all = try std.json.Stringify.valueAlloc(a, Action{ .tag = r.tag, .symbol = "", .all = true }, .{});
+            const title = if (results) |l| if (l.symbol.len == 0) t: {
+                const n = l.counts();
+                break :t try std.fmt.allocPrint(a, "Run All ({d} passed, {d} failed)", .{ n[0], n[1] });
+            } else "Run All" else "Run All";
+            try items.append(a, .{ .line_start = at, .title = title, .command = all });
+        }
+        if (is_test) try tests.append(a, .{ .at = at, .symbol = r.symbol });
+        const status: ?runs.Status = if (is_test) if (results) |l| l.statusOf(r.symbol) else null else null;
         const go = try std.json.Stringify.valueAlloc(a, Action{ .tag = r.tag, .symbol = r.symbol }, .{});
-        try items.append(a, .{ .line_start = at, .title = "Run", .command = go });
+        const run_title: []const u8 = if (!is_test) "Run" else if (status) |st| (if (st == .passed) "Run Test (passed)" else "Run Test (failed)") else "Run Test";
+        try items.append(a, .{ .line_start = at, .title = run_title, .command = go });
         if (got.runner.debug != null) {
             const dbg = try std.json.Stringify.valueAlloc(a, Action{ .tag = r.tag, .symbol = r.symbol, .debug = true }, .{});
-            try items.append(a, .{ .line_start = at, .title = "Debug", .command = dbg });
+            try items.append(a, .{ .line_start = at, .title = if (is_test) "Debug Test" else "Debug", .command = dbg });
         }
     }
+    try test_runs.decorate(v, a, tests.items);
     v.editor.lenses.set(b, source, items.items) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {},
@@ -153,7 +178,7 @@ pub fn press(v: *View, lens: lenses.Lens) error{OutOfMemory}!?[]const u8 {
     var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
     defer arena.deinit();
     const act = std.json.parseFromSliceLeaky(Action, arena.allocator(), lens.command, .{}) catch return "That lens can't run.";
-    try run(v, act.tag, act.symbol, act.debug);
+    try run(v, act.tag, if (act.all) "" else act.symbol, act.debug);
     return null;
 }
 
@@ -189,15 +214,21 @@ pub fn forget(v: *View) void {
 /// configuration's arguments if it was run before.
 pub fn run(v: *View, tag: []const u8, symbol: []const u8, debug: bool) error{OutOfMemory}!void {
     if (refusal(v, null)) |why| return v.say(.info, "{s}", .{why});
-    const doc = v.document orelse return;
+    if (v.document == null) return;
     const file = bp_view.shownPath(v) orelse return v.say(.info, "Save the file first.", .{});
+    try runIn(v, file, tag, symbol, debug);
+}
+
+/// `run` for `file`'s runnable (#573: a test run again from anywhere),
+/// the shown file saved first when it's that one.
+pub fn runIn(v: *View, file: []const u8, tag: []const u8, symbol: []const u8, debug: bool) error{OutOfMemory}!void {
     if (refusal(v, file)) |why| return v.say(.info, "{s}", .{why});
-    if (doc.modified() and !v.saveDoc(doc)) return;
+    if (v.document) |doc| if (bp_view.shownPath(v)) |shown| if (std.mem.eql(u8, shown, file) and doc.modified() and !v.saveDoc(doc)) return;
     const got = runs.runnerFor(enabledPlugins(v), tag) orelse return v.say(.info, "No plugin runs {s} now.", .{tag});
     const s = try of(v);
     const cfg = s.recent.find(file, tag, symbol) orelse c: {
         var nb: [runs.max_name]u8 = undefined;
-        const what = if (symbol.len > 0) symbol else got.runner.title;
+        const what = if (symbol.len > 0) symbol else if (test_runs.isTest(tag)) "all tests" else got.runner.title;
         const name = std.fmt.bufPrint(&nb, "Run {s} ({s})", .{ what, std.fs.path.basename(file) }) catch nb[0..];
         break :c try s.recent.note(v.editor.gpa, .{ .name = name, .plugin = got.plugin, .tag = tag, .file = file, .symbol = symbol, .cwd = v.project.root });
     };
@@ -225,14 +256,17 @@ fn start(v: *View, cfg: *runs.Config, debug: bool) error{OutOfMemory}!void {
     if (debug) {
         const template = got.runner.debug orelse return v.say(.info, "{s} has no debugger", .{cfg.name});
         const dname = try std.fmt.allocPrint(a, "Debug {s}", .{cfg.name["Run ".len..]});
-        const body = try runs.debugBody(a, template, dname, words, env, cfg.cwd);
+        const body = try runs.debugBodyFor(a, template, dname, words, env, cfg.cwd, cfg.symbol);
         const why = try @import("debugging.zig").start(v, a, .{ .name = dname, .type = template.object.get("type").?.string, .request = .launch, .source = .plugin, .plugin = cfg.plugin, .body = body });
         if (why) |w| v.say(.info, "{s}", .{w});
         return;
     }
     var why: []const u8 = "";
     const vars: launch.Vars = .{ .root = v.project.root, .file = cfg.file, .symbol = cfg.symbol };
-    const argv = runs.argv(a, got.runner.command, words, &map, vars, &why) catch |e| return switch (e) {
+    // A test runner's Run All: its own command (#573).
+    const is_test = test_runs.isTest(cfg.tag);
+    const command = if (is_test and cfg.symbol.len == 0) got.runner.all orelse return v.say(.info, "{s} can't run all of a file's tests.", .{got.runner.title}) else got.runner.command;
+    const argv = runs.argv(a, command, words, &map, vars, &why) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         else => v.say(.warning, "{s} can't run: {s}", .{ cfg.name, why }),
     };
@@ -245,7 +279,8 @@ fn start(v: *View, cfg: *runs.Config, debug: bool) error{OutOfMemory}!void {
     for (env, vars_out) |x, *o| o.* = .{ .name = x.name, .value = x.value };
     const s = try of(v);
     s.token +%= 1;
-    try v.terminals.openRunFor(.runner, s.token, .{ .name = cfg.name, .path = program, .args = argv[1..], .env = vars_out, .cwd = cfg.cwd }, null);
+    try v.terminals.openRunFor(.runner, s.token, .{ .name = cfg.name, .path = program, .args = argv[1..], .env = vars_out, .cwd = cfg.cwd }, if (is_test) test_runs.capture_limit else null);
+    if (is_test) try test_runs.started(v, s, s.token, cfg);
 }
 
 fn wordsWhy(e: anyerror) []const u8 {
@@ -260,6 +295,7 @@ fn wordsWhy(e: anyerror) []const u8 {
 pub fn poll(v: *View) void {
     const r = v.terminals.takeRun(.runner) orelse return;
     if (v.runs) |s| if (s.pending) |p| if (p.token == r.token) return run_file.started(v, s, r);
+    if (v.runs) |s| if (s.last_test) |l| if (l.token == r.token) return test_runs.ran(v, s, r);
     if (r.pid == null and r.why.len > 0) v.say(.warning, "The program didn't start: {s}", .{r.why});
 }
 
@@ -275,13 +311,13 @@ pub fn runAtCaret(v: *View) !void {
 fn caretAction(v: *View, a: std.mem.Allocator) !?Action {
     const b = &v.editor.buffer;
     const caret = (try v.editor.selectionsOf(Buffer.local)).caret(b, 0);
-    var best: ?lenses.Lens = null;
+    var best: ?Action = null;
     for (v.editor.lenses.of(source)) |l| {
         if (l.at > caret) break;
-        if (std.mem.eql(u8, l.title, "Run")) best = l;
+        const act = std.json.parseFromSliceLeaky(Action, a, l.command, .{}) catch continue;
+        if (!act.debug and !act.all) best = act;
     }
-    const l = best orelse return null;
-    return std.json.parseFromSliceLeaky(Action, a, l.command, .{}) catch null;
+    return best;
 }
 
 /// `run_last`: the configuration run last, again.

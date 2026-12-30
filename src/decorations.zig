@@ -97,7 +97,7 @@ pub const Decorations = struct {
     /// rather than holding up a frame (a replace of 100,000 matches).
     work_limit: usize = 1 << 24,
 
-    const Set = struct {
+    pub const Set = struct {
         /// Owns the source's name, its items' texts and the items.
         arena: std.heap.ArenaAllocator,
         source: []const u8,

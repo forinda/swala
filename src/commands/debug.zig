@@ -17,6 +17,7 @@ const model = @import("../breakpoints.zig");
 const debugging = @import("../view/debugging.zig");
 const runnables = @import("../view/runnables.zig");
 const run_file = @import("../view/run_file.zig");
+const test_runs = @import("../view/test_runs.zig");
 const run_debug = @import("../view/run_debug.zig");
 const Session = @import("../debug/Session.zig");
 
@@ -167,6 +168,22 @@ pub const commands = [_]Spec{
         .title = "Edit Run Configuration…",
         .description = "Set the arguments, environment and working folder the caret's entry point (else the one run last) runs with, then run it. Kept for this run of swala: the last five.",
         .run = spec.simple(runnables.openEdit),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "rerun_last_test",
+        .title = "Rerun Last Test",
+        .description = "Run again the test (or the file's tests) run last, the same way.",
+        .run = spec.simple(test_runs.rerunLast),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "rerun_failed_tests",
+        .title = "Rerun Failed Tests",
+        .description = "Run again the last run's failed test; several, the file's tests when its runner can run them all, else the first of them.",
+        .run = spec.simple(test_runs.rerunFailed),
         .who = .person,
         .redraw = true,
     },

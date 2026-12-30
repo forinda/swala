@@ -30,7 +30,7 @@
         "linters": { "description": "Linters: a formatter's fields, when, pattern.", "type": "array", "items": { "type": "object" } },
         "debuggers": { "description": "Debug adapters: type, title, languages, command, configurations.", "type": "array", "items": { "type": "object" } },
         "composers": { "description": "Agents for the composer: name, title, command.", "type": "array", "items": { "type": "object" } },
-        "runners": { "description": "How to run entry points a grammar's runnables query tags: tag, title, languages, command (${file}, ${symbol}, ${args}…), debug (a launch configuration template).", "type": "array", "items": { "type": "object" } },
+        "runners": { "description": "How to run entry points a grammar's runnables query tags: tag, title, languages, command (${file}, ${symbol}, ${args}…), debug (a launch configuration template); a tag ending -test runs tests (${test}): all (Run All's command), result_pattern (a regex with test and status groups).", "type": "array", "items": { "type": "object" } },
         "grammars": { "description": "Tree-sitter grammars: name, file_types, highlights, injections, runnables (a query capturing @run and @symbol, each pattern (#set! tag …)).", "type": "array", "items": { "type": "object" } },
         "themes": { "description": "Themes.", "type": "array", "items": { "type": "object" } },
         "icon_sets": { "description": "File icon sets.", "type": "array", "items": { "type": "object" } },

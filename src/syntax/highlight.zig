@@ -477,11 +477,18 @@ pub const Highlighter = struct {
                     start = cap.node.start();
                 } else if (std.mem.eql(u8, name, "symbol")) {
                     const end = @min(cap.node.end(), text.len(), cap.node.start() + max_symbol);
-                    symbol = try text.dupe(a, @min(cap.node.start(), end), end);
+                    symbol = unquoted(try text.dupe(a, @min(cap.node.start(), end), end));
                 }
             }
             try out.append(a, .{ .start = start orelse continue, .tag = tag, .symbol = symbol });
         }
+    }
+
+    /// A string literal's text without its quotes (#573: a test's name,
+    /// `"adds"` or `'adds'` or `` `adds` ``); else as it is.
+    fn unquoted(t: []const u8) []const u8 {
+        if (t.len >= 2 and (t[0] == '"' or t[0] == '\'' or t[0] == '`') and t[t.len - 1] == t[0]) return t[1 .. t.len - 1];
+        return t;
     }
 
     /// A runnable's `@symbol`, at most (a longer one cut).
@@ -1658,4 +1665,37 @@ test "runnables (#571): Zig's own query finds a top-level `main`, pub or not, an
     try testing.expectEqual(std.mem.indexOf(u8, text, "pub fn main").?, out.items[0].start);
     try testing.expectEqualStrings("zig-main", out.items[0].tag);
     try testing.expectEqualStrings("main", out.items[0].symbol);
+}
+
+test "runnables (#573): Zig's own query finds each top-level test as zig-test, its name without quotes (a string or an identifier); a test inside a struct too, as zig runs those" {
+    const gpa = testing.allocator;
+    var h = try Highlighter.of(gpa, &languages.zig, &Theme.dark);
+    defer h.deinit();
+    const text =
+        \\pub fn main() void {}
+        \\test "adds two" {}
+        \\test main {}
+        \\test {}
+        \\const S = struct {
+        \\    test "inner" {}
+        \\};
+        \\
+    ;
+    var p = try ts.Parser.init(ts.Language.zig());
+    defer p.deinit();
+    var rope = try Rope.init(gpa, text);
+    defer rope.deinit();
+    var tree = try p.parse(&rope, null);
+    defer tree.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var out: std.ArrayList(Runnable) = .empty;
+    try h.runnablesIn(arena.allocator(), &tree, &rope, 0, rope.len(), 10, &out);
+    try testing.expectEqual(4, out.items.len);
+    try testing.expectEqualStrings("zig-main", out.items[0].tag);
+    try testing.expectEqualStrings("zig-test", out.items[1].tag);
+    try testing.expectEqualStrings("adds two", out.items[1].symbol);
+    try testing.expectEqual(std.mem.indexOf(u8, text, "test \"adds").?, out.items[1].start);
+    try testing.expectEqualStrings("main", out.items[2].symbol);
+    try testing.expectEqualStrings("inner", out.items[3].symbol);
 }

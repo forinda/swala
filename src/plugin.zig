@@ -197,6 +197,12 @@ pub const Runner = struct {
     /// A launch configuration template for Debug (an object with a
     /// debugger's `type`); none: Run alone.
     debug: ?std.json.Value = null,
+    /// A test runner's (#573) command for every test in the file (Run
+    /// All), checked as `command` is; none: no Run All.
+    all: ?[]const []const u8 = null,
+    /// A pattern over each line of a test run's output with `test` and
+    /// `status` groups (`PASS`, `ok`, `FAIL`…): each test's own result.
+    result_pattern: ?[]const u8 = null,
 };
 
 /// Runners one plugin contributes, at most.
@@ -1301,7 +1307,7 @@ fn debuggerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Valu
 /// by `tag`; a `title` and a `debug` template that aren't right left out
 /// alone.
 fn runnerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Runner {
-    const f = try toolNamed(a, path, "runners", "tag", i, v, &.{ "title", "debug" }) orelse return null;
+    const f = try toolNamed(a, path, "runners", "tag", i, v, &.{ "title", "debug", "all", "result_pattern" }) orelse return null;
     var r: Runner = .{ .tag = f.name, .languages = f.languages, .command = f.command };
     const o = v.object;
     if (o.get("title")) |t| {
@@ -1311,7 +1317,39 @@ fn runnerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value)
         const ok = d == .object and validId(str(d.object, "type") orelse "") and !config.deeperThan(d, config.max_settings_depth);
         if (ok) r.debug = d else warn("{s}/plugin.json: runners.{s}.debug: not an object with a debugger's type; left out", .{ path, r.tag });
     }
+    if (o.get("all")) |all| {
+        const list = config.Config.strings(a, all) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Bad => null,
+        };
+        if (list != null and list.?.len > 0) {
+            r.all = try programIn(a, path, "runners", r.tag, list.?);
+        } else warn("{s}/plugin.json: runners.{s}.all: not a command; left out", .{ path, r.tag });
+    }
+    if (o.get("result_pattern")) |rp| r.result_pattern = try resultPattern(a, path, r.tag, rp);
     return r;
+}
+
+/// A test runner's `result_pattern`, checked: one that compiles, with
+/// `test` and `status` groups, of at most 1024 bytes; else null, warned.
+fn resultPattern(a: std.mem.Allocator, path: []const u8, tag: []const u8, v: std.json.Value) error{OutOfMemory}!?[]const u8 {
+    const text = if (v == .string and v.string.len > 0 and v.string.len <= 1024) v.string else {
+        warn("{s}/plugin.json: runners.{s}.result_pattern: not a pattern of at most 1024 bytes; left out", .{ path, tag });
+        return null;
+    };
+    var re = @import("regex/Regex.zig").compile(a, text, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            warn("{s}/plugin.json: runners.{s}.result_pattern: not a pattern swala reads ({t}); left out", .{ path, tag, e });
+            return null;
+        },
+    };
+    defer re.deinit(a);
+    if (re.groupNamed("test") == null or re.groupNamed("status") == null) {
+        warn("{s}/plugin.json: runners.{s}.result_pattern: no (?<test>...) and (?<status>...) groups; left out", .{ path, tag });
+        return null;
+    }
+    return text;
 }
 
 /// A linter as the manifest gives it, checked: a formatter's name,
@@ -3824,6 +3862,28 @@ test "a plugin's runners (#571): a tag, languages, a command (bin/ made absolute
     try testing.expectEqualStrings("baddebug", p.runners[2].tag);
     try testing.expectEqual(null, p.runners[2].debug);
     try testing.expectEqual(null, p.runners[3].debug);
+}
+
+test "a plugin's test runners (#573): a Run All command (its program checked as the command's) and a result pattern with test and status groups; a bad one left out, the runner kept" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "go", "name": "G", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "runners": [
+        \\    { "tag": "go-test", "languages": ["go"], "command": ["go", "test", "-run", "^${test}$"],
+        \\      "all": ["bin/gotest", "./..."], "result_pattern": "^--- (?<status>PASS|FAIL): (?<test>\\S+)" },
+        \\    { "tag": "nogroups", "languages": ["go"], "command": ["x"], "result_pattern": "^(\\w+)$" },
+        \\    { "tag": "badall", "languages": ["go"], "command": ["x"], "all": [], "result_pattern": "(" } ] } }
+    , "go")).?;
+    try testing.expectEqual(3, p.runners.len);
+    try testing.expectEqualStrings("/p/rust/bin/gotest", p.runners[0].all.?[0]);
+    try testing.expectEqualStrings("^--- (?<status>PASS|FAIL): (?<test>\\S+)", p.runners[0].result_pattern.?);
+    try testing.expectEqual(null, p.runners[1].result_pattern);
+    try testing.expectEqual(null, p.runners[2].all);
+    try testing.expectEqual(null, p.runners[2].result_pattern);
 }
 
 test "a grammar's runnables query (#571): a path inside the folder, read with the others; one outside refuses the grammar" {
