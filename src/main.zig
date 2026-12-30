@@ -516,8 +516,9 @@ pub fn main(init: std.process.Init) !u8 {
     // folder (the working one with none); per-file roots (the nearest
     // build file) would be better.
     const cwd_root = if (std.Io.Dir.cwd().realPathFile(io, if (path) |p| std.fs.path.dirname(p) orelse "." else ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
-    // No arguments: the last folder opened, if it's still there (#138).
-    const last: ?[]const u8 = if (args.len < 2 and !fresh) for (view.recent.items()) |*e| {
+    // No arguments: the last folder opened, if it's still there (#138),
+    // unless Close Folder closed it (#636).
+    const last: ?[]const u8 = if (args.len < 2 and !fresh and !view.recent.closed) for (view.recent.items()) |*e| {
         if (e.kind != .folder) continue;
         std.Io.Dir.cwd().access(io, e.path(), .{}) catch continue;
         break try gpa.dupe(u8, e.path());
@@ -3038,8 +3039,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // pieces, written to the user's config.json (#533); a terminal split
     // and the keys moved between splits (#585); reloading from disk,
     // which drops the person's edits (#567); the two side bars' toggles,
-    // which may show a terminal (#497).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2, gated);
+    // which may show a terminal (#497); Save As and Close Folder, which
+    // ask the person (#636).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2 + 2, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {

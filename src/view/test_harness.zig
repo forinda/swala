@@ -385,6 +385,9 @@ pub const FakePortal = struct {
     matched: bool = false,
     /// The last dialog asked for a folder (its `directory` option).
     asked_folder: bool = false,
+    /// The name the last save dialog suggested (its `current_name`).
+    asked_name: []const u8 = "",
+    name_buf: [256]u8 = undefined,
     const gpa = std.testing.allocator;
 
     pub fn init(ui: *zui.Ui) !FakePortal {
@@ -426,8 +429,10 @@ pub const FakePortal = struct {
         return p.answer("OpenFile", response, uris);
     }
 
-    /// Whether a FileChooser call (`ssa{sv}`) has `directory` true.
-    fn askedFolder(m: zui.dbus.wire.Message) !bool {
+    /// A FileChooser call's (`ssa{sv}`) `directory` and `current_name`.
+    fn readOptions(p: *FakePortal, m: zui.dbus.wire.Message) !void {
+        p.asked_folder = false;
+        p.asked_name = "";
         var r = m.reader();
         _ = try r.string(); // parent window
         _ = try r.string(); // title
@@ -436,9 +441,14 @@ pub const FakePortal = struct {
             var entry = try options.structure();
             const key = try entry.string();
             var value = try entry.variant();
-            if (std.mem.eql(u8, key, "directory")) return value.boolean();
+            if (std.mem.eql(u8, key, "directory")) p.asked_folder = try value.boolean();
+            if (std.mem.eql(u8, key, "current_name")) {
+                const name = try value.string();
+                const n = @min(name.len, p.name_buf.len);
+                @memcpy(p.name_buf[0..n], name[0..n]);
+                p.asked_name = p.name_buf[0..n];
+            }
         }
-        return false;
     }
 
     fn answer(p: *FakePortal, member: []const u8, response: u32, uris: []const []const u8) !void {
@@ -451,7 +461,7 @@ pub const FakePortal = struct {
         var call = try p.wait();
         defer call.deinit(gpa);
         try std.testing.expectEqualStrings(member, call.message.header.fields.member.?);
-        p.asked_folder = try askedFolder(call.message);
+        try p.readOptions(call.message);
         var body: std.ArrayList(u8) = .empty;
         defer body.deinit(gpa);
         var w: wire.Writer = .init(gpa, &body);

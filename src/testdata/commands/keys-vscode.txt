@@ -13,6 +13,7 @@ Ctrl+Alt+C	copy_path
 Ctrl+Alt+Down	{"add_cursor":{"up":false}}
 Ctrl+Alt+I	toggle_composer
 Ctrl+Alt+R	reveal_in_file_manager
+Ctrl+Alt+S	save_all
 Ctrl+Alt+Up	{"add_cursor":{"up":true}}
 Ctrl+Alt+Z	revert_change
 Ctrl+B	toggle_explorer
@@ -43,6 +44,7 @@ Ctrl+K Ctrl+S	open_keyboard_shortcuts
 Ctrl+K Ctrl+T	select_theme
 Ctrl+K Ctrl+W	close_all_tabs
 Ctrl+K Enter	keep_open
+Ctrl+K F	close_folder
 Ctrl+K I	{"accept_incoming":{}}
 Ctrl+K K	{"keep_matching":{"pattern":""}}
 Ctrl+K L	{"lower_case":{}}
@@ -95,6 +97,7 @@ Ctrl+Shift+N	new_window
 Ctrl+Shift+O	go_to_symbol
 Ctrl+Shift+P	open_palette
 Ctrl+Shift+Right	{"move":{"motion":"word_right","extend":true}}
+Ctrl+Shift+S	save_as
 Ctrl+Shift+Space	trigger_signature_help
 Ctrl+Shift+T	reopen_closed_tab
 Ctrl+Shift+Tab	switch_tab_back
@@ -158,6 +161,7 @@ shortcut accept_incoming	Ctrl+K I
 shortcut add_cursor	Ctrl+Alt+Down
 shortcut add_next_match	Ctrl+D
 shortcut close_all_tabs	Ctrl+K Ctrl+W
+shortcut close_folder	Ctrl+K F
 shortcut close_tab	Ctrl+W
 shortcut code_actions	Ctrl+Period
 shortcut collapse	Escape
@@ -222,6 +226,8 @@ shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
+shortcut save_all	Ctrl+Alt+S
+shortcut save_as	Ctrl+Shift+S
 shortcut select_all	Ctrl+A
 shortcut select_all_matches	Ctrl+Shift+L
 shortcut select_matches	Ctrl+K S

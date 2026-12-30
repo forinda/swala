@@ -10,6 +10,7 @@ cancel_composer	Stop Composer
 cancel_server_download	Plugins: Cancel Language Server Download
 clear_debug_console	Clear Debug Console
 close_all_tabs	Close All Tabs
+close_folder	Close Folder
 close_other_tabs	Close Other Tabs
 close_saved_tabs	Close Saved Tabs
 close_tab	Close Tab
@@ -140,6 +141,8 @@ revert_file	Roll Back File
 review_changes	Review Changes
 rotate_selections	Rotate Selections
 save	Save
+save_all	Save All
+save_as	Save As…
 select_all	Select All
 select_all_matches	Select All Matches
 select_font	Preferences: Editor Font

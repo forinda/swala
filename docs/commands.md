@@ -36,6 +36,8 @@ with its description and a JSON Schema of its arguments.
 | `next_conflict`, `previous_conflict` | The caret to the next or previous merge conflict's `<<<<<<<` line, wrapping |
 | `accept_current`, `accept_incoming`, `accept_both` | Each merge conflict holding a caret becomes its current side (ours), its incoming side (theirs), or both, the markers removed, as one undo step; with none at a caret it says so |
 | `save` | Save the file |
+| `save_as` | Save the file shown under another name or place, through the save dialog (starting at its folder and name); the tab is that file from then on. Only from swala's own window |
+| `save_all` | Save every file with unsaved changes; a file refused (changed on disk since, no room) is said and the rest still saved; untitled files asked about one save dialog at a time (an agent's left). Answers the files saved, those not saved and why, and the untitled ones |
 | `search_project`, `project_results`, `replace_project` | Search the project as the Search view does (the side bar left as it is), read the results, replace them all |
 | `list_plugins` | The plugins installed (and whether they're on) and those suggested this run |
 | `go_to_definition`, `peek_definition`, `show_hover` | Ask the language server; `peek_definition` shows the definition's lines in a panel below the caret's line |
@@ -117,6 +119,7 @@ with its description and a JSON Schema of its arguments.
 | `new_window` | Start another swala window with nothing open (the Welcome tab), a process of its own; only from swala's own window, not for agents or `--remote`; Linux only |
 | `open_folder_in_new_window` | Open a folder in a new swala window: `path` (absolute or inside the folder open), else the explorer menu's folder row, else the folder dialog; the folder this window has open is refused; only from swala's own window; Linux only |
 | `open_folder` | Ask the desktop's folder dialog for a folder and make it the project: project search, quick open, the explorer and the language servers follow it; the old folder's tabs close first (Save Changes? for unsaved ones) |
+| `close_folder` | Close the folder open: its tabs close (Save Changes? for unsaved ones; Cancel keeps all), the Welcome tab shows, and `swala` with no arguments opens no folder until one is opened again. Only from swala's own window |
 | `toggle_explorer` | Show or hide the explorer: the project's folders and files as a tree (ignore rules apply); a file chosen opens in a tab. With no folder open it shows an Open Folder button |
 | `toggle_activity_bar`, `toggle_status_bar`, `toggle_menu_bar`, `toggle_tabs` | Show or hide the activity bar, the status bar, the menu bar (hidden, the palette has its items) or the tab strip (hidden, the title names the file shown; its editor title actions and tab menu go with it); each written to your config.json (`activity_bar`, `status_bar`, `menu_bar`, `tabs`); Customize Layout… lists them checked |
 | `toggle_title_buttons`, `toggle_customize_button` | Show or hide the title row's layout buttons (side bar, panel, secondary side bar) or its Customize Layout button (`layout.title_buttons`, `layout.customize_button`) |

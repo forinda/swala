@@ -46,7 +46,12 @@ plugins and language servers loaded again) and stays open when the first closes.
 folder in two windows: they share its session and unsaved-text backups, so one can overwrite the other's.
 
 Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
-work on it, and say so when there's none. The folder you start swala in isn't taken for one. With no arguments swala
+work on it, and say so when there's none. The folder you start swala in isn't taken for one. File › Close Folder
+(Ctrl+K F, `close_folder`) closes it: its tabs close (Save Changes? asks about unsaved ones; Cancel keeps all), the
+Welcome tab shows, and swala started with no arguments opens no folder until you open one again. File › Save As…
+(Ctrl+Shift+S) saves the file shown under another name, its tab that file from then on; File › Save All (Ctrl+Alt+S)
+saves every file with unsaved changes, saying any it couldn't (changed on disk since) while the rest are saved, and
+asks where for each untitled one in turn. With no arguments swala
 shows the Welcome tab (Help › Welcome brings it back): New File, Open File…, Open Folder…, Go to File and the Command
 Palette, then the folders and files you opened lately (the last 10, kept in `$XDG_STATE_HOME/swala/recent.txt`; one
 that's gone is dropped). A file you open inside the folder open isn't listed: the folder is, as other editors list a
