@@ -54,6 +54,9 @@
 //!   text (MB/s).
 //! - `project_search`: a search over a generated tree (ms to done).
 //! - `highlight_edit_1MB`: a 1 MB Zig file reparsed after an edit (ms).
+//! - `runnables_1MB` (#571): Zig's runnables query over a 1 MB file's tree,
+//!   in the bytes the view asks (its window around the lines shown), its
+//!   one `main` found (ms).
 //! - `quick_open_walk`, `quick_open_rank` (#118): quick open's list, the
 //!   files of `git_repo` (else the working folder) walked with ignore
 //!   rules (ms), and every path fuzzy-ranked against a query as typed,
@@ -163,6 +166,7 @@ pub const Bench = struct {
         try b.startups();
         try b.projectSearch();
         try b.highlightEdit();
+        try b.runnablesQuery();
         try b.gitRead();
         try b.gitStatus();
         try b.indexPack();
@@ -1167,6 +1171,46 @@ pub const Bench = struct {
         try b.record(name, "reparse", "ms", samples);
     }
 
+    // Zig's runnables query over a 1 MB file's tree (#571): what each new
+    // tree of the shown file costs to find its entry points.
+    fn runnablesQuery(b: *Bench) !void {
+        const size: usize = if (b.scale == .tiny) 64 << 10 else 1 << 20;
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "runnables_{f}", .{Size{ .bytes = size }});
+        if (!b.wants(name)) return;
+        const highlight = @import("../syntax/highlight.zig");
+        const ts = @import("../syntax/tree_sitter.zig");
+        const code = try b.gpa.alloc(u8, size);
+        defer b.gpa.free(code);
+        fillZig(code);
+        const main = "pub fn main() void {}\n";
+        @memcpy(code[0..main.len], main);
+        var rope = try Rope.init(b.gpa, code);
+        defer rope.deinit();
+        var parser = try ts.Parser.init(ts.Language.zig());
+        defer parser.deinit();
+        var parsed = try parser.parse(&rope, null);
+        defer parsed.deinit();
+        var h = try highlight.Highlighter.of(b.gpa, &@import("../syntax/languages.zig").zig, &@import("../theme.zig").Theme.dark);
+        defer h.deinit();
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            var arena: std.heap.ArenaAllocator = .init(b.gpa);
+            defer arena.deinit();
+            var out: std.ArrayList(highlight.Runnable) = .empty;
+            const t = b.now();
+            // The lines in view and the margin `view/runnables.zig` asks.
+            try h.runnablesIn(arena.allocator(), &parsed, &rope, 0, 2 * @import("../view/runnables.zig").window, 1000, &out);
+            const took = b.ms(t);
+            // Self-check: the one main found, the other functions not.
+            if (out.items.len != 1) return error.NotFound;
+            if (i >= b.warmup) samples[i - b.warmup] = took;
+        }
+        try b.record(name, "query", "ms", samples);
+    }
+
     // Startup (#26): `startup.Startup.init` in a home of its own.
 
     /// `startup_cold_*`, `startup_warm_*` and `font_catalog_*`.
@@ -1622,7 +1666,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "hscroll_line_64KB", "hscroll_rtl_line_64KB", "inlay_hints_10k_64KB", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "runnables_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "hscroll_line_64KB", "hscroll_rtl_line_64KB", "inlay_hints_10k_64KB", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {

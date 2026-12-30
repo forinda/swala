@@ -556,6 +556,13 @@ pub const QueryCursor = struct {
         c.ts_query_cursor_delete(qc.raw);
     }
 
+    /// Limits `exec` to matches whose first node is at most `depth` below
+    /// the node it starts from (0: that node itself); nodes deeper aren't
+    /// walked for a start (#571).
+    pub fn setMaxStartDepth(qc: *QueryCursor, depth: u32) void {
+        c.ts_query_cursor_set_max_start_depth(qc.raw, depth);
+    }
+
     /// Limits `exec` to matches that overlap bytes `from..to` (what's
     /// on screen), from now until changed. An empty range (`from >=
     /// to`) matches nothing.

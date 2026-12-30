@@ -1346,6 +1346,8 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
         gpa.free(c);
         v.file_menu.clip = null;
     }
+    // Runs are the old folder's too (#571 review).
+    @import("runnables.zig").forget(v);
     // A session is the old folder's: ended, so another folder's
     // breakpoints never go to its program (#325 review).
     if (v.debugging) |d| {
@@ -1830,6 +1832,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try @import("file_menu.zig").frame(v, f);
     try @import("stashes.zig").dialogs(v, f);
     try @import("edit_breakpoint.zig").dialog(v, f);
+    try @import("runnables.zig").dialog(v, f);
     try @import("worktrees.zig").frame(v, f);
     try @import("snippeting.zig").frame(v, f);
     try @import("branches.zig").build(v, f);

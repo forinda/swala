@@ -32,6 +32,9 @@ pub const Language = struct {
     highlights: []const u8,
     /// Empty when nothing is embedded in it.
     injections: []const u8,
+    /// Its runnables query (#571): entry points captured `@run` (and
+    /// `@symbol`), each pattern `(#set! tag <runner's tag>)`; empty none.
+    runnables: []const u8 = "",
     /// Its queries come from nvim-treesitter, where of several patterns
     /// capturing one node the last written wins (tree-sitter's own: the
     /// first).
@@ -130,7 +133,14 @@ pub const json: Language = .{ .names = &.{ "json", "jsonc" }, .extensions = &.{ 
     .quotes = &.{.{ .char = '"' }},
     .numbers = true,
 } };
-pub const zig: Language = .{ .names = &.{"zig"}, .extensions = &.{ ".zig", ".zon" }, .grammar = ts.Language.zig, .highlights = ts.highlights_zig, .injections = ts.injections_zig, .later_wins = true, .lexer = .{
+/// Zig's entry point (#571): a top-level `main`, run by the zig plugin's
+/// `zig-main` runner.
+const runnables_zig =
+    \\((function_declaration name: (identifier) @symbol) @run
+    \\  (#eq? @symbol "main") (#set! tag zig-main) (#set! parent source_file))
+;
+
+pub const zig: Language = .{ .names = &.{"zig"}, .extensions = &.{ ".zig", ".zon" }, .grammar = ts.Language.zig, .highlights = ts.highlights_zig, .injections = ts.injections_zig, .runnables = runnables_zig, .later_wins = true, .lexer = .{
     .line_comments = &.{"//"},
     .quotes = &.{ .{ .char = '"' }, .{ .char = '\'', .name = "character" } },
     .line_strings = &.{"\\\\"},

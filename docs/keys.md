@@ -39,6 +39,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `F9` | Set or take out a breakpoint on each caret's line (`toggle_breakpoint`) |
 | `F5` | Start debugging, or continue from a pause (`continue_debugging`) |
 | `Shift+F5`, `Ctrl+Shift+F5` | Stop debugging (`stop_debugging`), restart it (`restart_debugging`) |
+| `Ctrl+F5` | Run the entry point run last again (`run_last`) |
 | `F10`, `F11`, `Shift+F11` | Step over, into, out (`step_over`, `step_into`, `step_out`); with nothing being debugged F10 is the menu bar's, and while debugging the menu bar's keys are off |
 | `Ctrl+Shift+D` | The Run and Debug view (`toggle_run_and_debug`) |
 | `Ctrl+Shift+Y` | The Debug Console (`toggle_debug_console`) |

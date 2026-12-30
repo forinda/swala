@@ -244,6 +244,12 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   press runs one through the server, and a reference count opens Find References there. Show Code Lens Actions (in the
   palette) lists the caret line's lenses in a menu, for the keyboard. A lens the server fills in later shows once it's
   in view; one it can't run is said in its words. The `code_lens` setting (`false`) turns them off.
+- **Run and Debug** above an entry point (a Zig `main`, or whatever a plugin's runner takes): Run starts it in a new
+  terminal, Debug in the debugger when its runner says how. Each run is kept as a run configuration (the last five,
+  until swala quits): Edit Run Configuration… (Run menu) sets its arguments (words, `'quoted parts'` whole),
+  environment (`NAME=value …`) and working folder, and the next Run, Run Without Debugging (the caret's entry point)
+  or Run Last (`Ctrl+F5`) runs it the same way. A file with unsaved edits is saved first. Runs only in a trusted
+  folder: they run the project's code.
 - **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
   language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
   as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the

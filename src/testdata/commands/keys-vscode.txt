@@ -26,6 +26,7 @@ Ctrl+Delete	{"delete":{"forward":true}}
 Ctrl+End	{"move":{"motion":"doc_end","extend":false}}
 Ctrl+Equal	zoom_in
 Ctrl+F	open_find
+Ctrl+F5	run_last
 Ctrl+G	go_to_line
 Ctrl+Grave	toggle_terminal
 Ctrl+H	open_replace
@@ -224,6 +225,7 @@ shortcut replace_in_selections	Ctrl+K R
 shortcut restart_debugging	Ctrl+Shift+F5
 shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
+shortcut run_last	Ctrl+F5
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
 shortcut save_all	Ctrl+Alt+S
