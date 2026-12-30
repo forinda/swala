@@ -39,6 +39,11 @@ notes by hand. zui releases the same way (its `docs/releasing.md`); `tools/chang
    - `swala_X.Y.Z_amd64.deb` and `swala_X.Y.Z_arm64.deb`: the prefix under `usr/` with `DEBIAN/control` (`Depends: libc6 (>= 2.31)`), the licenses in `usr/share/doc/swala/copyright` (Debian's place; Apache 2.0 pointed to in
      `/usr/share/common-licenses`), a one-entry Debian changelog pointing to the release, a lintian override for the
      unstripped binary on purpose; built by `dpkg-deb -Zxz --root-owner-group`;
+   - `swala-vX.Y.Z-x86_64-windows.zip` (#615): a folder of that name with `swala.exe` and `swala.pdb` at its top (built
+     for `x86_64-windows`, a window program: no console), `share/swala/config.json`, the licenses in
+     `share/licenses/swala/` with mingw-w64's runtime's (`mingw-w64.txt`, from Zig's `lib/libc/mingw/COPYING`) and
+     Zig's, `LICENSE`, `README.md`; zipped by `zip -rX`. CI's `package-windows` job unzips it on `windows-latest`,
+     checks its files and that `swala.exe --version` prints `swala X.Y.Z`;
    - `SHA256SUMS` over them all.
 
    The binary for the runner's architecture (x86_64 on GitHub's runners) must print `swala X.Y.Z` for `--version`,

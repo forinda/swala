@@ -17,7 +17,8 @@
 //!   over the text, every one moved by each character typed.
 //! - `type_1MB_lsp`: `type_1MB` with a language server (#46) taking the
 //!   edits: each frame also sends its edit (`Client.didChange`) into a
-//!   pipe nothing reads.
+//!   pipe nothing reads; and some 1,500 code lenses (#570) to follow and
+//!   draw.
 //! - `notebook_open_5k`, `notebook_save_5k` (#319): a notebook of 5,000
 //!   code cells (tiny: 50), each with a 20-line stream output, and one
 //!   16 MiB base64 image (tiny: 64 KiB), read (`Notebook.parse`, ms), then
@@ -53,6 +54,9 @@
 //!   text (MB/s).
 //! - `project_search`: a search over a generated tree (ms to done).
 //! - `highlight_edit_1MB`: a 1 MB Zig file reparsed after an edit (ms).
+//! - `runnables_1MB` (#571): Zig's runnables query over a 1 MB file's tree,
+//!   in the bytes the view asks (its window around the lines shown), its
+//!   one `main` found (ms).
 //! - `quick_open_walk`, `quick_open_rank` (#118): quick open's list, the
 //!   files of `git_repo` (else the working folder) walked with ignore
 //!   rules (ms), and every path fuzzy-ranked against a query as typed,
@@ -91,6 +95,7 @@ const git = struct {
     const status = @import("../git/status.zig");
     const index_pack = @import("../git/index_pack.zig");
     const pack_write = @import("../git/pack_write.zig");
+    const blame = @import("../git/blame.zig");
 };
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
@@ -162,8 +167,10 @@ pub const Bench = struct {
         try b.startups();
         try b.projectSearch();
         try b.highlightEdit();
+        try b.runnablesQuery();
         try b.gitRead();
         try b.gitStatus();
+        try b.gitBlame();
         try b.indexPack();
         try b.packWrite();
         try b.diffs();
@@ -662,6 +669,15 @@ pub const Bench = struct {
         var sink: LspSink = undefined;
         try sink.init(b.gpa, &s);
         defer sink.deinit();
+        // Code lenses (#570) as a server sends them: some 1,500, each
+        // followed through every edit and drawn when in view.
+        const lens_count = 1500;
+        const ins = try b.gpa.alloc(@import("../lenses.zig").Input, lens_count);
+        defer b.gpa.free(ins);
+        for (ins, 0..) |*in, k| in.* = .{ .line_start = k * (size / lens_count), .title = "Run test", .command = "{\"command\":\"run\"}" };
+        try s.doc.editor.lenses.set(&s.doc.editor.buffer, "bench", ins);
+        const lenses_before = s.doc.editor.lenses.of("bench").len;
+        const last_at = s.doc.editor.lenses.of("bench")[lenses_before - 1].at;
         const samples = try b.gpa.alloc(f64, b.samples);
         defer b.gpa.free(samples);
         b.begin(b.warmup + b.samples);
@@ -672,8 +688,12 @@ pub const Bench = struct {
             if (s.ui.frames_shown != before + 1) return error.NotOneFrame;
             if (i >= b.warmup) samples[i - b.warmup] = nsToMs(s.ui.last_frame.total());
         }
-        // Self-check: every edit went to the server.
+        // Self-check: every edit went to the server; the lenses followed
+        // (the last one moved by the typing) and their rows laid out.
         if (sink.doc.version != 1 + b.warmup + b.samples) return error.NotSent;
+        const kept = s.doc.editor.lenses.of("bench");
+        if (kept.len != lenses_before or kept[kept.len - 1].at <= last_at) return error.NotMoved;
+        if (s.view.geometry.lens_lines.len == 0) return error.NotDrawn;
         try b.record(name, "frame", "ms", samples);
     }
 
@@ -969,6 +989,31 @@ pub const Bench = struct {
         try b.record(name, "done", "ms", samples);
     }
 
+    /// `git_blame` (#575): `src/view.zig` blamed from HEAD, as the window
+    /// blames the file shown: a fresh `Repo` (the working folder's, or
+    /// `--git`'s with the same path), every line to its commit; tiny:
+    /// the last 50 commits.
+    fn gitBlame(b: *Bench) !void {
+        const name = "git_blame";
+        if (!b.wants(name)) return;
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            const t = b.now();
+            var repo = (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+            defer repo.deinit();
+            var got = try git.blame.blame(b.gpa, &repo, null, "src/view.zig", .{ .max_commits = if (b.scale == .tiny) 50 else 20_000 });
+            defer got.deinit();
+            if (got.lines.len == 0) return error.NothingBlamed;
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "done", "ms", samples);
+    }
+
     /// `index_pack` (#455): the repository's biggest pack indexed as a
     /// fetch receives it (`git index-pack`), in MB/s of pack: every entry
     /// inflated, its deltas resolved, each object hashed, the `.idx`
@@ -1151,6 +1196,46 @@ pub const Bench = struct {
             if (i >= b.warmup) samples[i - b.warmup] = took;
         }
         try b.record(name, "reparse", "ms", samples);
+    }
+
+    // Zig's runnables query over a 1 MB file's tree (#571): what each new
+    // tree of the shown file costs to find its entry points.
+    fn runnablesQuery(b: *Bench) !void {
+        const size: usize = if (b.scale == .tiny) 64 << 10 else 1 << 20;
+        var name_buf: [64]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "runnables_{f}", .{Size{ .bytes = size }});
+        if (!b.wants(name)) return;
+        const highlight = @import("../syntax/highlight.zig");
+        const ts = @import("../syntax/tree_sitter.zig");
+        const code = try b.gpa.alloc(u8, size);
+        defer b.gpa.free(code);
+        fillZig(code);
+        const main = "pub fn main() void {}\n";
+        @memcpy(code[0..main.len], main);
+        var rope = try Rope.init(b.gpa, code);
+        defer rope.deinit();
+        var parser = try ts.Parser.init(ts.Language.zig());
+        defer parser.deinit();
+        var parsed = try parser.parse(&rope, null);
+        defer parsed.deinit();
+        var h = try highlight.Highlighter.of(b.gpa, &@import("../syntax/languages.zig").zig, &@import("../theme.zig").Theme.dark);
+        defer h.deinit();
+        const samples = try b.gpa.alloc(f64, b.samples);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + b.samples);
+        for (0..b.warmup + b.samples) |i| {
+            var arena: std.heap.ArenaAllocator = .init(b.gpa);
+            defer arena.deinit();
+            var out: std.ArrayList(highlight.Runnable) = .empty;
+            const t = b.now();
+            // The lines in view and the margin `view/runnables.zig` asks.
+            try h.runnablesIn(arena.allocator(), &parsed, &rope, 0, 2 * @import("../view/runnables.zig").window, 1000, &out);
+            const took = b.ms(t);
+            // Self-check: the one main found, the other functions not.
+            if (out.items.len != 1) return error.NotFound;
+            if (i >= b.warmup) samples[i - b.warmup] = took;
+        }
+        try b.record(name, "query", "ms", samples);
     }
 
     // Startup (#26): `startup.Startup.init` in a home of its own.
@@ -1608,7 +1693,7 @@ test "every benchmark runs, tiny: one JSON line each, numbers above zero" {
         try names.append(testing.allocator, r.name);
     }
     try testing.expectEqual(b.count, names.items.len);
-    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "hscroll_line_64KB", "hscroll_rtl_line_64KB", "inlay_hints_10k_64KB", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
+    for ([_][]const u8{ "type_64KB", "type_64KB_decorated", "scroll_64KB", "memory_open_64KB", "memory_edited_64KB", "find_literal_64KB", "find_regex_64KB", "startup_cold_64KB", "startup_warm_64KB", "startup_warm_64KB/fonts", "font_catalog_cold", "font_catalog_warm", "project_search_20_files", "highlight_edit_64KB", "runnables_64KB", "lsp_offset_64KB_line", "lsp_diagnose_10k_64KB_line", "hscroll_line_64KB", "hscroll_rtl_line_64KB", "inlay_hints_10k_64KB", "type_1k_carets", "wasm_loop", "wasm_calls" } ++ (if (@import("builtin").os.tag == .linux) [_][]const u8{"type_64KB_lsp"} else [_][]const u8{})) |want| {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, want)) break;
         } else {

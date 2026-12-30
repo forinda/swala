@@ -1,5 +1,7 @@
 Alt+F12	peek_definition
 Alt+F5	next_change
+Alt+PageDown	older_revision
+Alt+PageUp	newer_revision
 Backspace	{"delete":{"forward":false}}
 Ctrl+0	zoom_reset
 Ctrl+1	focus_group_1
@@ -12,7 +14,10 @@ Ctrl+Alt+B	toggle_secondary_side_bar
 Ctrl+Alt+C	copy_path
 Ctrl+Alt+Down	{"add_cursor":{"up":false}}
 Ctrl+Alt+I	toggle_composer
+Ctrl+Alt+M	stop_running
+Ctrl+Alt+N	run_file
 Ctrl+Alt+R	reveal_in_file_manager
+Ctrl+Alt+S	save_all
 Ctrl+Alt+Up	{"add_cursor":{"up":true}}
 Ctrl+Alt+Z	revert_change
 Ctrl+B	toggle_explorer
@@ -25,6 +30,7 @@ Ctrl+Delete	{"delete":{"forward":true}}
 Ctrl+End	{"move":{"motion":"doc_end","extend":false}}
 Ctrl+Equal	zoom_in
 Ctrl+F	open_find
+Ctrl+F5	run_last
 Ctrl+G	go_to_line
 Ctrl+Grave	toggle_terminal
 Ctrl+H	open_replace
@@ -43,6 +49,7 @@ Ctrl+K Ctrl+S	open_keyboard_shortcuts
 Ctrl+K Ctrl+T	select_theme
 Ctrl+K Ctrl+W	close_all_tabs
 Ctrl+K Enter	keep_open
+Ctrl+K F	close_folder
 Ctrl+K I	{"accept_incoming":{}}
 Ctrl+K K	{"keep_matching":{"pattern":""}}
 Ctrl+K L	{"lower_case":{}}
@@ -77,6 +84,7 @@ Ctrl+Shift+0	window_zoom_reset
 Ctrl+Shift+5	split_terminal
 Ctrl+Shift+Alt+A	unstage_change
 Ctrl+Shift+Alt+C	copy_relative_path
+Ctrl+Shift+B	run_build_task
 Ctrl+Shift+D	toggle_run_and_debug
 Ctrl+Shift+E	focus_explorer
 Ctrl+Shift+End	{"move":{"motion":"doc_end","extend":true}}
@@ -95,6 +103,7 @@ Ctrl+Shift+N	new_window
 Ctrl+Shift+O	go_to_symbol
 Ctrl+Shift+P	open_palette
 Ctrl+Shift+Right	{"move":{"motion":"word_right","extend":true}}
+Ctrl+Shift+S	save_as
 Ctrl+Shift+Space	trigger_signature_help
 Ctrl+Shift+T	reopen_closed_tab
 Ctrl+Shift+Tab	switch_tab_back
@@ -158,6 +167,7 @@ shortcut accept_incoming	Ctrl+K I
 shortcut add_cursor	Ctrl+Alt+Down
 shortcut add_next_match	Ctrl+D
 shortcut close_all_tabs	Ctrl+K Ctrl+W
+shortcut close_folder	Ctrl+K F
 shortcut close_tab	Ctrl+W
 shortcut code_actions	Ctrl+Period
 shortcut collapse	Escape
@@ -192,10 +202,12 @@ shortcut markdown_preview_toggle	Ctrl+Shift+V
 shortcut new_file	Ctrl+N
 shortcut new_terminal	Ctrl+Shift+Grave
 shortcut new_window	Ctrl+Shift+N
+shortcut newer_revision	Alt+PageUp
 shortcut next_change	Alt+F5
 shortcut next_conflict	Ctrl+K N
 shortcut next_problem	F8
 shortcut next_tab	Ctrl+PageDown
+shortcut older_revision	Alt+PageDown
 shortcut open_file	Ctrl+O
 shortcut open_file_from_diff	Ctrl+K O
 shortcut open_find	Ctrl+F
@@ -220,8 +232,13 @@ shortcut replace_in_selections	Ctrl+K R
 shortcut restart_debugging	Ctrl+Shift+F5
 shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
+shortcut run_build_task	Ctrl+Shift+B
+shortcut run_file	Ctrl+Alt+N
+shortcut run_last	Ctrl+F5
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
+shortcut save_all	Ctrl+Alt+S
+shortcut save_as	Ctrl+Shift+S
 shortcut select_all	Ctrl+A
 shortcut select_all_matches	Ctrl+Shift+L
 shortcut select_matches	Ctrl+K S
@@ -240,6 +257,7 @@ shortcut step_into	F11
 shortcut step_out	Shift+F11
 shortcut step_over	F10
 shortcut stop_debugging	Shift+F5
+shortcut stop_running	Ctrl+Alt+M
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T

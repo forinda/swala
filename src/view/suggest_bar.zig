@@ -91,6 +91,10 @@ pub const State = struct {
     installed: []const Installed = &.{},
     /// `plugins.suggest` in config.json.
     on: bool = true,
+    /// Plugins offered for the file shown (#615): a file's plugin brings a
+    /// grammar or a language server, neither of which runs off Linux yet,
+    /// so there nothing is offered for a file. The tests turn it on.
+    by_file: bool = @import("builtin").os.tag == .linux,
     /// The bar: its plugin, while shown.
     current: ?*const suggest.Entry = null,
     revealed: bool = false,
@@ -156,7 +160,7 @@ pub const State = struct {
 /// Suggests a plugin for `want` if the index has one and none is shown.
 pub fn consider(v: *View, want: suggest.Want, skip: suggest.Skip, version: []const u8) error{OutOfMemory}!void {
     const s = &v.suggestion;
-    if (!s.on or s.revealed) return;
+    if (!s.on or !s.by_file or s.revealed) return;
     const index = s.index orelse return;
     var full = skip;
     full.declined = @ptrCast(s.declined.items);

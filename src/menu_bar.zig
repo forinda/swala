@@ -49,7 +49,11 @@ pub const menus = [_]Menu{
         act("Open Folder in New Window…", .open_folder_in_new_window),
         sep,
         act("Save", .save),
+        act("Save As…", .save_as),
+        act("Save All", .save_all),
+        sep,
         act("Close Tab", .close_tab),
+        act("Close Folder", .close_folder),
         sep,
         act("Settings", .open_settings),
         sep,
@@ -140,6 +144,19 @@ pub const menus = [_]Menu{
         act("Stop Debugging", .stop_debugging),
         act("Restart Debugging", .restart_debugging),
         sep,
+        act("Run Without Debugging", .run_without_debugging),
+        act("Run Last", .run_last),
+        act("Edit Run Configuration…", .edit_run_configuration),
+        act("Run File", .run_file),
+        act("Run Selection in REPL", .run_selection),
+        act("Stop Running", .stop_running),
+        act("Rerun Last Test", .rerun_last_test),
+        act("Rerun Failed Tests", .rerun_failed_tests),
+        act("Run Task…", .run_task),
+        act("Run Build Task", .run_build_task),
+        act("Rerun Last Task", .rerun_last_task),
+        act("Terminate Task", .terminate_task),
+        sep,
         act("Continue", .continue_debugging),
         act("Pause", .pause_debugging),
         act("Step Over", .step_over),
@@ -183,6 +200,8 @@ pub const State = struct {
     can_open: bool = true,
     /// New windows can start (#552: Linux, a launcher set).
     can_windows: bool = true,
+    /// A folder is open: Close Folder can act (#636).
+    has_folder: bool = true,
     /// The text has the keys (Edit's text items act on it; else on the
     /// field with them, `editOp`).
     text_keys: bool = true,
@@ -308,6 +327,8 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (e.action == .toggle_secondary_side_bar) out.checked = state.secondary_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
                 if (e.action == .new_window) out.disabled = !state.can_windows;
+                if (e.action == .save_as) out.disabled = !state.can_open;
+                if (e.action == .close_folder) out.disabled = !state.has_folder;
                 if (e.action == .open_folder_in_new_window) out.disabled = !(state.can_open and state.can_windows);
                 switch (e.action) {
                     .find_references => out.disabled = !state.references,

@@ -587,6 +587,8 @@ fn trusted(v: *View) bool {
 /// Starts the chosen backend in the folder; why not, in words (in
 /// `arena`), else null.
 pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 {
+    // #615: agents are started through Linux's pipes only, so far.
+    if (builtin.os.tag != .linux) return "Agents aren't " ++ @import("../lsp/Servers.zig").not_here ++ " yet";
     const c = try of(v);
     const b = chosen(v, c) orelse return "No composer is on";
     if (!v.hasProject()) return "Open a folder first: an agent works in one";

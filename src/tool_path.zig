@@ -33,6 +33,11 @@ pub const Tool = struct {
     /// The Node that runs a plugin's own copy (#259: `"runtime": "node"`):
     /// put before it when it's that copy that runs, not `PATH`'s program.
     node: ?[]const u8 = null,
+    /// The Java that runs a plugin's own copy (#604: `"runtime": "java"`):
+    /// argv[0] (the copy, `${runtime}` in the manifest) becomes it, and
+    /// `${package}` the copy's unpacked folder (`<copy>.pkg`). `PATH` isn't
+    /// looked in: a system wrapper of the same name takes other options.
+    java: ?[]const u8 = null,
     /// The layer `binary` came from ("user", "folder"), or empty.
     from: []const u8 = "",
     /// Set when it starts: the program run, for the status bar.
@@ -119,7 +124,10 @@ pub fn resolve(a: std.mem.Allocator, io: std.Io, map: *Map, argv: []const []cons
         _ = map.orderedRemove(v.name);
     };
     const out = try a.alloc([]const u8, argv.len);
-    for (argv, out) |arg, *o| o.* = try fill(a, arg, map, root);
+    // #604: `${package}`, the copy's unpacked folder, before the others
+    // are filled in (a value of theirs holding the text stays as it is).
+    const pkg: ?[]const u8 = if (tool.bundled and tool.java != null and argv.len > 0) try std.fmt.allocPrint(a, "{s}.pkg", .{argv[0]}) else null;
+    for (argv, out, 0..) |arg, *o, i| o.* = try fill(a, if (pkg != null and i > 0) try std.mem.replaceOwned(u8, a, arg, "${package}", pkg.?) else arg, map, root);
     if (out.len == 0) return error.NotFound;
     const executable = struct {
         fn is(i: std.Io, path: []const u8) bool {
@@ -132,6 +140,9 @@ pub fn resolve(a: std.mem.Allocator, io: std.Io, map: *Map, argv: []const []cons
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (tool.explicit) {
         if (!executable(io, out[0])) return error.NotThere;
+    } else if (tool.bundled and tool.java != null) {
+        // #604: Java in the copy's place (`${package}` filled above).
+        out[0] = tool.java.?;
     } else if (tool.bundled) {
         const found = if (tool.ignore_system_path) "" else env_probe.which(&buf, io, map, std.fs.path.basename(out[0]));
         if (std.fs.path.isAbsolute(found)) {
@@ -284,6 +295,30 @@ test "tool paths (#259): a plugin's own copy with a Node runtime is run by that 
     const on_path = try resolve(a, testing.io, &m, &.{ "/p/bin/tsls", "--stdio" }, &tool, null);
     try testing.expectEqual(2, on_path.len);
     try testing.expect(std.mem.endsWith(u8, on_path[0], "/path/tsls"));
+}
+
+test "resolve (#604): a Java server's copy run by the Java given: argv[0] replaced, ${package} its folder, PATH's program of its name not used" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "path");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "path/jdtls", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var m: Map = .init(testing.allocator);
+    defer m.deinit();
+    try m.put("PATH", try std.fmt.allocPrint(a, "{s}/path", .{root}));
+    var tool: Tool = .{ .bundled = true, .java = "/rt/java/bin/java" };
+    const got = try resolve(a, testing.io, &m, &.{ "/h/1/jdtls", "-Xmx1G", "-jar", "${package}/plugins/launcher.jar", "-configuration", "${package}/config_linux" }, &tool, null);
+    try testing.expectEqual(6, got.len);
+    try testing.expectEqualStrings("/rt/java/bin/java", got[0]);
+    try testing.expectEqualStrings("-Xmx1G", got[1]);
+    try testing.expectEqualStrings("/h/1/jdtls.pkg/plugins/launcher.jar", got[3]);
+    try testing.expectEqualStrings("/h/1/jdtls.pkg/config_linux", got[5]);
+    try testing.expectEqualStrings("/rt/java/bin/java", tool.program());
 }
 
 test "fillWith (#325): extra variables filled; one no one knows refused when strict, kept otherwise; a value never filled again" {

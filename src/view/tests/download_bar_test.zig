@@ -385,6 +385,58 @@ test "#259: a server whose own copy has no Node to run it offers Node.js; the do
     try testing.expect(std.mem.endsWith(u8, sv.tool.node.?, "/bin/node"));
 }
 
+test "#604: a Java server with no Java 21 offers swala's Temurin JRE; unpacked whole (its links passed over) into the runtimes, the server run by it" {
+    const runtime = @import("../../lsp/runtime.zig");
+    if (runtime.java() == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var r: LspRig = undefined;
+    try r.init("x\n");
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "jv/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "jv/bin/jdtls", .data = "jar", .flags = .{ .permissions = .executable_file } });
+    const cmd = try a.alloc([]const u8, 3);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/jv/bin/jdtls", .{root});
+    cmd[1] = "-jar";
+    cmd[2] = "${package}/launcher.jar";
+    var servers: [1]LanguageServer = .{.{ .language = "java", .command = cmd, .file_types = &.{".java"}, .plugin = "java", .runtime = .java }};
+    r.config.language_servers = &servers;
+    r.config.download_servers = false; // the bar asking first
+    r.servers.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
+    const top = "jdk-" ++ runtime.java_version ++ "-jre/";
+    const gz = try archive.testArchive(a, &.{
+        .{ .name = top, .kind = '5', .mode = 0o755 },
+        .{ .name = top ++ "bin/java", .data = "#!/bin/sh\n", .mode = 0o755 },
+        .{ .name = top ++ "legal/java.xml/LICENSE", .kind = '2' },
+    });
+    r.servers.java_download.?.sha256 = sha256Of(gz);
+    r.servers.java_download.?.size = gz.len;
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "B.java", .data = "class B {}\n" });
+    _ = try r.view.openFile("B.java");
+    try r.frame();
+    try r.frame();
+    _ = harness.nodeWith(&r.ui, .status, "jdtls needs Java 21 or later, which isn't installed. Download Java " ++ runtime.java_version) orelse return error.TestNoOffer;
+    const sv = r.servers.offer().?;
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = try runtime.javaDir(&dir_buf, "runtimes");
+    try r.tmp.dir.createDirPath(testing.io, dir);
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/.java.download", .{dir}), .data = gz });
+    r.view.server_download.server = sv;
+    r.view.server_download.id = 9;
+    const launches = r.fake.launches;
+    try bar.take(&r.view, &.{.{ .id = 9, .result = .{ .status = 200, .size = 1, .sha256 = @splat(0), .resumed = 0, .url = "" } }});
+    const st = try r.tmp.dir.statFile(testing.io, try std.fmt.allocPrint(a, "{s}/java", .{dir}), .{});
+    try testing.expect(st.permissions.toMode() & 0o100 != 0);
+    try testing.expectError(error.FileNotFound, r.tmp.dir.statFile(testing.io, try std.fmt.allocPrint(a, "{s}/java.pkg/{s}legal/java.xml/LICENSE", .{ dir, top }), .{}));
+    try testing.expect(!sv.wants_runtime);
+    try testing.expectEqual(launches + 1, r.fake.launches);
+    try testing.expect(std.mem.endsWith(u8, sv.tool.java.?, "/java-" ++ runtime.java_version ++ "/java"));
+}
+
 test "#263 (#298 review): `zig version` asked off the frame: a Zig that hangs doesn't stop it; its answer asks the catalog" {
     if (@import("../../lsp/download.zig").system == null or @import("builtin").os.tag != .linux) return error.SkipZigTest;
     const level = testing.log_level;

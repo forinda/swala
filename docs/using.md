@@ -46,7 +46,12 @@ plugins and language servers loaded again) and stays open when the first closes.
 folder in two windows: they share its session and unsaved-text backups, so one can overwrite the other's.
 
 Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
-work on it, and say so when there's none. The folder you start swala in isn't taken for one. With no arguments swala
+work on it, and say so when there's none. The folder you start swala in isn't taken for one. File › Close Folder
+(Ctrl+K F, `close_folder`) closes it: its tabs close (Save Changes? asks about unsaved ones; Cancel keeps all), the
+Welcome tab shows, and swala started with no arguments opens no folder until you open one again. File › Save As…
+(Ctrl+Shift+S) saves the file shown under another name, its tab that file from then on; File › Save All (Ctrl+Alt+S)
+saves every file with unsaved changes, saying any it couldn't (changed on disk since) while the rest are saved, and
+asks where for each untitled one in turn. With no arguments swala
 shows the Welcome tab (Help › Welcome brings it back): New File, Open File…, Open Folder…, Go to File and the Command
 Palette, then the folders and files you opened lately (the last 10, kept in `$XDG_STATE_HOME/swala/recent.txt`; one
 that's gone is dropped). A file you open inside the folder open isn't listed: the folder is, as other editors list a
@@ -169,6 +174,40 @@ text, and a file over 16 MiB isn't searched. Source Control lists conflicted fil
 with how many conflicts are left in it on disk; one opened shows its conflicts (not its diff), and once none are
 left its row offers Mark resolved, which stages it as `git add` does.
 
+## Blame
+
+The commit that last changed the caret's line shows muted at the line's end: its author, how long ago and its
+subject ("Ada, 3 days ago · Fix the parser"), or "You · Not committed yet" for a line you've changed since HEAD
+(typed, saved or not). It hides while you type and comes back a moment after. The status bar names it too (author
+and when); pointing at it shows the commit's message, author, date and id, and pressing it opens a menu: Open Commit
+(Review Changes of that commit against its parent) and Copy ID. swala blames the file itself from HEAD, as
+`git blame` does, on a thread of its own (it's read again when the window gets the focus back and after a commit);
+renames aren't followed, a binary file isn't blamed, and nor is a file over 16 MiB. The `inline_blame` setting turns
+it off, and Git: Toggle Inline Blame (`toggle_inline_blame`) does for this run. Agents read it with `blame`.
+
+With `git_code_lens` on (off by default; per language too, under `languages`), each function, method and type the
+file's language server lists gets lenses on the row above it: its latest change ("Ada, 2 days ago", or "You, not
+committed yet" when you've changed it since HEAD) and, when more than one person wrote its lines, "3 authors". The
+first opens that commit's changes in Review Changes; the second says who wrote what share of its lines. They're
+worked out again when the blame, the symbols or the text change (the symbols are asked again once you stop typing),
+and follow the `code_lens` setting too.
+
+Git: Toggle Blame Annotations (`toggle_blame_annotations`) adds a column left of the line numbers naming each line's
+author and how long ago ("Ada · 3 days ago"), the lines of one commit grouped (the first named, the rest a bar), each
+bar shaded by its commit's age among the file's (newer warmer); a click on a name opens that commit's changes.
+Git: Show Line History (`show_line_history`) lists the commits that changed the selected lines (the caret's line with
+none), newest first, as `git log -L` does from HEAD, merges included; one chosen opens its changes. Lines typed since
+HEAD have no history and are left out. Both read on a thread, a newer ask cancelling the older. Agents read the last
+history with `line_history`.
+
+Git: Show File History (`show_file_history`; the explorer's and tabs' menus, the text's menu) lists the commits that
+changed a file, or anything under a folder, newest first, as `git log -- <path>` does from HEAD (renames aren't
+followed). A file's commit opens as a diff of that commit's change to it; Alt+PageDown and Alt+PageUp
+(`older_revision`, `newer_revision`) step to the older and newer ones while it shows, Git: Compare Revision with
+Working File puts that version beside your text, and Git: Restore This Revision puts its text in the file once you
+say yes (one undo step, not saved). A folder's commit opens in Review Changes. The git lens's "N authors" opens the
+file's history too. Agents read the last history with `file_history`.
+
 ## Selection commands
 
 Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression
@@ -235,6 +274,51 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   workspace's (`#`), asking the server again as you type. View › Outline shows the file's symbols in the side bar.
 - **Inlay hints** (types, parameter names) the server offers for the lines shown are drawn muted after their line's
   end, not between characters yet; the `inlay_hints` setting (`false`) turns them off.
+- **Code lenses** the server offers ("Run test", "3 references") show as a row of muted labels above their line; a
+  press runs one through the server, and a reference count opens Find References there. Show Code Lens Actions (in the
+  palette) lists the caret line's lenses in a menu, for the keyboard. A lens the server fills in later shows once it's
+  in view; one it can't run is said in its words. The `code_lens` setting (`false`) turns them off.
+- <a id="run-file"></a>**Run File** (`Ctrl+Alt+N`, the ▶ on the editor's title row, the text's menu, the Run menu) runs the
+  shown file with its language's command (config.json's `runners`: `python3 -u`, `node`, `zig run`, a C file compiled
+  and run…) in a terminal tab of its own: running it again closes the last run's tab. It saves the file first
+  (`run.save_first`); an untitled file runs through a copy, its language from its `#!` line or modeline. **Run
+  Selection in REPL** sends the selection, or the caret's line, to the language's REPL (`runners.<language>.repl`),
+  one terminal per language, started the first time. **Stop Running** (`Ctrl+Alt+M`) kills what Run File started.
+  A program not installed is said; both run only in a trusted folder.
+- **Run and Debug** above an entry point (a Zig `main`, or whatever a plugin's runner takes): Run starts it in a new
+  terminal, Debug in the debugger when its runner says how. Each run is kept as a run configuration (the last five,
+  until swala quits): Edit Run Configuration… (Run menu) sets its arguments (words, `'quoted parts'` whole),
+  environment (`NAME=value …`) and working folder, and the next Run, Run Without Debugging (the caret's entry point)
+  or Run Last (`Ctrl+F5`) runs it the same way. A file with unsaved edits is saved first. Runs only in a trusted
+  folder: they run the project's code.
+- <a id="tests"></a>**Run Test and Debug Test** above each test (a Zig `test`, or whatever a plugin's test runner
+  takes), and **Run All** above the file's first when its runner can run them all. Once a run ends its result shows
+  until you edit the file: "Run Test (passed)", "Run Test (failed)", the counts on Run All and in the status bar
+  ("Tests: 3 passed, 1 failed"; press it to run the failures again), a failed test's line underlined as an error.
+  Each test's own result comes from the run's output when the runner says how to read it, else the run's exit stands
+  for what it ran. **Rerun Last Test** and **Rerun Failed Tests** (the Run menu, the palette) run them again: one
+  failed, that test; several, the file's tests (Run All) or, when the runner can't, the first of them.
+- <a id="tasks"></a>**Tasks**: Run Task… (the Run menu, the palette) lists the folder's `.swala/tasks.json` tasks, then
+  what its package.json (`npm: <script>`), Makefile (`make: <target>`), justfile (`just: <recipe>`) and build.zig
+  (`zig: <step>`) hold, and runs the one you pick in a terminal tab of its own. **Run Build Task** (`Ctrl+Shift+B`) runs
+  the default build task, or the only one, else asks. **Rerun Last Task** and **Terminate Task** follow the last one.
+  A package.json, Makefile, justfile or build.zig shown has **Run script** / **Run** lenses above each, run in that
+  file's folder. tasks.json is VS Code's subset:
+
+  ```jsonc
+  { "version": "2.0.0", "tasks": [
+    { "label": "build", "type": "shell",            // shell: through /bin/sh -c; process: the program itself
+      "command": "zig build", "args": [],           // ${workspaceFolder}, ${file}… filled
+      "options": { "cwd": "${workspaceFolder}", "env": { "A": "1" } },
+      "group": { "kind": "build", "isDefault": true }, // or "build", "test"
+      "problemMatcher": "^(?<file>[^:]+):(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$" } ] }
+  ```
+
+  A `problemMatcher` is a regex with `file` and `line` groups (and `column`, `end_line`, `end_column`, `severity`,
+  `message`, `code`, as a plugin linter's): once the task ends, each line it matches is a problem in that file when the
+  file is open, listed in the Problems panel; named matchers (`$tsc`) aren't read yet. Tasks run only in a trusted
+  folder, and one naming the shown file (`${file}`…) only when that file's folder is trusted too. In a shell task's
+  `command` each variable's value is passed through the environment (`SWALA_VAR_0`…), never read as code.
 - **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
   language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
   as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the

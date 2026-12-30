@@ -50,7 +50,8 @@ pub fn kindOf(d: *const Document) ?zui.media.Kind {
     const kind = zui.media.sniff(got) orelse return null;
     const ext = std.fs.path.extension(d.path);
     return switch (kind) {
-        .pdf => null,
+        // Documents and sounds (zui v0.19) aren't pictures.
+        .pdf, .xps, .wav => null,
         .svg => if (std.ascii.eqlIgnoreCase(ext, ".svg")) kind else null,
         .bmp, .ico => if (named(ext)) kind else null,
         else => if (d.binary() or named(ext)) kind else null,
@@ -273,7 +274,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.
         else
             .{ .animated = a },
         .vector => |*doc| .{ .vector = .{ .doc = doc, .w = sz.w, .h = sz.h } },
-        .document => return,
+        .document, .sound => return,
     };
     const here = @src();
     const view_id = f.id(here, 0);

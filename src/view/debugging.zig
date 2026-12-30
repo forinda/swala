@@ -17,6 +17,7 @@
 // `max_selected`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
@@ -173,6 +174,8 @@ pub fn gated(v: *const View, c: launch.Configuration) bool {
 
 /// Starts `c`; null when it started, else why not, in words (in `arena`).
 pub fn start(v: *View, arena: std.mem.Allocator, c: launch.Configuration) error{OutOfMemory}!?[]const u8 {
+    // #615: adapters are started through Linux's pipes only, so far.
+    if (builtin.os.tag != .linux) return "Debugging isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet";
     const d = try of(v);
     if (d.session.state != .idle) return try busy(arena, d);
     const fs = v.files;
@@ -224,6 +227,8 @@ fn busy(arena: std.mem.Allocator, d: *const Debugging) error{OutOfMemory}![]cons
 /// the palette to pick from, the one started last highlighted first. A
 /// launch.json that can't be read is said, and nothing started.
 pub fn request(v: *View, name: []const u8) error{OutOfMemory}!void {
+    // #615: before "nothing to debug", which reads as if a configuration would do.
+    if (builtin.os.tag != .linux) return v.say(.info, "Debugging isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet.", .{});
     const d = try of(v);
     _ = d.rows_arena.reset(.retain_capacity);
     const a = d.rows_arena.allocator();

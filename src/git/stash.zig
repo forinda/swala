@@ -159,6 +159,22 @@ pub fn changes(a: std.mem.Allocator, repo: *Repo, oid: Oid, untracked: bool) Err
             after = all;
         }
     };
+    return between(a, before, after);
+}
+
+/// What commit `oid` changed against its first parent (none: an empty
+/// tree), as `git show --name-status --no-renames` lists it (#575: Open
+/// Commit).
+pub fn commitChanges(a: std.mem.Allocator, repo: *Repo, oid: Oid) Error![]Change {
+    const commit = (try repo.read(a, oid)) orelse return error.Malformed;
+    if (commit.kind != .commit) return error.Malformed;
+    var parents = (try object.Commit.parse(commit.data)).parents;
+    const before: []const status.TreeFile = if (parents.next()) |p| try status.commitFiles(a, repo, p) else &.{};
+    return between(a, before, try status.commitFiles(a, repo, oid));
+}
+
+/// Two sorted file lists' differences.
+fn between(a: std.mem.Allocator, before: []const status.TreeFile, after: []const status.TreeFile) Error![]Change {
     // Paths git wouldn't write (`..`, absolute, `.git`) refused: they'd
     // be joined to the work tree.
     for ([_][]const status.TreeFile{ before, after }) |files| for (files) |x| if (!index_file.validPath(x.path)) return error.Malformed;

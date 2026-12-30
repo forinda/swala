@@ -37,6 +37,10 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "zui", .module = zui }},
         }),
     });
+    // #615: a window program on Windows: no console opened behind it from
+    // Explorer. ponytail: flags print into a pipe only, not an interactive
+    // console (AttachConsole is the upgrade).
+    if (target.result.os.tag == .windows) swala.subsystem = .windows;
     // A grammar as a plugin ships it (#215): JSON's, renamed, as a shared
     // library, for the test that loads one.
     const test_grammar = b.addLibrary(.{ .name = "test-grammar", .linkage = .dynamic, .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }) });
@@ -90,8 +94,11 @@ pub fn build(b: *std.Build) void {
 
     // In the launcher and the task bar: the desktop entry and the logo
     // as the app's icon, named by its app id (main.zig's `app_id`).
-    b.installFile("assets/io.github.forinda.swala.desktop", "share/applications/io.github.forinda.swala.desktop");
-    b.installFile("assets/logo.svg", "share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg");
+    // Linux's desktops only (#615).
+    if (target.result.os.tag == .linux) {
+        b.installFile("assets/io.github.forinda.swala.desktop", "share/applications/io.github.forinda.swala.desktop");
+        b.installFile("assets/logo.svg", "share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg");
+    }
     // The shipped settings layer (layers.zig): every setting at its default.
     b.installFile("assets/config.json", "share/swala/config.json");
 
@@ -140,14 +147,31 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = test_module, .filters = test_filters });
     // The tests compiled, not run: for a target this machine can't run
     // (CI checks macOS this way, as its runners are scarce).
-    b.step("check", "Compile the tests without running them").dependOn(&tests.step);
+    const check = b.step("check", "Compile the tests and swala without running them");
+    check.dependOn(&tests.step);
+    // #615: swala itself too, for the target (the tests alone left a
+    // Linux-only call in main.zig unseen on Windows).
+    // zui has no window on macOS yet: there the tests alone.
+    if (target.result.os.tag != .macos) check.dependOn(&swala.step);
     const run_tests = b.addRunArtifact(tests);
     // Tests make their files under .zig-cache/tmp, relative to the repo root.
     run_tests.setCwd(b.path("."));
     test_step.dependOn(&run_tests.step);
-    // `swala --version` prints the version in build.zig.zon. Linux only:
-    // swala opens its window through zui, which has a window there only
-    // (until zui v1.0), so the app builds for Linux only.
+    // `swala --version` prints the version in build.zig.zon, run where it's
+    // built (CI's Windows job runs the zip's swala.exe itself, #615).
+    if (target.result.os.tag == .windows) {
+        // #615: swala.exe built and run on Windows (CI's windows-latest).
+        const version_run = b.addRunArtifact(swala);
+        version_run.addArg("--version");
+        version_run.expectStdOutEqual("swala " ++ zon.version ++ "\n");
+        test_step.dependOn(&version_run.step);
+        const unknown_run = b.addRunArtifact(swala);
+        unknown_run.addArg("--nope");
+        unknown_run.expectExitCode(2);
+        // Its message expected, so a passing run prints nothing (#62).
+        unknown_run.expectStdErrMatch("swala: unknown option --nope; swala --help lists them");
+        test_step.dependOn(&unknown_run.step);
+    }
     if (target.result.os.tag == .linux) {
         const version_run = b.addRunArtifact(swala);
         version_run.addArg("--version");
@@ -283,7 +307,12 @@ fn addVt(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, 
 
 fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) void {
     m.link_libc = true;
-    const flags: []const []const u8 = &.{ "-std=c11", "-fvisibility=hidden" };
+    // -fno-sanitize=function (#615): the runtime calls swala's Zig functions
+    // (its allocator, the text's reader) through pointers, and clang's
+    // check reads a type hash before each function that Zig never writes:
+    // on Windows the bytes there tripped it (an illegal instruction in a
+    // safe build). The other UB checks stay.
+    const flags: []const []const u8 = &.{ "-std=c11", "-fvisibility=hidden", "-fno-sanitize=function" };
     m.addIncludePath(b.path("vendor/tree-sitter/lib/include"));
     m.addIncludePath(b.path("vendor/tree-sitter/lib/src"));
     // As upstream's build.zig: the POSIX and BSD declarations it uses

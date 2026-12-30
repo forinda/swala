@@ -8,8 +8,8 @@
         // zui, pinned to a release: AGENTS.md says how to move to a newer
         // one, or to build against a local zui checkout.
         .z_ui = .{
-            .url = "git+https://github.com/forinda/z-ui?ref=v0.18.0#c18fbe86a13bd95d65734962a99cfd74401d9508",
-            .hash = "z_ui-0.18.0-Jcy4kzCUHAZfo2O9QH4U05yi35EsuIcK9BMsYA-BHKXN",
+            .url = "git+https://github.com/forinda/z-ui?ref=v0.19.0#52e247628f119d8db237403c79fe17db026c19a7",
+            .hash = "z_ui-0.19.0-Jcy4k5OhIgYQmhvHR4rVZGzPHZPDjmY3BpgnOpyfsrQp",
         },
         .ghostty = .{
             .url = "git+https://github.com/ghostty-org/ghostty?ref=vt-1.1.0#58deb5fb92503433c9da25047f9e7932b0ef1a2c",
