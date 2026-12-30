@@ -396,8 +396,10 @@ fn putTreeFrom(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const
             // Executable as unpacked (umask applied) when it wasn't: its
             // read bits copied to execute, write bits left alone. A chmod
             // takes no umask, so `.executable_file` would make it 0777.
-            const mode = st.permissions.toMode();
-            if (mode & 0o111 == 0) try f.setPermissions(io, .fromMode(mode | (mode & 0o444) >> 2));
+            if (builtin.os.tag != .windows) {
+                const mode = st.permissions.toMode();
+                if (mode & 0o111 == 0) try f.setPermissions(io, .fromMode(mode | (mode & 0o444) >> 2));
+            }
         }
     }
     dir.deleteTree(io, old) catch {};
