@@ -58,6 +58,12 @@ pub const Files = struct {
         /// The disk's stamp a reload of a clean file failed on: not
         /// tried each poll (`disk_said` is the notice's alone).
         disk_tried: ?@import("Document.zig").Disk = null,
+        /// Auto save (#637): the buffer's op count last seen, when it
+        /// moved (`Frame.time_ms`), and the count an auto save was last
+        /// tried at (a refusal isn't tried again until it moves).
+        auto_ops: usize = 0,
+        auto_since_ms: i64 = 0,
+        auto_tried: ?usize = null,
         /// Made because the view needs a document, not asked for (#411):
         /// no file shown (at startup, the last tab closed). Never a tab;
         /// the view shows an empty page over it, and it goes once a

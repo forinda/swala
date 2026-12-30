@@ -186,6 +186,8 @@ isn't JSON is left out whole, and the layers below it still apply.
   "line_height": 1,                    // a multiple of the font's height, 1 to 3
   "line_numbers": true,
   "hot_exit": true,
+  "save.auto": "off",                  // or after_delay, on_focus_change, on_window_change
+  "save.auto_delay_ms": 1000,          // after_delay's wait, 100 to 60000
   "vim_mode": false,
   "completion": true,                  // suggestions as you type
   "conceal": true,                     // .env values as bullets until shown
@@ -234,6 +236,8 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `tab_width` | `4` | Columns between tab stops, 1 to 16 |
 | `line_numbers` | `true` | Line numbers in a gutter left of the text |
 | `hot_exit` | `true` | Quitting asks nothing: unsaved changes and untitled files are kept (in swala's state folder, `backups/`) and come back with the folder's tabs next time; a file changed on disk since is flagged and not overwritten. They're backed up two seconds after you stop typing too, so a crash keeps them; a backup goes when its file is saved or its tab closed. `false` asks to save them instead, and keeps no backups |
+| `save.auto` | `"off"` | Files saving by themselves: `"after_delay"` once you stop typing for `save.auto_delay_ms`; `"on_focus_change"` when you show another file and when swala's window loses the focus; `"on_window_change"` only when the window loses the focus. Untitled files never (they need a name); a file changed on disk since is said, as Ctrl+S says it, not overwritten; format on save runs as for Ctrl+S. Settings › Editor › Auto save |
+| `save.auto_delay_ms` | `1000` | How long after the last edit `"after_delay"` saves, 100 to 60000 milliseconds |
 | `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](keys.md#vim-mode)) |
 | `completion` | `true` | Suggestions at the caret as you type ([Completion](using.md#completion)) |
 | `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, `line_height`, and `format_on_save` (`false`) |
@@ -244,7 +248,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `plugins` | `{ "disabled": [], "enabled": [], "sources": [...] }` | `disabled`: plugins turned off by id, still installed; `enabled`: plugins that are off by default turned on (Claude's composer); `disabled` wins; both lists are read from your settings, else the machine's, never a folder's; `sources`: the indexes plugins are installed from; `suggest`: false stops suggestions; `download_servers` (true): a plugin's language servers and Node.js downloaded by themselves in a trusted folder, false asks first in a bar (yours or the machine's only, not a folder's) ([Plugins](plugins.md)) |
 | `env` | none | Variables for the programs swala starts (language servers), over your login shell's: `{ "RUST_LOG": "info" }`; `null` unsets one. In a folder's own settings, only once you trust it |
 
-`font_size`, `tab_width`, `line_numbers`, `hot_exit`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.
+`font_size`, `tab_width`, `line_numbers`, `hot_exit`, `save.auto`, `save.auto_delay_ms`, `vim_mode` and `completion` can also be set from a key or a script with `set_option`.
 
 ## Environment variables
 

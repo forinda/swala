@@ -22,6 +22,7 @@
 //!   "tab_width": 4,                      // 1 to 16
 //!   "line_numbers": true,
 //!   "hot_exit": true,                    // quit keeps unsaved work (#141)
+//!   "save.auto": "off",                  // or after_delay, on_focus_change, on_window_change (#637)
 //!   "vim_mode": false,                   // modal editing (#144)
 //!   "languages": { "markdown": { "tab_width": 2 } },
 //!   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
@@ -85,6 +86,10 @@ pub const Options = struct {
     diff_layout: DiffLayout = .unified,
     /// Where the panel is (`panel.position`, #495).
     panel_position: PanelPosition = .bottom,
+    /// When files save by themselves (`save.auto`, #637).
+    save_auto: AutoSave = .off,
+    /// `after_delay`'s wait after the last edit (`save.auto_delay_ms`).
+    save_auto_delay_ms: u32 = 1000,
     /// Where each view lives (`layout.views`, #497).
     views: ViewPlaces = view_places_default,
     /// Every remote fetched every 3 minutes while a repository's folder is
@@ -140,12 +145,15 @@ pub const Options = struct {
     }
 
     pub const SetError = error{ UnknownOption, BadValue };
+    /// `save.auto_delay_ms`'s bounds (#637).
+    pub const min_auto_delay_ms = 100;
+    pub const max_auto_delay_ms = 60_000;
 
     /// Sets option `name` to `value`.
     /// `name` is config.json's key or the field's name (`set_option`'s
     /// schema lists the fields: `git_autofetch` for `git.autofetch`).
     pub fn set(o: *Options, name_in: []const u8, value: std.json.Value) SetError!void {
-        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "release_notes_show_on_update", "release_notes.show_on_update" }, .{ "diff_layout", "diff.layout" }, .{ "panel_position", "panel.position" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" } };
+        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "release_notes_show_on_update", "release_notes.show_on_update" }, .{ "diff_layout", "diff.layout" }, .{ "panel_position", "panel.position" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" }, .{ "save_auto", "save.auto" }, .{ "save_auto_delay_ms", "save.auto_delay_ms" } };
         var name = name_in;
         for (dotted) |d| if (std.mem.eql(u8, name, d[0])) {
             name = d[1];
@@ -177,6 +185,12 @@ pub const Options = struct {
         } else if (std.mem.eql(u8, name, "diff.layout")) {
             if (value != .string) return error.BadValue;
             o.diff_layout = std.meta.stringToEnum(DiffLayout, value.string) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "save.auto")) {
+            if (value != .string) return error.BadValue;
+            o.save_auto = std.meta.stringToEnum(AutoSave, value.string) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "save.auto_delay_ms")) {
+            if (value != .integer or value.integer < min_auto_delay_ms or value.integer > max_auto_delay_ms) return error.BadValue;
+            o.save_auto_delay_ms = @intCast(value.integer);
         } else if (std.mem.eql(u8, name, "panel.position")) {
             if (value != .string) return error.BadValue;
             o.panel_position = std.meta.stringToEnum(PanelPosition, value.string) orelse return error.BadValue;
@@ -246,6 +260,10 @@ pub const Pipe = enum { off, user, agents };
 /// each other, or beside each other with bands joining each change.
 pub const DiffLayout = enum { unified, split, guided };
 
+/// When files save by themselves (`save.auto`, #637), as VS Code's
+/// `files.autoSave`.
+pub const AutoSave = enum { off, after_delay, on_focus_change, on_window_change };
+
 /// The views that can move (#497): the side bars' and the terminal.
 pub const ViewId = enum { explorer, search, source_control, outline, run_and_debug, composer, plugins, terminal };
 /// Where a view lives: the side bar left of the editor, the one right
@@ -307,6 +325,7 @@ pub const From = struct {
     terminal_default_profile: ?layersMod.Kind = null,
     diff_layout: ?layersMod.Kind = null,
     panel_position: ?layersMod.Kind = null,
+    save_auto: ?layersMod.Kind = null,
     views: ?layersMod.Kind = null,
     /// Each of `Options.chrome_keys` (#533).
     chrome: [Options.chrome_keys.len]?layersMod.Kind = @splat(null),
@@ -696,6 +715,10 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
+            } else if (std.mem.eql(u8, key, "save.auto") or std.mem.eql(u8, key, "save.auto_delay_ms")) {
+                if (c.options.set(key, v)) {
+                    if (key.len == "save.auto".len) c.from.save_auto = c.kind;
+                } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key.len == "save.auto".len) "not off, after_delay, on_focus_change or on_window_change" else "not a whole number from 100 to 60000" });
             } else if (std.mem.eql(u8, key, "line_height")) {
                 if (c.options.set(key, v)) {
                     c.from.line_height = c.kind;
@@ -1701,7 +1724,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "save.auto", "save.auto_delay_ms", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1715,7 +1738,7 @@ pub const Layer = layersMod.Layer;
 pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "save.auto", "save.auto_delay_ms", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -2994,6 +3017,24 @@ test "diff.layout (#418): unified, split or guided; anything else left out" {
     var d = try Config.parse(gpa, "{ \"diff.layout\": \"sideways\" }", "config.json");
     defer d.deinit();
     try std.testing.expectEqual(DiffLayout.unified, d.options.diff_layout);
+}
+
+test "save.auto (#637): off, after a delay, on focus change, on window change; the delay 100 to 60000 ms; anything else left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"save.auto\": \"after_delay\", \"save.auto_delay_ms\": 2500 }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(AutoSave.after_delay, c.options.save_auto);
+    try std.testing.expectEqual(2500, c.options.save_auto_delay_ms);
+    try std.testing.expectEqual(layersMod.Kind.user, c.from.save_auto.?);
+    std.testing.log_level = .err;
+    defer std.testing.log_level = .warn;
+    var d = try Config.parse(gpa, "{ \"save.auto\": \"sometimes\", \"save.auto_delay_ms\": 5 }", "config.json");
+    defer d.deinit();
+    try std.testing.expectEqual(AutoSave.off, d.options.save_auto);
+    try std.testing.expectEqual(1000, d.options.save_auto_delay_ms);
+    var o: Options = .{};
+    try o.set("save_auto", .{ .string = "on_window_change" });
+    try std.testing.expectEqual(AutoSave.on_window_change, o.save_auto);
 }
 
 test "a project's layer (#484 review): its config.json a link isn't read" {
