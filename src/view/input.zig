@@ -1138,10 +1138,15 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     v.scm.stale = true;
 }
 
-/// Whether the desktop has a file dialog to open files with (the
-/// FileChooser portal: on Linux, with a session bus).
+/// What a missing file dialog needs, said after "no file dialog": the
+/// portal on Linux; Windows always has one (#615).
+pub const portal_hint = if (@import("builtin").os.tag == .linux) " (xdg-desktop-portal)" else "";
+
+/// Whether the desktop has a file dialog to open files with (Linux: the
+/// FileChooser portal, with a session bus; Windows: its own, #615).
 fn canOpen(f: *const zui.Ui.Frame) bool {
-    return @import("builtin").os.tag == .linux and f.desktop != null;
+    const os = @import("builtin").os.tag;
+    return (os == .linux or os == .windows) and f.desktop != null;
 }
 
 /// File › New: an untitled file in a new tab (the `new_file` command).
@@ -1403,7 +1408,7 @@ pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
     const id = (if (folder) f.chooseFile(.folder, .{ .title = if (kind == .folder_window) "Open Folder in New Window" else "Open Folder" }) else f.chooseFile(.open, .{ .title = "Open", .multiple = true })) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoPortal => {
-            v.say(.warning, "{s}: this desktop has no file dialog (xdg-desktop-portal). Pass {s} to swala on its command line instead.", .{ nothing(folder), if (folder) "the folder" else "files" });
+            v.say(.warning, "{s}: this desktop has no file dialog" ++ portal_hint ++ ". Pass {s} to swala on its command line instead.", .{ nothing(folder), if (folder) "the folder" else "files" });
             return;
         },
         error.InvalidOptions => {

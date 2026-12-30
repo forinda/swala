@@ -158,7 +158,7 @@ pub const commands = [_]Spec{
     .{
         .name = "open_file",
         .title = "Open File…",
-        .description = "Ask the desktop's open dialog for files; each one chosen opens in a tab. Needs xdg-desktop-portal.",
+        .description = "Ask the desktop's open dialog for files; each one chosen opens in a tab. Needs xdg-desktop-portal on Linux.",
         .run = simple(View.openFile_),
         .in_fields = true,
         .keys = &.{"ctrl+o"},

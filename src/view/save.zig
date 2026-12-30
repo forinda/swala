@@ -101,8 +101,8 @@ pub fn saveAs(v: *View, f: *zui.Ui.Frame) !void {
     const id = f.chooseFile(.save, .{ .title = "Save As", .current_name = "Untitled.txt" }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoPortal => {
-            log.warn("untitled not saved: no file dialog (no xdg-desktop-portal)", .{});
-            v.sayAboutSave(.warning, "Untitled isn't saved: this desktop has no file dialog to ask where (xdg-desktop-portal). The text is still here.", .{});
+            log.warn("untitled not saved: no file dialog", .{});
+            v.sayAboutSave(.warning, "Untitled isn't saved: this desktop has no file dialog to ask where" ++ @import("input.zig").portal_hint ++ ". The text is still here.", .{});
             return;
         },
         error.InvalidOptions => {

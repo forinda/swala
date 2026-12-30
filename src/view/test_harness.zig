@@ -84,6 +84,7 @@ pub const Harness = struct {
         // window; the bars' own tests show them.
         h.view.activity_bar_shown = false;
         h.view.scm_on_open = false;
+        h.view.suggestion.by_file = true; // #615: the same tests on Windows
         h.view.status_bar_shown = false;
         h.w = try .open(gpa, 300, 120, 1);
         try h.frame();

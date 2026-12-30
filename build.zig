@@ -305,7 +305,12 @@ fn addVt(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, 
 
 fn addTreeSitter(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) void {
     m.link_libc = true;
-    const flags: []const []const u8 = &.{ "-std=c11", "-fvisibility=hidden" };
+    // -fno-sanitize=function (#615): the runtime calls swala's Zig functions
+    // (its allocator, the text's reader) through pointers, and clang's
+    // check reads a type hash before each function that Zig never writes:
+    // on Windows the bytes there tripped it (an illegal instruction in a
+    // safe build). The other UB checks stay.
+    const flags: []const []const u8 = &.{ "-std=c11", "-fvisibility=hidden", "-fno-sanitize=function" };
     m.addIncludePath(b.path("vendor/tree-sitter/lib/include"));
     m.addIncludePath(b.path("vendor/tree-sitter/lib/src"));
     // As upstream's build.zig: the POSIX and BSD declarations it uses

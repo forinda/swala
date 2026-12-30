@@ -1115,6 +1115,30 @@ test "Markdown: inline text and fenced code are highlighted in their own languag
     , "#:punctuation Title:heading *:punctuation em:emphasis *:punctuation `:punctuation x:literal `:punctuation ```:punctuation json\n:literal \"a\":property 1:number ```:punctuation \n:literal");
 }
 
+test "Markdown (#615): mixed line endings, each line asked as the view asks, the inline injection parsed per line" {
+    const gpa = testing.allocator;
+    var set = Set.init(gpa, &Theme.dark);
+    defer set.deinit();
+    const text = "# demo\nhello\r\nchanged line\r\n";
+    var b = try Buffer.init(gpa, 1, text);
+    defer b.deinit();
+    var p = try ts.Parser.init(languages.markdown.tsLanguage().?);
+    defer p.deinit();
+    var rope = b.snapshot();
+    const tree = try p.parse(&rope, null);
+    var hl = Highlights.init(gpa, &set, &languages.markdown);
+    defer hl.deinit();
+    hl.show(tree, rope, b.log.items.len);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var start: usize = 0;
+    while (start < text.len) {
+        const end = if (std.mem.indexOfScalarPos(u8, text, start, '\n')) |n| n + 1 else text.len;
+        _ = try hl.line(arena.allocator(), &b, start, end);
+        start = end;
+    }
+}
+
 test "a theme's own capture names change what's drawn: precompiled per theme" {
     const blue: zui.Theme.TokenStyle = .{ .color = .hex(0x0000ff) };
     const mine: Theme = .{ .ui = .dark, .rules = &.{.{ .name = "string.special.key", .style = blue }} };
