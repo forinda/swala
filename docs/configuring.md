@@ -193,6 +193,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "conceal": true,                     // .env values as bullets until shown
   "inlay_hints": true,                 // language servers' type and parameter hints
   "code_lens": true,                   // language servers' lenses above lines (Run, 3 references)
+  "inline_blame": true,                // the caret's line's last commit at its end and in the status bar
   "diff.layout": "unified",            // the diff view's: unified, split or guided (its switch writes it)
   "panel.position": "bottom",          // the panel's place: bottom, left or right of the editor (move_panel writes it)
   "layout.views": {},                  // where views live, e.g. { "search": "secondary", "terminal": "primary" } (move_view writes it)

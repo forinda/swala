@@ -95,6 +95,7 @@ const git = struct {
     const status = @import("../git/status.zig");
     const index_pack = @import("../git/index_pack.zig");
     const pack_write = @import("../git/pack_write.zig");
+    const blame = @import("../git/blame.zig");
 };
 
 /// How big the inputs are: `full` for numbers, `tiny` for tests.
@@ -169,6 +170,7 @@ pub const Bench = struct {
         try b.runnablesQuery();
         try b.gitRead();
         try b.gitStatus();
+        try b.gitBlame();
         try b.indexPack();
         try b.packWrite();
         try b.diffs();
@@ -982,6 +984,31 @@ pub const Bench = struct {
             defer repo.deinit();
             var s = try git.status.status(b.gpa, b.io, &repo, .{ .walk = .{ .hidden = true, .git = true, .global = .{} } });
             defer s.deinit();
+            if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
+        }
+        try b.record(name, "done", "ms", samples);
+    }
+
+    /// `git_blame` (#575): `src/view.zig` blamed from HEAD, as the window
+    /// blames the file shown: a fresh `Repo` (the working folder's, or
+    /// `--git`'s with the same path), every line to its commit; tiny:
+    /// the last 50 commits.
+    fn gitBlame(b: *Bench) !void {
+        const name = "git_blame";
+        if (!b.wants(name)) return;
+        var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const from = b.git_repo orelse cwd_buf[0..try std.Io.Dir.cwd().realPathFile(b.io, ".", &cwd_buf)];
+        const n = @max(3, b.samples / 4);
+        const samples = try b.gpa.alloc(f64, n);
+        defer b.gpa.free(samples);
+        b.begin(b.warmup + n);
+        for (0..b.warmup + n) |i| {
+            const t = b.now();
+            var repo = (try git.Repo.discover(b.gpa, b.io, from, .{})) orelse return error.NoRepository;
+            defer repo.deinit();
+            var got = try git.blame.blame(b.gpa, &repo, null, "src/view.zig", .{ .max_commits = if (b.scale == .tiny) 50 else 20_000 });
+            defer got.deinit();
+            if (got.lines.len == 0) return error.NothingBlamed;
             if (i >= b.warmup) samples[i - b.warmup] = b.ms(t);
         }
         try b.record(name, "done", "ms", samples);

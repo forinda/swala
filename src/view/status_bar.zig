@@ -139,6 +139,23 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !?keymap.Actio
             left += tw + pad;
         }
     }
+    // The caret's line's commit (#575): pressed, a menu of it.
+    if (try @import("blaming.zig").statusText(v, f)) |label| {
+        const blaming = @import("blaming.zig");
+        const tw = @ceil(zui.text.width(f.faces, label, size)) + 2 * pad;
+        if (left + tw < right_edge) {
+            const r: zui.DrawList.Rect = .{ .x = left, .y = rect.y + 2 * s, .w = tw, .h = rect.h - 4 * s };
+            if (try zui.widgets.button(f, @src(), r, label, .{
+                .style = .{ .colors = .{ .control = c.surface }, .text_size = f.theme.text_sizes.caption },
+            })) if (v.blame) |st| {
+                st.menu_open = true;
+            };
+            f.semantics.nodes.items[f.semantics.nodes.items.len - 1].description = "Last changed this line: press for the commit";
+            if (try blaming.describe(v, f.arena)) |tip| try zui.widgets.tooltip(f, @src(), r, tip, .{});
+            try blaming.menu(v, f, r);
+            left += tw + pad;
+        }
+    }
     if (v.tab_moves_focus) {
         const label = "Tab Moves Focus";
         const tw = @ceil(zui.text.width(f.faces, label, size)) + 2 * pad;

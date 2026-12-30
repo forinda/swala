@@ -166,6 +166,7 @@ toggle_debug_console
 toggle_editor_title_actions
 toggle_explorer
 toggle_explorer_tools
+toggle_inline_blame
 toggle_maximized_panel
 toggle_menu_bar
 toggle_outline

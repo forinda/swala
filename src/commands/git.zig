@@ -12,8 +12,27 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const fetching = @import("../view/fetching.zig");
 const Repo = @import("../git/Repo.zig");
+const blaming = @import("../view/blaming.zig");
+
+fn blameJson(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return try blaming.json(v, c.arena);
+}
 
 pub const commands = [_]Spec{
+    .{
+        .name = "toggle_inline_blame",
+        .title = "Git: Toggle Inline Blame",
+        .description = "Show or hide the commit that last changed the caret's line, at the line's end and in the status bar (the inline_blame setting, for this run).",
+        .run = simple(blaming.toggle),
+    },
+    .{
+        .name = "blame",
+        .title = null,
+        .description = "The file shown's lines and the commits that last changed them, as git blame gives them from HEAD, JSON: {ready, file, lines: [{line (from 1), commit (null: not committed yet), author, time (seconds since the epoch), summary}]}; {ready: false} while it's read.",
+        .run = blameJson,
+        .action = false,
+    },
     .{
         .name = "toggle_source_control",
         .title = "Toggle Source Control",

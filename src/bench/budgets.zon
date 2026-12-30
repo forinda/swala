@@ -66,6 +66,7 @@
     // its tree has doubled again.
     .{ .name = "git_read_head", .best = 180, .allocs = 3000, .kb = 36864 },
     .{ .name = "git_status", .best = 20, .allocs = 60, .kb = 512 },
+    .{ .name = "git_blame", .best = 1500, .allocs = 25365, .kb = 8640 },
     // #455: the repository's biggest pack indexed, 9.9 MB/s on swala's
     // 2.7 MB pack; `git index-pack --threads=1` 8 MB/s (0.33 s), 13 with
     // its threads. Allocations and peak grow with the pack: room left.

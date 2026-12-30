@@ -108,6 +108,9 @@
   // Language servers' code lenses ("Run", "3 references") as a row of
   // labels above their line; a press runs one.
   "code_lens": true,
+  // The commit that last changed the caret's line, muted at the line's
+  // end (hidden while typing) and in the status bar.
+  "inline_blame": true,
   // Run File saves the file before it runs it.
   "run.save_first": true,
   // The diff view's layout: "unified" (changes inline), "split" (the two
