@@ -63,6 +63,11 @@ pub const Capabilities = struct {
     /// `textDocument/codeLens` (#570), and `codeLens/resolve`.
     code_lens: bool = false,
     code_lens_resolve: bool = false,
+    /// `diagnosticProvider` (#652): diagnostics pulled.
+    diagnostic: bool = false,
+    /// Its `identifier`, sent back with each ask (printable, at most 64).
+    diagnostic_id_buf: [64]u8 = undefined,
+    diagnostic_id_len: u8 = 0,
     formatting: bool = false,
     range_formatting: bool = false,
     encoding: position.Encoding = .utf16,
@@ -166,6 +171,11 @@ pub const Heard = union(enum) {
     code_lens_resolved: struct { id: u64, lens: ?CodeLens = null },
     /// `workspace/codeLens/refresh`: ask the lenses again (answered).
     code_lens_refresh,
+    /// A `textDocument/diagnostic` reply (#652).
+    pulled: Pulled,
+    /// `workspace/diagnostic/refresh`: ask the open files' diagnostics
+    /// again (answered).
+    diagnostic_refresh,
     /// A formatting reply: its edits (null when refused: `refused`).
     formatted: struct { id: u64, edits: ?[]const TextEdit = null, refused: ?[]const u8 = null },
     /// `$/progress` (work done progress): a server's long task.
@@ -174,6 +184,22 @@ pub const Heard = union(enum) {
     /// `schemas` server): answer with `answerContent` or `refuseContent`
     /// and its `id` (copy it: it's in the poll's arena).
     content: struct { id: std.json.Value, uri: []const u8 },
+};
+
+/// A pulled diagnostic report (#652): `full` with its items, else
+/// unchanged since `previousResultId`; `refused` an error (`retrigger`:
+/// the server asks to be asked again).
+pub const Pulled = struct {
+    id: u64,
+    full: bool = false,
+    result_id: ?[]const u8 = null,
+    items: []const Diagnostic = &.{},
+    /// Other files' reports, when the server sends them.
+    related: []const Related = &.{},
+    refused: bool = false,
+    retrigger: bool = false,
+
+    pub const Related = struct { uri: []const u8, full: bool = false, result_id: ?[]const u8 = null, items: []const Diagnostic = &.{} };
 };
 
 /// A `textDocument/documentSymbol` or `workspace/symbol` reply: the
@@ -326,6 +352,13 @@ fn completionOf(arena: std.mem.Allocator, id: u64, result: std.json.Value) error
 }
 
 /// A string field cut to `max` bytes at a character; null when it isn't one.
+/// `key`'s string when it's at most `max` bytes, else null (never cut:
+/// an id cut would name something else).
+fn wholeString(v: std.json.Value, key: []const u8, max: usize) ?[]const u8 {
+    const x = get(v, key) orelse return null;
+    return if (x == .string and x.string.len <= max) x.string else null;
+}
+
 fn stringOf(v: std.json.Value, key: []const u8, max: usize) ?[]const u8 {
     const x = get(v, key) orelse return null;
     if (x != .string) return null;
@@ -379,16 +412,23 @@ pub const Doc = struct {
     mirror: ?Rope = null,
     /// The buffer's log length `mirror` is at.
     sent: usize = 0,
+    /// Pulled diagnostics (#652): the ask waiting, the `version` it (or
+    /// the last) was for (-1: ask again), the last report's `resultId`
+    /// (owned).
+    pull_id: ?u64 = null,
+    pulled: i64 = -1,
+    pull_result: ?[]u8 = null,
 
     pub fn deinit(d: *Doc, gpa: std.mem.Allocator) void {
         gpa.free(d.uri);
+        if (d.pull_result) |p| gpa.free(p);
         if (d.mirror) |*m| m.deinit();
         d.* = undefined;
     }
 };
 
 pub const Method = enum { definition, hover };
-const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, signature, document_symbol, workspace_symbol, inlay_hint, code_lens, code_lens_resolve, formatting, range_formatting, shutdown };
+const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, signature, document_symbol, workspace_symbol, inlay_hint, code_lens, code_lens_resolve, formatting, range_formatting, diagnostic, shutdown };
 
 /// Output waiting past this: the server stopped reading, it's hung.
 pub const max_out = 64 << 20;
@@ -510,6 +550,7 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
             .completion = .{ .contextSupport = true, .completionItem = .{ .snippetSupport = true, .documentationFormat = &[_][]const u8{ "plaintext", "markdown" } } },
             .definition = .{ .linkSupport = true },
             .publishDiagnostics = .{ .versionSupport = true },
+            .diagnostic = .{ .dynamicRegistration = false, .relatedDocumentSupport = true },
             .references = struct {}{},
             .signatureHelp = .{ .contextSupport = true, .signatureInformation = .{ .documentationFormat = &[_][]const u8{ "plaintext", "markdown" }, .parameterInformation = .{ .labelOffsetSupport = true }, .activeParameterSupport = true } },
             .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
@@ -526,7 +567,7 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
                 .resolveSupport = .{ .properties = &[_][]const u8{"edit"} },
             },
         },
-        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = struct {}{}, .codeLens = .{ .refreshSupport = true }, .symbol = struct {}{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
+        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = struct {}{}, .codeLens = .{ .refreshSupport = true }, .diagnostics = .{ .refreshSupport = true }, .symbol = struct {}{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
         .window = .{ .workDoneProgress = true },
     };
     // Two literals: `initializationOptions` left out, not null, without any.
@@ -926,6 +967,81 @@ pub fn askInlayHints(c: *Client, doc: *const Doc, from: usize, to: usize) error{
     return c.taken(id);
 }
 
+/// Asks for `doc`'s diagnostics (#652).
+/// `previous`: the last report's `resultId`, for an `unchanged` answer.
+pub fn askDiagnostics(c: *Client, doc: *const Doc, previous: ?[]const u8) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.diagnostic)) return null;
+    const id = c.next_id;
+    // Optional fields left out, not null.
+    var arena: std.heap.ArenaAllocator = .init(c.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var td: std.json.ObjectMap = .empty;
+    try td.put(a, "uri", .{ .string = doc.uri });
+    var params: std.json.ObjectMap = .empty;
+    try params.put(a, "textDocument", .{ .object = td });
+    if (c.caps.diagnostic_id_len > 0) try params.put(a, "identifier", .{ .string = c.caps.diagnostic_id_buf[0..c.caps.diagnostic_id_len] });
+    if (previous) |p| try params.put(a, "previousResultId", .{ .string = p });
+    try c.request(.diagnostic, std.json.Value{ .object = params });
+    return c.taken(id);
+}
+
+/// Most related documents read from one pulled report.
+pub const max_related = 64;
+
+/// A result id kept, at most (longer: not kept, the next ask is whole).
+pub const max_result_id = 256;
+
+/// A `DocumentDiagnosticReport` read: hostile shapes left out.
+fn pulledOf(arena: std.mem.Allocator, id: u64, result: std.json.Value) error{OutOfMemory}!Pulled {
+    const one = try reportOf(arena, result);
+    var out: Pulled = .{ .id = id, .full = one.full, .result_id = one.result_id, .items = one.items };
+    if (get(result, "relatedDocuments")) |rel| if (rel == .object) {
+        const list = try arena.alloc(Pulled.Related, @min(rel.object.count(), max_related));
+        var n: usize = 0;
+        var it = rel.object.iterator();
+        while (it.next()) |kv| {
+            if (n == list.len) break;
+            if (kv.value_ptr.* != .object or get(kv.value_ptr.*, "kind") == null) continue;
+            const r = try reportOf(arena, kv.value_ptr.*);
+            list[n] = .{ .uri = kv.key_ptr.*, .full = r.full, .result_id = r.result_id, .items = r.items };
+            n += 1;
+        }
+        out.related = list[0..n];
+    };
+    return out;
+}
+
+/// One report: `full` with `items`, else unchanged; its `resultId`.
+fn reportOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!Pulled.Related {
+    const kind = wholeString(v, "kind", 16) orelse "";
+    const rid = wholeString(v, "resultId", max_result_id);
+    if (!std.mem.eql(u8, kind, "full")) return .{ .uri = "", .result_id = rid };
+    const list = get(v, "items") orelse std.json.Value.null;
+    return .{ .uri = "", .full = true, .result_id = rid, .items = if (list == .array) try diagnosticsOf(arena, list.array.items) else &.{} };
+}
+
+/// Diagnostics read, at most `max_diagnostics`; one without a range
+/// left out.
+fn diagnosticsOf(arena: std.mem.Allocator, list: []const std.json.Value) error{OutOfMemory}![]const Diagnostic {
+    const items = try arena.alloc(Diagnostic, @min(list.len, max_diagnostics));
+    var n: usize = 0;
+    for (list[0..items.len]) |d| {
+        const range = rangeOf(get(d, "range") orelse continue) orelse continue;
+        const sev = get(d, "severity");
+        const message = get(d, "message");
+        const source = get(d, "source");
+        items[n] = .{
+            .range = range,
+            .severity = if (sev != null and sev.? == .integer and sev.?.integer >= 1 and sev.?.integer <= 4) @intCast(sev.?.integer) else 1,
+            .message = if (message != null and message.? == .string) message.?.string else "",
+            .source = if (source != null and source.? == .string) source.?.string else "",
+        };
+        n += 1;
+    }
+    return items[0..n];
+}
+
 /// Asks for `doc`'s code lenses (#570).
 pub fn askCodeLens(c: *Client, doc: *const Doc) error{OutOfMemory}!?u64 {
     if (!c.can(c.caps.code_lens)) return null;
@@ -1060,6 +1176,10 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             if (i != .integer and i != .string) return;
             try c.reply(i, null);
             return out.append(arena, .code_lens_refresh);
+        } else if (std.mem.eql(u8, m.string, "workspace/diagnostic/refresh")) {
+            if (i != .integer and i != .string) return;
+            try c.reply(i, null);
+            return out.append(arena, .diagnostic_refresh);
         } else if (std.mem.eql(u8, m.string, "workspace/applyEdit")) {
             if (i != .integer and i != .string) return;
             const edit = get(get(msg, "params") orelse .null, "edit") orelse .null;
@@ -1108,6 +1228,10 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .code_lens => try out.append(arena, .{ .code_lens = .{ .id = k } }),
             .code_lens_resolve => try out.append(arena, .{ .code_lens_resolved = .{ .id = k } }),
             .formatting, .range_formatting => try out.append(arena, .{ .formatted = .{ .id = k, .refused = why } }),
+            .diagnostic => {
+                const rt = get(get(err, "data") orelse .null, "retriggerRequest");
+                try out.append(arena, .{ .pulled = .{ .id = k, .refused = true, .retrigger = rt != null and rt.? == .bool and rt.?.bool } });
+            },
             .initialize, .shutdown => {},
         }
         return;
@@ -1159,6 +1283,7 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             const edits = if (result == .null) &[_]TextEdit{} else try textEditsOf(arena, result, &total);
             try out.append(arena, .{ .formatted = if (edits) |e| .{ .id = kind.key, .edits = e } else .{ .id = kind.key, .refused = "" } });
         },
+        .diagnostic => try out.append(arena, .{ .pulled = try pulledOf(arena, kind.key, result) }),
         .execute, .shutdown => {},
     }
 }
@@ -1214,22 +1339,7 @@ fn notified(c: *Client, arena: std.mem.Allocator, method: []const u8, params: ?s
         const version: ?i64 = if (get(p, "version")) |v| (if (v == .integer) v.integer else null) else null;
         const list = get(p, "diagnostics") orelse return;
         if (list != .array) return;
-        const items = try arena.alloc(Diagnostic, @min(list.array.items.len, max_diagnostics));
-        var n: usize = 0;
-        for (list.array.items[0..items.len]) |d| {
-            const range = rangeOf(get(d, "range") orelse continue) orelse continue;
-            const sev = get(d, "severity");
-            const message = get(d, "message");
-            const source = get(d, "source");
-            items[n] = .{
-                .range = range,
-                .severity = if (sev != null and sev.? == .integer and sev.?.integer >= 1 and sev.?.integer <= 4) @intCast(sev.?.integer) else 1,
-                .message = if (message != null and message.? == .string) message.?.string else "",
-                .source = if (source != null and source.? == .string) source.?.string else "",
-            };
-            n += 1;
-        }
-        return out.append(arena, .{ .diagnostics = .{ .uri = uri.string, .version = version, .items = items[0..n] } });
+        return out.append(arena, .{ .diagnostics = .{ .uri = uri.string, .version = version, .items = try diagnosticsOf(arena, list.array.items) } });
     }
     if (std.mem.eql(u8, method, "$/progress")) {
         const tok = get(p, "token") orelse return;
@@ -1337,6 +1447,13 @@ fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
     if (get(caps, "codeLensProvider")) |cl| if (cl == .object) {
         out.code_lens = true;
         if (get(cl, "resolveProvider")) |rp| out.code_lens_resolve = rp == .bool and rp.bool;
+    };
+    if (get(caps, "diagnosticProvider")) |dp| if (dp == .object) {
+        out.diagnostic = true;
+        if (wholeString(dp, "identifier", out.diagnostic_id_buf.len)) |ident| if (printable(ident)) {
+            @memcpy(out.diagnostic_id_buf[0..ident.len], ident);
+            out.diagnostic_id_len = @intCast(ident.len);
+        };
     };
     out.formatting = provided(get(caps, "documentFormattingProvider"));
     out.range_formatting = provided(get(caps, "documentRangeFormattingProvider"));
@@ -1718,6 +1835,7 @@ fn request(c: *Client, kind: Kind, params: anytype) error{OutOfMemory}!void {
         .code_lens_resolve => "codeLens/resolve",
         .formatting => "textDocument/formatting",
         .range_formatting => "textDocument/rangeFormatting",
+        .diagnostic => "textDocument/diagnostic",
         .shutdown => "shutdown",
     };
     if (@TypeOf(params) == @TypeOf(null))
@@ -2840,4 +2958,109 @@ test "code lens (#570): every prefix and byte flip of a reply reads without a cr
     try many.append(arena.allocator(), ']');
     const v = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), many.items, .{});
     try testing.expectEqual(max_code_lenses, (try lensesOf(arena.allocator(), v)).len);
+}
+
+test "pull diagnostics (#652): offered; asked with the previous result; full, unchanged and related reports read; a refusal and a retrigger heard" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project", null);
+    try r.pump();
+    const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    const offered = init_.object.get("params").?.object.get("capabilities").?.object;
+    const td = offered.get("textDocument").?.object.get("diagnostic").?.object;
+    try testing.expect(!td.get("dynamicRegistration").?.bool and td.get("relatedDocumentSupport").?.bool);
+    try testing.expect(offered.get("workspace").?.object.get("diagnostics").?.object.get("refreshSupport").?.bool);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"capabilities\":{{\"textDocumentSync\":2,\"diagnosticProvider\":{{\"identifier\":\"kotlin\",\"interFileDependencies\":true,\"workspaceDiagnostics\":false}}}}}}}}", .{init_.object.get("id").?.integer});
+    try testing.expect(r.c.caps.diagnostic);
+    var e = try @import("../Editor.zig").init(gpa, "fun a() {}\n");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a.kt"), .language = "kotlin" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    const id = (try r.c.askDiagnostics(&doc, null)).?;
+    try r.pump();
+    const asked = (try r.f.named(try r.f.received(), "textDocument/diagnostic"))[0].object.get("params").?.object;
+    try testing.expectEqualStrings("file:///p/a.kt", asked.get("textDocument").?.object.get("uri").?.string);
+    try testing.expectEqualStrings("kotlin", asked.get("identifier").?.string);
+    try testing.expect(asked.get("previousResultId") == null);
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"kind\":\"full\",\"resultId\":\"r1\",\"items\":[" ++
+        "{{\"range\":{{\"start\":{{\"line\":0,\"character\":4}},\"end\":{{\"line\":0,\"character\":5}}}},\"severity\":2,\"message\":\"unused\"}},{{\"message\":\"no range\"}}]," ++
+        "\"relatedDocuments\":{{\"file:///p/b.kt\":{{\"kind\":\"full\",\"items\":[{{\"range\":{{\"start\":{{\"line\":1,\"character\":0}},\"end\":{{\"line\":1,\"character\":1}}}},\"message\":\"b\"}}]}}," ++
+        "\"file:///p/c.kt\":{{\"kind\":\"unchanged\",\"resultId\":\"c1\"}},\"file:///p/d.kt\":7}}}}}}", .{id});
+    const got = r.heard.items[0].pulled;
+    try testing.expectEqual(id, got.id);
+    try testing.expect(got.full and !got.refused);
+    try testing.expectEqualStrings("r1", got.result_id.?);
+    try testing.expectEqual(1, got.items.len);
+    try testing.expectEqual(2, got.items[0].severity);
+    try testing.expectEqual(2, got.related.len);
+    try testing.expectEqualStrings("file:///p/b.kt", got.related[0].uri);
+    try testing.expect(got.related[0].full and got.related[0].items.len == 1);
+    try testing.expect(!got.related[1].full);
+    // Asked again with its result: unchanged.
+    const id2 = (try r.c.askDiagnostics(&doc, "r1")).?;
+    try r.pump();
+    const again = (try r.f.named(try r.f.received(), "textDocument/diagnostic"))[0].object.get("params").?.object;
+    try testing.expectEqualStrings("r1", again.get("previousResultId").?.string);
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"kind\":\"unchanged\",\"resultId\":\"r2\"}}}}", .{id2});
+    const un = r.heard.items[0].pulled;
+    try testing.expect(!un.full and !un.refused);
+    try testing.expectEqualStrings("r2", un.result_id.?);
+    // Refused, then cancelled by the server asking to be asked again.
+    const id3 = (try r.c.askDiagnostics(&doc, null)).?;
+    const id4 = (try r.c.askDiagnostics(&doc, null)).?;
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32603,\"message\":\"boom\"}}}}", .{id3});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32802,\"message\":\"later\",\"data\":{{\"retriggerRequest\":true}}}}}}", .{id4});
+    try testing.expect(r.heard.items[0].pulled.refused and !r.heard.items[0].pulled.retrigger);
+    try testing.expect(r.heard.items[1].pulled.refused and r.heard.items[1].pulled.retrigger);
+}
+
+test "pull diagnostics (#652): not asked of a server without the capability; workspace/diagnostic/refresh answered null and heard" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready(incremental);
+    _ = try r.f.received();
+    var doc: Doc = .{ .uri = try testing.allocator.dupe(u8, "file:///p/a.kt"), .language = "kotlin" };
+    defer doc.deinit(testing.allocator);
+    try testing.expectEqual(null, try r.c.askDiagnostics(&doc, null));
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"workspace/diagnostic/refresh\"}}", .{});
+    const msgs = try r.f.received();
+    try testing.expectEqual(5, msgs[0].object.get("id").?.integer);
+    try testing.expectEqual(std.json.Value.null, msgs[0].object.get("result").?);
+    try testing.expectEqual(Heard.diagnostic_refresh, r.heard.items[0]);
+}
+
+test "pull diagnostics (#652): every prefix and byte flip of a report reads without a crash, within max_diagnostics and max_related" {
+    const recorded = "{\"kind\":\"full\",\"resultId\":\"r\",\"items\":[{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":2}},\"message\":\"m\",\"severity\":1}],\"relatedDocuments\":{\"file:///b\":{\"kind\":\"unchanged\",\"resultId\":\"x\"}}}";
+    var buf: [recorded.len]u8 = undefined;
+    for (0..recorded.len * 2) |k| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        @memcpy(&buf, recorded);
+        const text = if (k < recorded.len) recorded[0..k] else blk: {
+            buf[k - recorded.len] ^= 0x5a;
+            break :blk &buf;
+        };
+        const v = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch continue;
+        _ = try pulledOf(a, 1, v);
+    }
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var many: std.ArrayList(u8) = .empty;
+    try many.appendSlice(a, "{\"kind\":\"full\",\"items\":[],\"relatedDocuments\":{");
+    for (0..max_related + 5) |k| try many.print(a, "{s}\"file:///{d}\":{{\"kind\":\"full\",\"items\":[]}}", .{ if (k == 0) "" else ",", k });
+    try many.appendSlice(a, "}}");
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, a, many.items, .{});
+    try testing.expectEqual(max_related, (try pulledOf(a, 1, v)).related.len);
 }

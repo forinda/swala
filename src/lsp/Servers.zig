@@ -2072,13 +2072,48 @@ fn sync(s: *Servers, sv: *Server, doc: *Document) error{OutOfMemory}!void {
         }
         try sv.client.didOpen(&e.lsp, b);
         e.disk = doc.disk;
-        return;
+        return pull(sv, e);
     }
     try sv.client.didChange(&e.lsp, b);
     if (!std.meta.eql(e.disk, doc.disk)) {
         e.disk = doc.disk;
         try sv.client.didSave(&e.lsp);
     }
+    try pull(sv, e);
+}
+
+/// Pulled diagnostics (#652): `e`'s asked for the text the server has,
+/// once; an ask for an older text cancelled.
+fn pull(sv: *Server, e: *Entry) error{OutOfMemory}!void {
+    if (!sv.client.caps.diagnostic) return;
+    const d = &e.lsp;
+    if (d.pulled == d.version) return;
+    if (d.pull_id) |old| try sv.client.cancel(old);
+    d.pull_id = try sv.client.askDiagnostics(d, d.pull_result);
+    d.pulled = d.version;
+}
+
+/// A pulled report (#652) for the ask still waiting: a full one's
+/// items as the file's diagnostics (as a publish's: the same source, so
+/// a server that also pushes isn't shown twice), unchanged keeping them;
+/// one for a text changed since dropped, asked again by `pull`.
+fn pulled(s: *Servers, sv: *Server, arena: std.mem.Allocator, p: Client.Pulled) error{OutOfMemory}!void {
+    const e = for (sv.docs.items) |*e| {
+        if (e.lsp.pull_id == p.id) break e;
+    } else return;
+    const d = &e.lsp;
+    d.pull_id = null;
+    if (p.refused) {
+        if (p.retrigger) d.pulled = -1;
+        return;
+    }
+    if (d.pull_result) |old| s.gpa.free(old);
+    d.pull_result = null;
+    if (d.pulled != d.version) return;
+    if (p.result_id) |rid| d.pull_result = try s.gpa.dupe(u8, rid);
+    if (p.full) try diagnose(sv, arena, d.uri, d.version, p.items);
+    // Other files' full reports, in the text they have.
+    for (p.related) |r| if (r.full) try diagnose(sv, arena, r.uri, null, r.items);
 }
 
 /// The most schemas fetched at once for the servers (#505).
@@ -2362,6 +2397,10 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
     switch (h) {
         .ready => {},
         .code_lens_refresh => s.lens_for = null,
+        .pulled => |p| try s.pulled(sv, f.arena, p),
+        .diagnostic_refresh => for (sv.docs.items) |*e| {
+            e.lsp.pulled = -1;
+        },
         .code_lens => |cl| {
             const asked = s.lens orelse return;
             if (asked.server != sv or asked.id != cl.id) return;
@@ -5534,4 +5573,97 @@ test "code lens (#570): a server's death clears its lenses; a closed file's go w
     try r.s.askCodeLens(&o.doc); // the new one asked
     try r.frame(0);
     try testing.expectEqual(2, r.count("textDocument/codeLens"));
+}
+
+const caps_652 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"diagnosticProvider\":{\"interFileDependencies\":true,\"workspaceDiagnostics\":false}}}";
+
+test "pull diagnostics (#652): asked once per text sent, a newer text cancelling the older; full replaces, unchanged keeps; a late answer dropped; refresh and retrigger ask again; related files decorated" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err; // the refusal is logged on purpose
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    const o = try r.open("a.zig", "const a = 1\n");
+    const other = try r.open("b.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps_652);
+    try r.frame(0);
+    try testing.expectEqual(2, r.count("textDocument/diagnostic")); // one per file, once
+    var a_uri: []const u8 = "";
+    var b_uri: []const u8 = "";
+    var a_id: i64 = 0;
+    for (r.log()) |m| {
+        const method = m.object.get("method") orelse continue;
+        if (!std.mem.eql(u8, method.string, "textDocument/diagnostic")) continue;
+        const uri = m.object.get("params").?.object.get("textDocument").?.object.get("uri").?.string;
+        if (std.mem.endsWith(u8, uri, "/a.zig")) {
+            a_uri = uri;
+            a_id = m.object.get("id").?.integer;
+        } else b_uri = uri;
+    }
+    // An edit before the answer: the old ask cancelled, a new one sent.
+    try o.doc.editor.run(0, .{ .insert = .{ .text = "// x\n" } });
+    try r.frame(0);
+    try testing.expectEqual(3, r.count("textDocument/diagnostic"));
+    try testing.expectEqual(a_id, (try r.last("$/cancelRequest")).object.get("params").?.object.get("id").?.integer);
+    // The cancelled ask's answer, late: dropped.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"kind\":\"full\",\"items\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"message\":\"old\"}}]}}}}", .{a_id});
+    try testing.expectEqual(0, only(&o.doc.editor.decorations, "lsp:zig").len);
+    // The newer one's full report, with a related file's.
+    const id2 = try idOf(&r, "textDocument/diagnostic");
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"kind\":\"full\",\"resultId\":\"r1\",\"items\":[{{\"range\":{{\"start\":{{\"line\":1,\"character\":10}},\"end\":{{\"line\":1,\"character\":11}}}},\"severity\":1,\"message\":\"expected ';'\"}}]," ++
+        "\"relatedDocuments\":{{\"{s}\":{{\"kind\":\"full\",\"items\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"severity\":2,\"message\":\"b\"}}]}}}}}}}}", .{ id2, b_uri });
+    var items = only(&o.doc.editor.decorations, "lsp:zig");
+    try testing.expectEqual(1, items.len);
+    try testing.expectEqual(5 + 10, items[0].start);
+    try testing.expectEqualStrings("expected ';'", items[0].message);
+    try testing.expectEqual(1, only(&other.doc.editor.decorations, "lsp:zig").len);
+    // Nothing new to send: not asked again.
+    try r.frame(0);
+    try testing.expectEqual(3, r.count("textDocument/diagnostic"));
+    // A refresh asks the open files again, with the last result.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"workspace/diagnostic/refresh\"}}", .{});
+    try r.frame(0);
+    try testing.expectEqual(5, r.count("textDocument/diagnostic"));
+    var a_again: i64 = 0;
+    for (r.log()) |m| {
+        const method = m.object.get("method") orelse continue;
+        if (!std.mem.eql(u8, method.string, "textDocument/diagnostic")) continue;
+        const p = m.object.get("params").?.object;
+        if (std.mem.eql(u8, p.get("textDocument").?.object.get("uri").?.string, a_uri)) {
+            a_again = m.object.get("id").?.integer;
+            if (a_again > id2) try testing.expectEqualStrings("r1", p.get("previousResultId").?.string);
+        }
+    }
+    // Unchanged: kept.
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"kind\":\"unchanged\",\"resultId\":\"r2\"}}}}", .{a_again});
+    items = only(&o.doc.editor.decorations, "lsp:zig");
+    try testing.expectEqual(1, items.len);
+    // A refusal keeps them and isn't asked again; a retrigger is.
+    try o.doc.editor.run(0, .{ .insert = .{ .text = "y" } });
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32603,\"message\":\"boom\"}}}}", .{try idOf(&r, "textDocument/diagnostic")});
+    try testing.expectEqual(1, only(&o.doc.editor.decorations, "lsp:zig").len);
+    const before = r.count("textDocument/diagnostic");
+    try r.frame(0);
+    try testing.expectEqual(before, r.count("textDocument/diagnostic"));
+    try o.doc.editor.run(0, .{ .insert = .{ .text = "z" } });
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32802,\"message\":\"busy\",\"data\":{{\"retriggerRequest\":true}}}}}}", .{try idOf(&r, "textDocument/diagnostic")});
+    try r.frame(0);
+    try testing.expectEqual(before + 2, r.count("textDocument/diagnostic"));
+}
+
+test "pull diagnostics (#652): a server without the capability isn't asked" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    _ = try r.open("a.zig", "x\n");
+    try r.frame(0);
+    try r.answerInit(caps);
+    try r.frame(0);
+    try testing.expectEqual(0, r.count("textDocument/diagnostic"));
 }
