@@ -432,3 +432,42 @@ test "hot exit (#330 review): a backup made before a save isn't kept after it" {
     try h.frame();
     try std.testing.expect(h.view.backups.of(o.serial) == null or h.view.backups.of(o.serial).?.n != 9);
 }
+
+test "hot exit (#637 review): a file outside the folder comes back held from auto save, one inside doesn't" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try withStore(&h, &p);
+    defer p.deinit();
+    var out = std.testing.tmpDir(.{});
+    defer out.cleanup();
+    try out.dir.writeFile(std.testing.io, .{ .sub_path = "rc", .data = "safe\n" });
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const rc = ob[0..try out.dir.realPathFile(std.testing.io, "rc", &ob)];
+    try std.testing.expect(try h.view.openFile(rc));
+    try h.frame();
+    try typeText(&h, "x");
+    var b: [512]u8 = undefined;
+    try std.testing.expect(try h.view.openFile(try abs(&b, &h, "a.txt")));
+    try h.frame();
+    try typeText(&h, "y");
+    h.askClose();
+    try h.frame();
+    h.view.show(&h.editor, null, null) catch {};
+
+    var h2: Harness = undefined;
+    try h2.init("");
+    defer h2.deinit();
+    var p2: ProjectFixture = undefined;
+    try secondRun(&h2, &p2, &h);
+    defer p2.deinit();
+    defer h2.view.show(&h2.editor, null, null) catch {};
+    var seen: usize = 0;
+    for (h2.view.files.?.list.items) |o| {
+        if (!o.doc.modified()) continue;
+        seen += 1;
+        try std.testing.expectEqual(std.mem.eql(u8, o.doc.target, rc), o.auto_hold);
+    }
+    try std.testing.expectEqual(2, seen);
+}
