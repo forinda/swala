@@ -188,3 +188,37 @@ test "runnables (#571): a file with unsaved edits saved before it runs" {
     const disk = try r.p.tmp.dir.readFileAlloc(std.testing.io, "main.zig", r.arena.allocator(), .limited(1 << 16));
     try std.testing.expect(std.mem.startsWith(u8, disk, "// x\n"));
 }
+
+test "runnables (#571 review): a file outside the folder runs only when its own folder is trusted, the folder open trusted or not; Run Last after a folder switch runs nothing of the old folder's" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(false);
+    defer r.deinit();
+    try r.trust();
+    try r.onMain();
+    _ = try r.run(Buffer.local, "run_without_debugging", "{}");
+    try std.testing.expect(r.h.view.terminals.want_run != null);
+    r.h.view.terminals.keepRun(.runner, null);
+    const first = try std.testing.allocator.dupe(u8, r.h.view.project.root);
+    defer std.testing.allocator.free(first);
+    // Another folder, not trusted: the old folder's run isn't kept.
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var ob: [std.fs.max_path_bytes]u8 = undefined;
+    const other_root = ob[0..try other.dir.realPathFile(std.testing.io, ".", &ob)];
+    try r.h.view.setProject(null, other_root);
+    _ = try r.run(Buffer.local, "run_last", "{}");
+    try std.testing.expect(r.said("Nothing run yet"));
+    try std.testing.expectEqual(null, r.h.view.terminals.want_run);
+    // That folder trusted, a file outside it (the first folder's, not
+    // trusted now) shown: refused.
+    try r.h.view.trust.set(std.testing.allocator, first, false);
+    try r.h.view.trust.set(std.testing.allocator, other_root, true);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expect(try r.h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/main.zig", .{first})));
+    try r.h.frame();
+    try r.onMain();
+    _ = try r.run(Buffer.local, "run_without_debugging", "{}");
+    try std.testing.expect(r.said("Trust"));
+    try std.testing.expectEqual(null, r.h.view.terminals.want_run);
+}

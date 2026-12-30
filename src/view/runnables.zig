@@ -146,20 +146,41 @@ pub fn press(v: *View, lens: lenses.Lens) error{OutOfMemory}!?[]const u8 {
     return null;
 }
 
-/// Why a run can't start here, else null.
-fn refusal(v: *View) ?[]const u8 {
+/// Why a run can't start here, else null: the folder open must be
+/// trusted, and so must `file`'s own folder once its links are resolved
+/// (#571 review: a file opened from elsewhere isn't the folder's code).
+fn refusal(v: *View, file: ?[]const u8) ?[]const u8 {
     if (builtin.os.tag != .linux) return "Running isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet.";
     if (!v.hasProject()) return "Open the file's folder and trust it to run it.";
-    if (!v.trust.trusts(v.project.root)) return "Trust this folder to run its code (Trust Folder).";
+    const trust_why = "Trust this folder to run its code (Trust Folder).";
+    if (!v.trust.trusts(v.project.root)) return trust_why;
+    const path = file orelse return null;
+    const fs = v.files orelse return trust_why;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = std.Io.Dir.cwd().realPathFile(fs.io, path, &buf) catch return trust_why;
+    const dir = std.fs.path.dirname(buf[0..n]) orelse return trust_why;
+    if (!v.trust.trusts(dir)) return "Trust the file's folder to run it (it isn't the folder open).";
     return null;
+}
+
+/// The folder switched (`setProject`): its runs and a run waiting
+/// dropped, so Run Last never runs another folder's (#571 review).
+pub fn forget(v: *View) void {
+    if (v.runs) |s| {
+        s.deinit(v.editor.gpa);
+        v.editor.gpa.destroy(s);
+        v.runs = null;
+    }
+    v.terminals.keepRun(.runner, null);
 }
 
 /// Runs (or debugs) the shown file's runnable `tag`/`symbol`: its
 /// configuration's arguments if it was run before.
 pub fn run(v: *View, tag: []const u8, symbol: []const u8, debug: bool) error{OutOfMemory}!void {
-    if (refusal(v)) |why| return v.say(.info, "{s}", .{why});
+    if (refusal(v, null)) |why| return v.say(.info, "{s}", .{why});
     const doc = v.document orelse return;
     const file = bp_view.shownPath(v) orelse return v.say(.info, "Save the file first.", .{});
+    if (refusal(v, file)) |why| return v.say(.info, "{s}", .{why});
     if (doc.modified() and !v.saveDoc(doc)) return;
     const got = runs.runnerFor(enabledPlugins(v), tag) orelse return v.say(.info, "No plugin runs {s} now.", .{tag});
     const s = try of(v);
@@ -174,7 +195,7 @@ pub fn run(v: *View, tag: []const u8, symbol: []const u8, debug: bool) error{Out
 
 /// Starts `cfg` with its runner.
 fn start(v: *View, cfg: *runs.Config, debug: bool) error{OutOfMemory}!void {
-    if (refusal(v)) |why| return v.say(.info, "{s}", .{why});
+    if (refusal(v, cfg.file)) |why| return v.say(.info, "{s}", .{why});
     const got = runs.runnerFor(enabledPlugins(v), cfg.tag) orelse return v.say(.info, "No plugin runs {s} now.", .{cfg.tag});
     var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
     defer arena.deinit();

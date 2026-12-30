@@ -1346,6 +1346,8 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
         gpa.free(c);
         v.file_menu.clip = null;
     }
+    // Runs are the old folder's too (#571 review).
+    @import("runnables.zig").forget(v);
     // A session is the old folder's: ended, so another folder's
     // breakpoints never go to its program (#325 review).
     if (v.debugging) |d| {
