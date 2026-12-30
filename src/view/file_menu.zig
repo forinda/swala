@@ -33,6 +33,7 @@ pub const Item = enum {
     new_window,
     find_in_folder,
     open_changes,
+    file_history,
     mention,
     cut,
     copy,
@@ -52,6 +53,7 @@ pub const Item = enum {
             .new_window => "open_folder_in_new_window",
             .find_in_folder => "find_in_folder",
             .open_changes => "open_changes",
+            .file_history => "show_file_history",
             .mention => "mention_in_composer",
             .cut => "cut_file",
             .copy => "copy_file",
@@ -72,6 +74,7 @@ pub const Item = enum {
             .new_window => "Open in New Window",
             .find_in_folder => "Find in Folder…",
             .open_changes => "Open Changes",
+            .file_history => "Show File History",
             .mention => "Mention in Composer",
             .cut => "Cut",
             .copy => "Copy",
@@ -85,7 +88,7 @@ pub const Item = enum {
 };
 
 /// The menu's rows: items, null a separator.
-pub const layout = [_]?Item{ .new_file, .new_folder, null, .reveal, .terminal, .new_window, .find_in_folder, null, .open_changes, .mention, null, .cut, .copy, .paste, null, .copy_path, .copy_relative_path, null, .rename, .delete };
+pub const layout = [_]?Item{ .new_file, .new_folder, null, .reveal, .terminal, .new_window, .find_in_folder, null, .open_changes, .file_history, .mention, null, .cut, .copy, .paste, null, .copy_path, .copy_relative_path, null, .rename, .delete };
 
 /// Where a menu was opened: what's off there.
 pub const Where = enum { explorer, tab };
@@ -417,6 +420,11 @@ pub fn run(v: *View, item: Item, t: Target) !?[]const u8 {
             const path = try abs(v, gpa, t.rel);
             defer gpa.free(path);
             if (try v.openFile(path)) v.diff_view.open(null);
+        },
+        .file_history => {
+            const path = try abs(v, gpa, t.rel);
+            defer gpa.free(path);
+            try @import("file_history.zig").show(v, path);
         },
         .mention => try @import("composer.zig").mentionPath(v, t.rel),
         .cut, .copy => {

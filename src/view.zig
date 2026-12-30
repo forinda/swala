@@ -81,7 +81,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets, move_view, move_view_place, tasks, line_history };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets, move_view, move_view_place, tasks, line_history, file_history };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -618,6 +618,8 @@ pub const View = struct {
     blame_annotations: bool = false,
     /// `show_line_history`'s read and its palette (#577).
     line_history: ?*@import("view/line_history.zig").State = null,
+    /// `show_file_history`'s read, the revision shown (#578).
+    file_history: ?*@import("view/file_history.zig").State = null,
     /// The Run and Debug view in the side bar (#326).
     debug_shown: bool = false,
     /// The view shown once this run, at the first session's start.
@@ -1803,6 +1805,10 @@ pub const View = struct {
         }
         if (v.line_history) |s| {
             s.deinit();
+            v.editor.gpa.destroy(s);
+        }
+        if (v.file_history) |s| {
+            s.deinit(v.editor.gpa);
             v.editor.gpa.destroy(s);
         }
         @import("view/composer.zig").deinit(v);

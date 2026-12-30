@@ -200,6 +200,14 @@ none), newest first, as `git log -L` does from HEAD, merges included; one chosen
 HEAD have no history and are left out. Both read on a thread, a newer ask cancelling the older. Agents read the last
 history with `line_history`.
 
+Git: Show File History (`show_file_history`; the explorer's and tabs' menus, the text's menu) lists the commits that
+changed a file, or anything under a folder, newest first, as `git log -- <path>` does from HEAD (renames aren't
+followed). A file's commit opens as a diff of that commit's change to it; Alt+PageDown and Alt+PageUp
+(`older_revision`, `newer_revision`) step to the older and newer ones while it shows, Git: Compare Revision with
+Working File puts that version beside your text, and Git: Restore This Revision puts its text in the file once you
+say yes (one undo step, not saved). A folder's commit opens in Review Changes. The git lens's "N authors" opens the
+file's history too. Agents read the last history with `file_history`.
+
 ## Selection commands
 
 Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression

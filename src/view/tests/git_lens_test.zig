@@ -102,6 +102,9 @@ test "git lens (#576): above each symbol its latest change and how many wrote it
     // The authors, by their share of S's three lines.
     try testing.expect(try @import("../code_lens.zig").runRef(&r.view, try refOn(&r, 0, 1)) == null);
     try testing.expectEqualStrings("Written by Ada (67%), Bob (33%).", r.view.notice.text());
+    // And the file's history listed (#578).
+    try testing.expect(r.view.palette_open and r.view.palette_mode == .file_history);
+    r.view.palette_open = false;
     try testing.expect(try @import("../code_lens.zig").runRef(&r.view, try refOn(&r, 1, 0)) == null);
     try testing.expect(r.view.review.shown and r.view.review.stash.?.commit);
 }

@@ -39,6 +39,8 @@ const entries = [_]?Entry{
     null,
     .{ .label = "Stage Change", .action = .stage_change },
     .{ .label = "Roll Back Change", .action = .revert_change },
+    .{ .label = "Show Line History", .action = .show_line_history },
+    .{ .label = "Show File History", .action = .show_file_history },
 };
 
 /// The menu over `area`, the text's part of the window (`text_id` its

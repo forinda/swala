@@ -65,6 +65,15 @@ pub const commands = [_]Spec{
         .in_fields = true,
     },
     .{
+        .name = "show_file_history",
+        .title = "Git: Show File History",
+        .description = "List the commits that changed a file or folder, newest first, as git log -- <path> gives them from HEAD; one chosen opens its change (a folder's: the commit in Review Changes). `path` else the explorer's selected row while it has the keys, else the file shown.",
+        .args = spec.schema(struct { path: []const u8 = "" }),
+        .run = fileItem,
+        .who = .anyone,
+        .in_fields = true,
+    },
+    .{
         .name = "mention_in_composer",
         .title = "Mention in Composer",
         .description = "The file or folder put in the composer's message as an @-mention, the composer shown: `path` else the explorer's selected row while it has the keys, else the file shown.",
