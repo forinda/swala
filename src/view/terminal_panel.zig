@@ -38,6 +38,7 @@
 /// terminal doesn't run.
 const posix_fds = @import("builtin").os.tag != .windows;
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 
 fn menuSrc() std.builtin.SourceLocation {
@@ -652,7 +653,8 @@ pub const Terminals = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 log.warn("{s}: no terminal: {t}", .{ sh, e });
-                p.failed = "The terminal couldn't start its shell.";
+                // #615: no pty there yet (ConPTY is the upgrade).
+                p.failed = if (builtin.os.tag != .linux) "The terminal isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet." else "The terminal couldn't start its shell.";
                 gpa.free(name);
                 gpa.destroy(t);
                 screen.destroy();

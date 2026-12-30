@@ -25,6 +25,8 @@ const std = @import("std");
 const env_probe = @import("../env_probe.zig");
 const tool_path = @import("../tool_path.zig");
 const builtin = @import("builtin");
+/// Where swala runs without a piece yet (#615), in its words.
+pub const not_here = if (builtin.os.tag == .windows) "on Windows" else "on this system";
 /// zui watches fds here, handles on Windows (z-ui#1064), where language
 /// servers don't run.
 const posix_fds = builtin.os.tag != .windows;
@@ -69,6 +71,8 @@ completion: Completion = .{},
 /// A message for the window (`View.say`), set by `poll`, taken by the
 /// view: no server, no definition found.
 notice: ?Notice = null,
+/// Whether "language servers aren't on Windows yet" was said (#615).
+said_unsupported: bool = false,
 /// Room for a notice's text made here.
 notice_buf: [512]u8 = undefined,
 /// Where a definition reply goes: the view opens `path` and selects.
@@ -1614,6 +1618,11 @@ fn start(s: *Servers, sv: *Server) void {
     // zui's `Sources.spawn` (forinda/z-ui#633) is Linux only too.
     if (builtin.os.tag != .linux) {
         log.info("{s}: language servers run on Linux only for now", .{sv.language});
+        // #615: said once a run, not only logged.
+        if (!s.said_unsupported) {
+            s.said_unsupported = true;
+            s.notice = .{ .severity = .info, .text = "Language servers aren't " ++ not_here ++ " yet: files open without them." };
+        }
         sv.gave_up = true;
         return;
     }

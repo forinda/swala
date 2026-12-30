@@ -17,6 +17,7 @@
 //! https://specifications.freedesktop.org/basedir-spec/latest/
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 
 /// One folder settings are read from: `path` names it in messages.
@@ -86,7 +87,8 @@ fn pathsAndKinds(buf: []u8, places: Places, out: *[max_layers][]const u8, kinds:
         .{ nonEmpty(places.xdg_data_dirs) orelse "/usr/local/share:/usr/share", .shipped },
     }) |list| {
         // The first listed is the most important.
-        var it = std.mem.splitScalar(u8, list[0], ':');
+        // `;` on Windows (#615), where `C:\` holds a colon.
+        var it = std.mem.splitScalar(u8, list[0], std.fs.path.delimiter);
         while (it.next()) |dir| {
             if (!std.fs.path.isAbsolute(dir)) continue;
             const before = n;
@@ -97,6 +99,35 @@ fn pathsAndKinds(buf: []u8, places: Places, out: *[max_layers][]const u8, kinds:
     std.mem.reverse([]const u8, out[0..n]);
     std.mem.reverse(Kind, kinds[0..n]);
     return out[0..n];
+}
+
+/// #615: on Windows, XDG's variables swala reads its folders by, filled
+/// in `env` where unset from Windows' own: config and data in
+/// `%APPDATA%`, state and cache in `%LOCALAPPDATA%`, the machine's in
+/// `%PROGRAMDATA%`, the shipped layer in `<exe_dir>\share`, `HOME` from
+/// `%USERPROFILE%`. Every reader of them then works unchanged.
+// ponytail: XDG's names standing for Windows' folders; native lookups
+// (SHGetKnownFolderPath) when macOS's come too.
+pub fn windowsPlaces(env: *std.process.Environ.Map, exe_dir: []const u8) error{OutOfMemory}!void {
+    for ([_][2][]const u8{
+        .{ "XDG_CONFIG_HOME", "APPDATA" },
+        .{ "XDG_DATA_HOME", "APPDATA" },
+        .{ "XDG_STATE_HOME", "LOCALAPPDATA" },
+        .{ "XDG_CACHE_HOME", "LOCALAPPDATA" },
+        .{ "XDG_CONFIG_DIRS", "PROGRAMDATA" },
+        .{ "HOME", "USERPROFILE" },
+    }) |p| if (env.get(p[0]) == null) if (env.get(p[1])) |v| if (v.len > 0) {
+        // `v` points into the map: copied before a put can move it.
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (v.len > buf.len) continue;
+        @memcpy(buf[0..v.len], v);
+        try env.put(p[0], buf[0..v.len]);
+    };
+    if (env.get("XDG_DATA_DIRS") == null and exe_dir.len > 0) {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const share = std.fmt.bufPrint(&buf, "{s}\\share", .{std.mem.trimEnd(u8, exe_dir, "\\/")}) catch return;
+        try env.put("XDG_DATA_DIRS", share);
+    }
 }
 
 fn nonEmpty(v: ?[]const u8) ?[]const u8 {
@@ -196,6 +227,45 @@ test "paths: shipped, then the machine's, then the user's; each list from its en
         .xdg_data_dirs = "/a:/b",
         .xdg_config_dirs = "/m1:/m2",
     });
+}
+
+test "paths (#615): lists split on the system's delimiter, drive letters kept whole" {
+    const d = std.fs.path.delimiter;
+    if (builtin.os.tag == .windows) {
+        try expectPaths(&.{ "C:\\b/swala", "C:\\a/swala", "C:\\m/swala", "C:\\c/swala" }, .{
+            .xdg_config_home = "C:\\c",
+            .xdg_data_dirs = "C:\\a" ++ [_]u8{d} ++ "C:\\b",
+            .xdg_config_dirs = "C:\\m",
+        });
+    } else try expectPaths(&.{ "/b/swala", "/a/swala", "/m/swala", "/c/swala" }, .{
+        .xdg_config_home = "/c",
+        .xdg_data_dirs = "/a" ++ [_]u8{d} ++ "/b",
+        .xdg_config_dirs = "/m",
+    });
+}
+
+test "windowsPlaces (#615): XDG's unset variables from Windows' folders, swala's shipped beside the exe; set ones kept" {
+    var m: std.process.Environ.Map = .init(testing.allocator);
+    defer m.deinit();
+    try m.put("APPDATA", "C:\\Users\\u\\AppData\\Roaming");
+    try m.put("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local");
+    try m.put("PROGRAMDATA", "C:\\ProgramData");
+    try m.put("USERPROFILE", "C:\\Users\\u");
+    try m.put("XDG_CACHE_HOME", "D:\\cache");
+    try windowsPlaces(&m, "C:\\swala");
+    try testing.expectEqualStrings("C:\\Users\\u\\AppData\\Roaming", m.get("XDG_CONFIG_HOME").?);
+    try testing.expectEqualStrings("C:\\Users\\u\\AppData\\Roaming", m.get("XDG_DATA_HOME").?);
+    try testing.expectEqualStrings("C:\\Users\\u\\AppData\\Local", m.get("XDG_STATE_HOME").?);
+    try testing.expectEqualStrings("D:\\cache", m.get("XDG_CACHE_HOME").?);
+    try testing.expectEqualStrings("C:\\ProgramData", m.get("XDG_CONFIG_DIRS").?);
+    try testing.expectEqualStrings("C:\\swala\\share", m.get("XDG_DATA_DIRS").?);
+    try testing.expectEqualStrings("C:\\Users\\u", m.get("HOME").?);
+    // None of Windows' folders set: nothing made up.
+    var e: std.process.Environ.Map = .init(testing.allocator);
+    defer e.deinit();
+    try windowsPlaces(&e, "C:\\swala");
+    try testing.expectEqual(null, e.get("XDG_CONFIG_HOME"));
+    try testing.expectEqual(null, e.get("HOME"));
 }
 
 test "paths: relative entries ignored, empty lists the defaults, no home no user layer" {

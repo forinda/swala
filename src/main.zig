@@ -375,6 +375,12 @@ pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const env = init.environ_map;
+    // #615: swala's folders on Windows, as XDG's variables (`layers`).
+    if (builtin.os.tag == .windows) {
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const n = std.process.executableDirPath(io, &dir_buf) catch 0;
+        try layersMod.windowsPlaces(env, dir_buf[0..n]);
+    }
     // Every system's arguments as UTF-8 (Windows hands over one UTF-16
     // command line, `args.vector` isn't argv there).
     const argv = try argvOf(init.arena.allocator(), init.minimal.args);
@@ -624,7 +630,9 @@ pub fn main(init: std.process.Init) !u8 {
         // run that grammar).
         return 1;
     };
-    window.setComposeEnv(.{
+    // XCompose's dead keys and compose sequences: Wayland's and X11's
+    // (Windows composes in its own input method).
+    if (builtin.os.tag == .linux) window.setComposeEnv(.{
         .xcomposefile = env.get("XCOMPOSEFILE"),
         .xdg_config_home = env.get("XDG_CONFIG_HOME"),
         .home = env.get("HOME"),
@@ -653,17 +661,24 @@ pub fn main(init: std.process.Init) !u8 {
     }
     defer window.close();
     // Desktops show the desktop entry's name and icon for the window.
-    window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
-    // Started by a launcher (StartupNotify): its token brings the window
-    // to the front (xdg-activation), else the desktop may only say "ready".
-    if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
-    window.setLimits(.{ .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
+    // ponytail: on Windows no app id, activation token or minimum height:
+    // zui's Win32 window has none of the three (Windows groups windows by
+    // the exe); a zui issue for its setLimits when a short window matters.
+    if (builtin.os.tag == .linux) {
+        window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
+        // Started by a launcher (StartupNotify): its token brings the window
+        // to the front (xdg-activation), else the desktop may only say "ready".
+        if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
+        window.setLimits(.{ .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
+    }
     s.phases.mark(io, .window);
     // Screen readers (Orca) read the window when the accessibility bus
     // is there (zui's AT-SPI bridge; none: logged at info).
-    var a11y = try zui.atspi.Bridge.open(gpa, env, "swala");
+    // ponytail: none on Windows: zui's Ui has no UI Automation bridge yet
+    // (forinda/z-ui#331).
+    var a11y: ?zui.atspi.Bridge = if (builtin.os.tag == .linux) try zui.atspi.Bridge.open(gpa, env, "swala") else null;
     defer if (a11y) |*b| b.deinit();
-    ui.accessibility = if (a11y) |*b| b else null;
+    if (builtin.os.tag == .linux) ui.accessibility = if (a11y) |*b| b else null;
     // The desktop's settings (portals): high contrast (the window's
     // colors; the syntax colors stay the theme's: #55),
     // reduced motion, caret blink, double-click time. The theme stays
@@ -679,7 +694,8 @@ pub fn main(init: std.process.Init) !u8 {
     try ui.connectDesktop(env);
     // Built with -Ddebug-server: tests and agents drive swala over a socket.
     var debug: zui.DebugServer = undefined;
-    if (build_options.debug_server) {
+    // ponytail: Linux only (its socket in XDG_RUNTIME_DIR by pid).
+    if (build_options.debug_server and builtin.os.tag == .linux) {
         var debug_path: [108]u8 = undefined;
         const dir = env.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDir;
         const p = try std.fmt.bufPrint(&debug_path, "{s}/swala-{d}.sock", .{ dir, std.os.linux.getpid() });
@@ -3261,6 +3277,8 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
 const WindowDiagnostics = if (@hasDecl(zui.Window, "Diagnostics")) zui.Window.Diagnostics else struct {};
 
 fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.process.Environ.Map, diag: WindowDiagnostics) !void {
+    // #615: Windows' window has no session or socket to name.
+    if (builtin.os.tag == .windows) return w.print("swala: cannot open a window: {t}.\n", .{err});
     const runtime_dir = env.get("XDG_RUNTIME_DIR");
     const display = env.get("WAYLAND_DISPLAY");
     var buf: [108]u8 = undefined;

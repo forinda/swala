@@ -248,13 +248,14 @@ pub fn buildTabs(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect) !bool {
 }
 
 /// The only file is the view's stand-in (#411), or an untitled one nobody
-/// typed in under a page tab: there only because the view always has a
-/// document, so the strip leaves it out.
+/// typed in under the page shown: there only because the view always has
+/// a document, so the strip leaves it out. Shown itself (Ctrl+N from the
+/// Welcome tab, #615), it's a file with its tab.
 fn placeholder(v: *const View) bool {
     if (v.tabs.items.len != 1) return false;
     const o = v.tabs.items[0];
     if (o.stand_in) return true;
-    if (!(v.welcome or v.about or v.settings_tab or v.plugin_tab)) return false;
+    if (!v.pageShown()) return false;
     return o.doc.isUntitled() and !o.doc.modified();
 }
 
