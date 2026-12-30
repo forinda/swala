@@ -186,3 +186,40 @@ test "tasks (#574): an untrusted folder runs no task, said; agents can't run tas
     for ([_][]const u8{ "run_task", "run_build_task", "rerun_last_task", "terminate_task" }) |name|
         try std.testing.expectError(error.NotAllowed, r.run(agent, name, "{}"));
 }
+
+test "tasks (#574 review): a shell task's ${file} reaches the shell quoted: a file named $(…) runs nothing" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    const name = "a;$(touch pwned).txt";
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "x\n" });
+    try r.open(name);
+    try tasks_view.runTask(&r.h.view, .{ .label = "echo", .command = "echo ${file}" }, null);
+    try r.settle(false);
+    const n = r.last().?.term.?;
+    for (0..600) |_| {
+        try r.h.frame();
+        if (r.h.view.terminals.byNumber(n).?.ended) break;
+        std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    try std.testing.expect(r.h.view.terminals.byNumber(n).?.ended);
+    try std.testing.expectError(error.FileNotFound, r.p.tmp.dir.statFile(std.testing.io, "pwned", .{}));
+}
+
+test "tasks (#574 review): a task naming the shown file needs that file's folder trusted too" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    try other.dir.writeFile(std.testing.io, .{ .sub_path = "x.sh", .data = "echo hi\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try other.dir.realPathFile(std.testing.io, ".", &buf)];
+    try std.testing.expect(try r.h.view.openFile(try std.fmt.allocPrint(r.arena.allocator(), "{s}/x.sh", .{dir})));
+    try r.h.frame();
+    try tasks_view.runTask(&r.h.view, .{ .label = "run it", .kind = .process, .command = "sh", .args = &.{"${file}"} }, null);
+    try std.testing.expectEqual(null, r.last());
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Trust the file's folder") != null);
+}

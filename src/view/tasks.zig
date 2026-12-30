@@ -128,7 +128,16 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     const vars: launch.Vars = .{ .root = v.project.root, .file = bp_view.shownPath(v) };
     var why: []const u8 = "";
     const said = "Task {s} can't run: {s}";
-    const command = launch.fillArg(a, t.command, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
+    // A task naming the shown file runs it: that file's folder must be
+    // trusted too (#574 review), as a run's.
+    if (usesFile(t)) if (runnables.refusal(v, vars.file)) |w| {
+        arena.deinit();
+        return v.say(.info, "{s}", .{w});
+    };
+    // A shell task's command goes to /bin/sh: each variable's value
+    // quoted for it (`run_file.fill`), so a file named `$(…)` is a name
+    // (#574 review). A process task's isn't read by a shell.
+    const command = (if (t.kind == .shell) @import("run_file.zig").fill(a, t.command, &map, vars, &why) else launch.fillArg(a, t.command, &map, vars, &why)) catch |e| return fail(v, &arena, e, said, t.label, why);
     const args = try a.alloc([]const u8, t.args.len);
     for (t.args, args) |x, *y| y.* = launch.fillArg(a, x, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
     const cwd = if (dir) |d| d else if (t.cwd) |c| launch.fillArg(a, c, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why) else v.project.root;
@@ -172,6 +181,14 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     for (t.env, kept_env) |x, *y| y.* = .{ .name = try a.dupe(u8, x.name), .value = try a.dupe(u8, x.value) };
     kept.env = kept_env;
     s.task = .{ .arena = arena, .task = kept, .cwd = try a.dupe(u8, cwd), .token = s.token };
+}
+
+/// Whether a task names the shown file (`${file}`, `${fileDirname}`…).
+fn usesFile(t: tasks.Task) bool {
+    if (std.mem.indexOf(u8, t.command, "${file") != null) return true;
+    for (t.args) |x| if (std.mem.indexOf(u8, x, "${file") != null) return true;
+    if (t.cwd) |c| if (std.mem.indexOf(u8, c, "${file") != null) return true;
+    return false;
 }
 
 fn dupeAll(a: std.mem.Allocator, xs: []const []const u8) ![]const []const u8 {
