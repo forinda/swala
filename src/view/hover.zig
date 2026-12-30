@@ -526,6 +526,10 @@ pub fn unglue(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const
 /// taken it off; a line starting with closers at its opener's depth.
 // ponytail: brackets inside comments and template strings are counted;
 // a language's own indenter when a hover needs it.
+/// The deepest a put-right fence is indented, in levels (#631 review:
+/// output linear in the text).
+const max_indent = 16;
+
 fn flushHeld(a: std.mem.Allocator, out: *std.ArrayList(u8), started: *bool, held: []const []const u8) !void {
     const flat = for (held) |l| {
         if (l.len > 0 and (l[0] == ' ' or l[0] == '\t')) break false;
@@ -544,7 +548,7 @@ fn flushHeld(a: std.mem.Allocator, out: *std.ArrayList(u8), started: *bool, held
         var k: usize = 0;
         // Closers starting the line first: the line sits at what's left.
         while (k < l.len and std.mem.indexOfScalar(u8, "})]", l[k]) != null) : (k += 1) close(&levels, &opened);
-        if (l.len > 0) try out.appendNTimes(a, ' ', 2 * levels.items.len);
+        if (l.len > 0) try out.appendNTimes(a, ' ', 2 * @as(usize, @min(levels.items.len, max_indent)));
         try out.appendSlice(a, l);
         while (k < l.len) : (k += 1) {
             const c = l[k];
@@ -635,4 +639,16 @@ test "unglue (#631): typescript-language-server's @example split at a decorator 
         "```\nfoo ```js\n```",
         "*@returns* — the `x`",
     }) |kept| try std.testing.expectEqualStrings(kept, try unglue(a, kept));
+}
+
+test "unglue (#631 review): indentation stays linear in the text, however deep the brackets" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(a, "*@example* — ```ts\n");
+    for (0..20_000) |_| try text.appendSlice(a, "(\n");
+    try text.appendSlice(a, "```");
+    const out = try unglue(a, text.items);
+    try std.testing.expect(out.len <= text.items.len + 20_000 * 2 * max_indent + 64);
 }
