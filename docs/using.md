@@ -240,6 +240,10 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   workspace's (`#`), asking the server again as you type. View › Outline shows the file's symbols in the side bar.
 - **Inlay hints** (types, parameter names) the server offers for the lines shown are drawn muted after their line's
   end, not between characters yet; the `inlay_hints` setting (`false`) turns them off.
+- **Code lenses** the server offers ("Run test", "3 references") show as a row of muted labels above their line; a
+  press runs one through the server, and a reference count opens Find References there. Show Code Lens Actions (in the
+  palette) lists the caret line's lenses in a menu, for the keyboard. A lens the server fills in later shows once it's
+  in view; one it can't run is said in its words. The `code_lens` setting (`false`) turns them off.
 - **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
   language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
   as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the

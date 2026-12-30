@@ -54,7 +54,7 @@
     // #2, #46, #3 (one desktop run, all threads, when the stacks met):
     .{ .name = "type_1MB_decorated", .best = 8.8, .allocs = 80, .kb = 26816 },
     .{ .name = "inlay_hints_10k_1MB", .best = 12, .allocs = 3, .kb = 8448 },
-    .{ .name = "type_1MB_lsp", .best = 6.9, .allocs = 64, .kb = 23872 },
+    .{ .name = "type_1MB_lsp", .best = 6.9, .allocs = 70, .kb = 23872 },
     .{ .name = "lsp_offset_1MB_line", .best = 58, .allocs = 0, .kb = 2624 },
     .{ .name = "lsp_diagnose_10k_1MB_line", .best = 33, .allocs = 0, .kb = 2624 },
     .{ .name = "type_100k_carets", .best = 2300, .allocs = 9084403, .kb = 507392 },

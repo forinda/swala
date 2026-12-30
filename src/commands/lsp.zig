@@ -12,6 +12,7 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const lsp_info = @import("../view/lsp_info.zig");
 const formatting = @import("../view/formatting.zig");
+const code_lens = @import("../view/code_lens.zig");
 
 pub const commands = [_]Spec{
     .{
@@ -60,6 +61,32 @@ pub const commands = [_]Spec{
         .run = simple(View.codeActions),
         .edits_text = true,
         .keys = &.{"ctrl+period"},
+    },
+    .{
+        .name = "show_code_lens_actions",
+        .title = "Show Code Lens Actions",
+        .description = "List the code lenses on the caret's line (the language server's Run, Debug, references) in a menu at the caret; one chosen runs. None on the line: said.",
+        .run = simple(code_lens.showActions),
+        // The menu takes the keys: an agent's could take them mid-typing
+        // (#570 review); agents list and run lenses with the others.
+        .who = .person,
+        .edits_text = true,
+    },
+    .{
+        .name = "run_code_lens",
+        .title = null,
+        .description = "Run the code lens `index` (from 0) on line `line` (from 1) of the file shown, as code_lenses lists them: its command goes to the language server (gopls's and rust-analyzer's run tests), a reference count opens Find References. A trusted folder's only for agents.",
+        .args = spec.schema(struct { line: u32, index: u32 }),
+        .run = runCodeLens,
+        .who = .trusted_folder,
+        .action = false,
+    },
+    .{
+        .name = "code_lenses",
+        .title = null,
+        .description = "The file shown's code lenses as JSON: [{line, index, title, source, resolved}] by line, line from 1, index within its line (run_code_lens's); a title empty while the server hasn't filled it in.",
+        .run = codeLenses,
+        .action = false,
     },
     .{
         .name = "trigger_signature_help",
@@ -120,6 +147,20 @@ pub const commands = [_]Spec{
         .opens_palette = true,
     },
 };
+
+fn runCodeLens(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 2) return error.BadArguments;
+    const line = c.args.get("line") orelse return error.BadArguments;
+    const index = c.args.get("index") orelse return error.BadArguments;
+    if (line != .integer or line.integer < 1 or index != .integer or index.integer < 0) return error.BadArguments;
+    const why = try code_lens.runAt(v, @intCast(line.integer), @intCast(index.integer)) orelse return null;
+    return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .done = false, .why = why }, .{})});
+}
+
+fn codeLenses(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return try code_lens.json(v, c.arena);
+}
 
 /// Formatting: its edit in the asker's undo history.
 fn formatDocument(v: *View, c: Call) Error!?[]const u8 {

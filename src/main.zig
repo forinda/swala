@@ -3040,8 +3040,9 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // and the keys moved between splits (#585); reloading from disk,
     // which drops the person's edits (#567); the two side bars' toggles,
     // which may show a terminal (#497); Save As and Close Folder, which
-    // ask the person (#636).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2 + 2, gated);
+    // ask the person (#636); running a code lens, which runs code, and
+    // its menu, which takes the keys (#570).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2 + 2 + 2, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -3508,6 +3509,7 @@ test {
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");
     _ = @import("decorations.zig");
+    _ = @import("lenses.zig");
     _ = @import("breakpoints.zig");
     _ = @import("debug/launch.zig");
     _ = @import("debug/Session.zig");

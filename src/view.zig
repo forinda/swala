@@ -586,6 +586,12 @@ pub const View = struct {
     /// The file whose editor had the keys last frame, by serial (#637:
     /// `on_focus_change` saves it when that changes).
     auto_focus: ?u64 = null,
+    /// Code lenses (#570): the rows at or above the top line last frame (the top
+    /// line kept in place when rows come and go above it), and the
+    /// menu of a line's lenses (its line start) while open.
+    lens_top: struct { editor: usize = 0, rows: usize = 0 } = .{},
+    lens_menu_open: bool = false,
+    lens_menu_at: usize = 0,
     /// The window was asked to close with changes unsaved: the "Save
     /// Changes?" dialog shows (#60).
     close_dialog: bool = false,
@@ -796,11 +802,30 @@ pub const View = struct {
         /// pixels after line `gap_after`, the lines below moved down.
         gap_after: ?usize = null,
         gap_h: f64 = 0,
+        /// The lines with a code lens row above them (#570), sorted:
+        /// each a line high, moving its line and those below down.
+        lens_lines: []const u32 = &.{},
 
-        /// Line `line`'s top below line 0's (pixels), past the gap.
+        /// Line `line`'s top below line 0's (pixels), past the gap and
+        /// the lens rows over it (its own too).
         pub fn below(g: Geometry, line: usize) f64 {
             const gap = if (g.gap_after) |a| (if (line > a) g.gap_h else 0) else 0;
-            return @as(f64, @floatFromInt(line)) * g.line_h + gap;
+            return @as(f64, @floatFromInt(line + g.lensRows(line))) * g.line_h + gap;
+        }
+
+        /// How many lens rows are at or above line `line` (#570).
+        pub fn lensRows(g: Geometry, line: usize) usize {
+            return std.sort.upperBound(u32, g.lens_lines, line, struct {
+                fn order(l: usize, x: u32) std.math.Order {
+                    return std.math.order(l, x);
+                }
+            }.order);
+        }
+
+        /// Whether line `line` has a lens row above it.
+        pub fn hasLens(g: Geometry, line: usize) bool {
+            const n = g.lensRows(line);
+            return n > 0 and g.lens_lines[n - 1] == line;
         }
 
         /// Line `line`'s top, scrolled (pixels).
@@ -812,6 +837,18 @@ pub const View = struct {
         /// above it), within `count` lines.
         pub fn lineAt(g: Geometry, dy: f64, count: usize) usize {
             if (count == 0 or !(g.line_h > 0)) return 0;
+            if (g.lens_lines.len > 0) {
+                // The last line whose row (its lens row on top) starts at
+                // or above `dy`: a binary search, rows not one height.
+                var lo: usize = 0;
+                var hi: usize = count - 1;
+                while (lo < hi) {
+                    const mid = lo + (hi - lo + 1) / 2;
+                    const top = g.below(mid) - (if (g.hasLens(mid)) g.line_h else 0);
+                    if (top <= dy) lo = mid else hi = mid - 1;
+                }
+                return lo;
+            }
             var d = dy;
             if (g.gap_after) |a| {
                 const gap_top = @as(f64, @floatFromInt(a + 1)) * g.line_h;
@@ -979,6 +1016,8 @@ pub const View = struct {
         const text = &editor.buffer.text;
         v.widest = if (text.len() <= measured) try lines.widest(editor.gpa, text) else 0;
         v.editor = editor;
+        // The old editor's lens rows may go with it (#570 review).
+        v.geometry.lens_lines = editor.lenses.rows.items;
         v.document = document;
         v.syntax = colors;
         v.lines = .init(text);
@@ -2395,6 +2434,7 @@ test {
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/auto_save_test.zig");
+    _ = @import("view/tests/code_lens_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");

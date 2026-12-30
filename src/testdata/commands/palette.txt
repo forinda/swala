@@ -153,6 +153,7 @@ select_ui_font	Preferences: Interface Font
 show_about	About swala
 show_accessibility_help	Show Accessibility Help
 show_change	Show Change Against HEAD
+show_code_lens_actions	Show Code Lens Actions
 show_hover	Show Hover
 show_plugins	View: Show Plugins
 show_release_notes	What's New

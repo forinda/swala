@@ -117,6 +117,7 @@ select_ui_font
 show_about
 show_accessibility_help
 show_change
+show_code_lens_actions
 show_hover
 show_plugins
 show_release_notes
