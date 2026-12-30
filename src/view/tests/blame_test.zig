@@ -181,3 +181,87 @@ test "blame (#575): a file HEAD doesn't have is all not committed; a binary one 
     try r.settle();
     try std.testing.expect(try r.line(0) == null);
 }
+
+fn cmd(r: *Rig, name: []const u8, args: []const u8) !?[]const u8 {
+    const a = r.arena.allocator();
+    return commands.run(&r.h.view, a, Buffer.local, name, try std.json.parseFromSliceLeaky(std.json.Value, a, args, .{}));
+}
+
+fn countButtons(r: *Rig, label: []const u8) usize {
+    var n: usize = 0;
+    for (r.h.ui.semantics) |node| {
+        if (node.role == .button and std.mem.eql(u8, node.label, label)) n += 1;
+    }
+    return n;
+}
+
+test "blame annotations (#577): each line's author and age left of the numbers, a commit's run named once; a click opens its commit" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    try std.testing.expectEqual(0, countButtons(&r, "Ada · 3 days ago"));
+    _ = try cmd(&r, "toggle_blame_annotations", "{}");
+    try r.h.frame();
+    try r.h.frame();
+    // Lines 1 and 3 are Ada's, apart: each named; line 2 Bob's.
+    try std.testing.expectEqual(2, countButtons(&r, "Ada · 3 days ago"));
+    try std.testing.expectEqual(1, countButtons(&r, "Bob · 2 days ago"));
+    r.h.clickNode(.button, "Bob · 2 days ago");
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.review.shown and r.h.view.review.stash.?.commit);
+    // Two typed lines are ours, one run: named once.
+    r.h.view.review.shown = false;
+    try r.h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try r.h.view.run(.{ .insert = .{ .text = "x\ny\n" } });
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expectEqual(1, countButtons(&r, "You · not committed"));
+    _ = try cmd(&r, "toggle_blame_annotations", "{}");
+    try r.h.frame();
+    try std.testing.expectEqual(0, countButtons(&r, "Bob · 2 days ago"));
+}
+
+fn history(r: *Rig, from: usize, to: usize) ![]const u8 {
+    const b = &r.h.view.editor.buffer;
+    try r.h.view.run(.{ .select = .{ .tail = b.text.lineStart(from).?, .head = b.text.lineStart(to).? + 1 } });
+    _ = try cmd(r, "show_line_history", "{}");
+    var n: usize = 0;
+    while (r.h.view.line_history.?.job != null) : (n += 1) {
+        if (n > 20000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        try r.h.frame();
+    }
+    try r.h.frame();
+    return (try cmd(r, "line_history", "{}")).?;
+}
+
+test "line history (#577): the commits that changed the selected lines, newest first, in the palette; one chosen opens its changes" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const two = try history(&r, 1, 1);
+    try std.testing.expect(std.mem.indexOf(u8, two, "\"of\":\"a.txt, lines 2 to 2\"") != null);
+    const bob = std.mem.indexOf(u8, two, "\"author\":\"Bob\"") orelse return error.TestNoBob;
+    const ada = std.mem.indexOf(u8, two, "\"author\":\"Ada\"") orelse return error.TestNoAda;
+    try std.testing.expect(bob < ada);
+    try std.testing.expect(r.h.view.palette_open and r.h.view.palette_mode == .line_history);
+    _ = nodeOf(&r.h.ui, .list_item, "second") orelse {};
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.review.shown and r.h.view.review.stash.?.commit);
+    // Line 3 only Ada's.
+    const three = try history(&r, 2, 2);
+    try std.testing.expect(std.mem.indexOf(u8, three, "\"author\":\"Bob\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, three, "\"author\":\"Ada\"") != null);
+    // A line typed since HEAD has none.
+    try r.h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    try r.h.view.run(.{ .insert = .{ .text = "new\n" } });
+    try r.h.frame();
+    try r.h.view.run(.{ .select = .{ .tail = 0, .head = 0 } });
+    _ = try cmd(&r, "show_line_history", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "aren't committed yet") != null);
+}

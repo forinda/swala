@@ -734,6 +734,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     // The find bar is over the active group only (#609).
     _ = try l.node(window, .{ .width = .grow, .height = .fixed(if (v.drawing_other) 0 else v.find_bar.shown) });
     const body = try l.node(window, .{ .width = .grow, .height = .grow });
+    // Blame annotations (#577), left of the line numbers.
+    const annot = try l.node(body, .{ .width = .fixed(@import("blame_gutter.zig").width(v, digit)), .height = .grow });
     const gutter = try l.node(body, .{ .width = .fixed(gutter_w), .height = .grow });
     const text = try l.node(body, .{ .width = .grow, .height = .grow });
     if (v.bottomHeight() > 0) _ = try l.node(window, .{ .width = .grow, .height = .fixed(v.bottomHeight()) });
@@ -985,6 +987,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             f.focus(click_id);
         }
     }
+    if (known) try @import("blame_gutter.zig").draw(v, f, l.rect(annot), range.first, range.end, line0, line_h, size);
     try scroll.begin(f, text_view);
     // Each line is read to its end or up to the last visible column
     // (`Lines.text`), so short lines cost their length.

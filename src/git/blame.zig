@@ -110,7 +110,7 @@ pub fn blobAt(repo: *Repo, gpa: std.mem.Allocator, tree: Oid, rel: []const u8) E
     return null;
 }
 
-fn readKind(repo: *Repo, gpa: std.mem.Allocator, oid: Oid, kind: object.Kind) Error!object.Object {
+pub fn readKind(repo: *Repo, gpa: std.mem.Allocator, oid: Oid, kind: object.Kind) Error!object.Object {
     const o = (repo.read(gpa, oid) catch return error.Unreadable) orelse return error.Unreadable;
     if (o.kind != kind) {
         o.deinit(gpa);
@@ -283,7 +283,7 @@ fn enqueue(gpa: std.mem.Allocator, repo: *Repo, suspects: *std.ArrayList(Suspect
     s.queued = true;
 }
 
-fn commitTime(data: []const u8) i64 {
+pub fn commitTime(data: []const u8) i64 {
     return object.Commit.time(data) orelse 0;
 }
 
@@ -295,7 +295,7 @@ pub fn lineCount(text: []const u8) usize {
 }
 
 /// A commit's author line and message, in `a`.
-fn infoOf(a: std.mem.Allocator, oid: Oid, data: []const u8, boundary: bool) error{OutOfMemory}!Commit {
+pub fn infoOf(a: std.mem.Allocator, oid: Oid, data: []const u8, boundary: bool) error{OutOfMemory}!Commit {
     var c: Commit = .{ .oid = oid, .boundary = boundary };
     const head_end = std.mem.indexOf(u8, data, "\n\n") orelse data.len;
     var it = std.mem.splitScalar(u8, data[0..head_end], '\n');

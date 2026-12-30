@@ -192,6 +192,14 @@ first opens that commit's changes in Review Changes; the second says who wrote w
 worked out again when the blame, the symbols or the text change (the symbols are asked again once you stop typing),
 and follow the `code_lens` setting too.
 
+Git: Toggle Blame Annotations (`toggle_blame_annotations`) adds a column left of the line numbers naming each line's
+author and how long ago ("Ada · 3 days ago"), the lines of one commit grouped (the first named, the rest a bar), each
+bar shaded by its commit's age among the file's (newer warmer); a click on a name opens that commit's changes.
+Git: Show Line History (`show_line_history`) lists the commits that changed the selected lines (the caret's line with
+none), newest first, as `git log -L` does from HEAD, merges included; one chosen opens its changes. Lines typed since
+HEAD have no history and are left out. Both read on a thread, a newer ask cancelling the older. Agents read the last
+history with `line_history`.
+
 ## Selection commands
 
 Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression

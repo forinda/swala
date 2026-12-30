@@ -129,6 +129,7 @@ show_accessibility_help
 show_change
 show_code_lens_actions
 show_hover
+show_line_history
 show_plugins
 show_release_notes
 show_stash
@@ -158,6 +159,7 @@ switch_worktree
 sync
 terminate_task
 toggle_activity_bar
+toggle_blame_annotations
 toggle_breakpoint
 toggle_composer
 toggle_conceal
