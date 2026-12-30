@@ -192,12 +192,25 @@ pub fn retryFailed(v: *View) void {
     if (v.notice.retry) v.notice.revealed = false;
 }
 
-/// What a failure is remembered by: the program (or Node) and its pin.
+/// The runtime a server waiting for one wants (#604).
+fn kindOf(sv: *const Servers.Server) runtime.Kind {
+    return sv.runtime orelse .node;
+}
+
+fn ownRuntime(servers: *const Servers, k: runtime.Kind) ?@import("../lsp/download.zig").Download {
+    return switch (k) {
+        .node => servers.node_download,
+        .java => servers.java_download,
+    };
+}
+
+/// What a failure is remembered by: the program (or its runtime) and its pin.
 fn keyOf(servers: *const Servers, sv: *const Servers.Server) u64 {
     var h = std.hash.Wyhash.init(0);
     if (sv.wants_runtime) {
-        h.update("node");
-        if (servers.node_download) |d| h.update(&d.sha256);
+        const k = sv.runtime orelse .node;
+        h.update(@tagName(k));
+        if (ownRuntime(servers, k)) |d| h.update(&d.sha256);
     } else {
         h.update(ownOf(sv));
         // The whole install, its packages' pins too (#606 review).
@@ -216,7 +229,7 @@ pub fn progress(v: *View, f: *zui.Ui.Frame, buf: []u8) ?[]const u8 {
     const servers = v.servers orelse return null;
     if (!byItself(v, servers)) return null;
     const sv = s.server orelse return null;
-    const name = if (sv.wants_runtime) "Node.js" else nameOf(sv);
+    const name = if (sv.wants_runtime) kindOf(sv).title() else nameOf(sv);
     if (s.step == .version or (s.id != null and s.step == .catalog)) return std.fmt.bufPrint(buf, "Asking which {s} fits…", .{name}) catch null;
     const id = s.id orelse return null;
     var w: std.Io.Writer = .fixed(buf);
@@ -244,7 +257,7 @@ pub fn cancel(v: *View, f: anytype) void {
 fn sayFailed(v: *View, servers: *const Servers, sv: *const Servers.Server) void {
     const s = &v.server_download;
     s.remember(keyOf(servers, sv));
-    const name = if (sv.wants_runtime) "Node.js" else nameOf(sv);
+    const name = if (sv.wants_runtime) kindOf(sv).title() else nameOf(sv);
     log.warn("{s}: not downloaded: {s}", .{ name, s.why() });
     // Asked for: what it leaves, not a warning.
     if (std.mem.eql(u8, s.why(), "cancelled"))
@@ -275,10 +288,18 @@ const Target = struct {
 };
 
 fn targetOf(s: *const State, servers: *const Servers, sv: *const Servers.Server, buf: []u8) ?Target {
-    if (sv.wants_runtime) return .{
-        .bin = runtime.nodeBin(buf, servers.runtimes orelse return null) catch return null,
-        .name = "node",
-        .dl = servers.node_download orelse return null,
+    if (sv.wants_runtime) return switch (kindOf(sv)) {
+        .node => .{
+            .bin = runtime.nodeBin(buf, servers.runtimes orelse return null) catch return null,
+            .name = "node",
+            .dl = servers.node_download orelse return null,
+        },
+        // #604: `<runtimes>/java-<version>/java`, a link into `java.pkg/`.
+        .java => .{
+            .bin = runtime.javaDir(buf, servers.runtimes orelse return null) catch return null,
+            .name = "java",
+            .dl = servers.java_download orelse return null,
+        },
     };
     const dl = s.downloadOf(sv);
     // Never a folder that isn't an install's home (#606 review): a
@@ -367,7 +388,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         return 0;
     };
     const dl = t.dl;
-    const name = if (sv.wants_runtime) "Node.js" else t.name;
+    const name = if (sv.wants_runtime) kindOf(sv).title() else t.name;
     var w: std.Io.Writer = .fixed(&s.text_buf);
     var actions: [2]zui.Action = undefined;
     var n_actions: usize = 2;
@@ -391,7 +412,8 @@ pub fn build(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect) !f32 {
         actions = .{ .{ .name = "download", .label = "Try Again" }, .{ .name = "later", .label = "Not Now" } };
         severity = .@"error";
     } else if (sv.wants_runtime) {
-        w.print("{s} needs Node.js {s} or later, which isn't installed. Download Node.js {s} ({d:.1} MB)?", .{ nameOf(sv), runtime.min_text, runtime.node_version, @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
+        const k = kindOf(sv);
+        w.print("{s} needs {s} {s} or later, which isn't installed. Download {s} {s} ({d:.1} MB)?", .{ nameOf(sv), k.title(), k.minText(), k.title(), k.ownVersion(), @as(f64, @floatFromInt(dl.size)) / 1e6 }) catch {};
         actions = .{ .{ .name = "download", .label = "Download" }, .{ .name = "later", .label = "Not Now" } };
     } else if (sv.wants_update and !sv.wants_download) {
         var size = dl.size;
@@ -710,9 +732,9 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
         // mounted noexec, a build for another libc) said apart.
         if (sv.wants_runtime) {
             if (servers.runtimeInstalled())
-                v.say(.info, "Node.js {s} is installed; {s} is running.", .{ runtime.node_version, nameOf(sv) })
+                v.say(.info, "{s} {s} is installed; {s} is running.", .{ kindOf(sv).title(), kindOf(sv).ownVersion(), nameOf(sv) })
             else {
-                v.say(.warning, "Node.js {s} is installed, but {s} didn't start; the log says why.", .{ runtime.node_version, nameOf(sv) });
+                v.say(.warning, "{s} {s} is installed, but {s} didn't start; the log says why.", .{ kindOf(sv).title(), kindOf(sv).ownVersion(), nameOf(sv) });
                 // Not downloaded again by itself (#599 review).
                 s.remember(keyOf(servers, sv));
                 Servers.decline(sv);

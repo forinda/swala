@@ -38,6 +38,7 @@
 /// terminal doesn't run.
 const posix_fds = @import("builtin").os.tag != .windows;
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 
 fn menuSrc() std.builtin.SourceLocation {
@@ -137,7 +138,8 @@ pub const Term = struct {
 };
 
 /// Who asked for a program in a terminal (`openRunFor`).
-pub const Owner = enum { debugger, agent };
+/// `runner`: Run on an entry point (#571).
+pub const Owner = enum { debugger, agent, runner };
 
 /// The most an agent's terminal keeps of its output (#516).
 pub const max_capture = 1 << 20;
@@ -222,7 +224,7 @@ pub const Terminals = struct {
     /// `openRunFor`), in its own arena, opened by the next build; what
     /// came of it, for `takeRun`, by who asked.
     want_run: ?struct { token: u64, owner: Owner = .debugger, profile: Profile, arena: std.heap.ArenaAllocator, capture: ?usize = null } = null,
-    ran: [2]?Ran = .{ null, null },
+    ran: [3]?Ran = .{ null, null, null },
     /// Agents' terminals' output and exits (#516), by `Capture.id`.
     captures: std.ArrayList(*Capture) = .empty,
     next_capture: u32 = 1,
@@ -557,6 +559,20 @@ pub const Terminals = struct {
         gpa.destroy(c);
     }
 
+    /// A capture let go of, its tab kept open (#573: a test run's output
+    /// read once it ended).
+    pub fn dropCapture(p: *Terminals, id: u32) void {
+        const gpa = p.gpa orelse return;
+        const c = p.captureOf(id) orelse return;
+        if (p.termOf(c)) |i| p.list.items[i].capture = null;
+        for (p.captures.items, 0..) |x, i| if (x == c) {
+            _ = p.captures.orderedRemove(i);
+            break;
+        };
+        c.text.deinit(gpa);
+        gpa.destroy(c);
+    }
+
     /// An agent's terminal shown in the dock, if its tab is open.
     pub fn showCapture(p: *Terminals, id: u32) bool {
         const c = p.captureOf(id) orelse return false;
@@ -652,7 +668,8 @@ pub const Terminals = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 log.warn("{s}: no terminal: {t}", .{ sh, e });
-                p.failed = "The terminal couldn't start its shell.";
+                // #615: no pty there yet (ConPTY is the upgrade).
+                p.failed = if (builtin.os.tag != .linux) "The terminal isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet." else "The terminal couldn't start its shell.";
                 gpa.free(name);
                 gpa.destroy(t);
                 screen.destroy();
@@ -806,13 +823,35 @@ pub const Terminals = struct {
     /// `bytes` for the shown terminal's shell, the view back at the
     /// bottom.
     pub fn send(p: *Terminals, bytes: []const u8) void {
-        const t = p.current() orelse return;
-        if (t.ended) return;
-        if (t.input.items.len + bytes.len > max_input) return;
-        t.input.appendSlice(p.gpa.?, bytes) catch return;
+        _ = p.sendTerm(p.current() orelse return, bytes);
+    }
+
+    /// The terminal numbered `n` (`Term.number`, never reused), if open.
+    pub fn byNumber(p: *Terminals, n: u32) ?*Term {
+        for (p.list.items) |t| if (t.number == n) return t;
+        return null;
+    }
+
+    /// The number of the terminal running process `pid`, if open.
+    pub fn numberOfPid(p: *Terminals, pid: i32) ?u32 {
+        for (p.list.items) |t| if (t.pty.pid == pid) return t.number;
+        return null;
+    }
+
+    /// `bytes` for terminal `n`'s program (#572: Run Selection's REPL);
+    /// false when it's gone or ended, or its input is full.
+    pub fn sendTo(p: *Terminals, n: u32, bytes: []const u8) bool {
+        return p.sendTerm(p.byNumber(n) orelse return false, bytes);
+    }
+
+    fn sendTerm(p: *Terminals, t: *Term, bytes: []const u8) bool {
+        if (t.ended) return false;
+        if (t.input.items.len + bytes.len > max_input) return false;
+        t.input.appendSlice(p.gpa.?, bytes) catch return false;
         t.screen.scrollToBottom();
         // What a command line echoes isn't announced; what Enter brings is.
         t.echo_until = if (std.mem.indexOfAny(u8, bytes, "\r\n") != null) 0 else p.now + echo_ms;
+        return true;
     }
 
     /// The next terminal (or the previous), wrapping.

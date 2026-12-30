@@ -82,6 +82,9 @@ pub const Limits = struct {
     unpacked: u64 = max_unpacked,
     /// Its files and folders.
     entries: usize = max_entries,
+    /// Links (symbolic and hard) passed over, never written (#604: a
+    /// JRE's `legal/` license copies); false: refused.
+    skip_links: bool = false,
 };
 
 /// A language server's package (an npm tarball, #359): a download as
@@ -205,6 +208,7 @@ fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8, limits: Lim
         const entry_kind: @FieldType(Entry, "kind") = switch (kind) {
             '0', 0 => .file,
             '5' => .dir,
+            '1', '2' => if (limits.skip_links) continue else return error.Unsupported,
             else => return error.Unsupported,
         };
         if (out.items.len == limits.entries) return error.TooLarge;
@@ -666,4 +670,20 @@ test "plugin archive (#379 review): npm's names with @ (scoped packages, pyright
     defer gpa.free(gz);
     var a = try readWith(gpa, gz, server_limits);
     defer a.deinit(gpa);
+}
+
+test "links (#604): passed over when the limits say, never written; refused otherwise" {
+    const entries = [_]TestEntry{
+        .{ .name = "jre/", .kind = '5', .mode = 0o755 },
+        .{ .name = "jre/bin/java", .data = "elf", .mode = 0o755 },
+        .{ .name = "jre/legal/a/LICENSE", .kind = '2' },
+        .{ .name = "jre/legal/b/LICENSE", .kind = '1' },
+    };
+    const gz = try testArchive(testing.allocator, &entries);
+    defer testing.allocator.free(gz);
+    try testing.expectError(error.Unsupported, read(testing.allocator, gz));
+    var a = try readWith(testing.allocator, gz, .{ .skip_links = true });
+    defer a.deinit(testing.allocator);
+    try testing.expectEqual(1, a.entries.len);
+    try testing.expectEqualStrings("bin/java", a.entries[0].path);
 }

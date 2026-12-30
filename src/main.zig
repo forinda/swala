@@ -375,6 +375,12 @@ pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
     const env = init.environ_map;
+    // #615: swala's folders on Windows, as XDG's variables (`layers`).
+    if (builtin.os.tag == .windows) {
+        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const n = std.process.executableDirPath(io, &dir_buf) catch 0;
+        try layersMod.windowsPlaces(env, dir_buf[0..n]);
+    }
     // Every system's arguments as UTF-8 (Windows hands over one UTF-16
     // command line, `args.vector` isn't argv there).
     const argv = try argvOf(init.arena.allocator(), init.minimal.args);
@@ -510,8 +516,9 @@ pub fn main(init: std.process.Init) !u8 {
     // folder (the working one with none); per-file roots (the nearest
     // build file) would be better.
     const cwd_root = if (std.Io.Dir.cwd().realPathFile(io, if (path) |p| std.fs.path.dirname(p) orelse "." else ".", &root_buf)) |n| root_buf[0..n] else |_| "/";
-    // No arguments: the last folder opened, if it's still there (#138).
-    const last: ?[]const u8 = if (args.len < 2 and !fresh) for (view.recent.items()) |*e| {
+    // No arguments: the last folder opened, if it's still there (#138),
+    // unless Close Folder closed it (#636).
+    const last: ?[]const u8 = if (args.len < 2 and !fresh and !view.recent.closed) for (view.recent.items()) |*e| {
         if (e.kind != .folder) continue;
         std.Io.Dir.cwd().access(io, e.path(), .{}) catch continue;
         break try gpa.dupe(u8, e.path());
@@ -624,7 +631,9 @@ pub fn main(init: std.process.Init) !u8 {
         // run that grammar).
         return 1;
     };
-    window.setComposeEnv(.{
+    // XCompose's dead keys and compose sequences: Wayland's and X11's
+    // (Windows composes in its own input method).
+    if (builtin.os.tag == .linux) window.setComposeEnv(.{
         .xcomposefile = env.get("XCOMPOSEFILE"),
         .xdg_config_home = env.get("XDG_CONFIG_HOME"),
         .home = env.get("HOME"),
@@ -653,17 +662,24 @@ pub fn main(init: std.process.Init) !u8 {
     }
     defer window.close();
     // Desktops show the desktop entry's name and icon for the window.
-    window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
-    // Started by a launcher (StartupNotify): its token brings the window
-    // to the front (xdg-activation), else the desktop may only say "ready".
-    if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
-    window.setLimits(.{ .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
+    // ponytail: on Windows no app id, activation token or minimum height:
+    // zui's Win32 window has none of the three (Windows groups windows by
+    // the exe); a zui issue for its setLimits when a short window matters.
+    if (builtin.os.tag == .linux) {
+        window.setAppId(app_id) catch |e| std.log.warn("app id not set: {t}", .{e});
+        // Started by a launcher (StartupNotify): its token brings the window
+        // to the front (xdg-activation), else the desktop may only say "ready".
+        if (env.get("XDG_ACTIVATION_TOKEN")) |token| window.activate(token) catch |e| std.log.warn("not activated: {t}", .{e});
+        window.setLimits(.{ .min_height = 120 }) catch |e| std.log.warn("window limits not set: {t}", .{e});
+    }
     s.phases.mark(io, .window);
     // Screen readers (Orca) read the window when the accessibility bus
     // is there (zui's AT-SPI bridge; none: logged at info).
-    var a11y = try zui.atspi.Bridge.open(gpa, env, "swala");
+    // ponytail: none on Windows: zui's Ui has no UI Automation bridge yet
+    // (forinda/z-ui#331).
+    var a11y: ?zui.atspi.Bridge = if (builtin.os.tag == .linux) try zui.atspi.Bridge.open(gpa, env, "swala") else null;
     defer if (a11y) |*b| b.deinit();
-    ui.accessibility = if (a11y) |*b| b else null;
+    if (builtin.os.tag == .linux) ui.accessibility = if (a11y) |*b| b else null;
     // The desktop's settings (portals): high contrast (the window's
     // colors; the syntax colors stay the theme's: #55),
     // reduced motion, caret blink, double-click time. The theme stays
@@ -679,7 +695,8 @@ pub fn main(init: std.process.Init) !u8 {
     try ui.connectDesktop(env);
     // Built with -Ddebug-server: tests and agents drive swala over a socket.
     var debug: zui.DebugServer = undefined;
-    if (build_options.debug_server) {
+    // ponytail: Linux only (its socket in XDG_RUNTIME_DIR by pid).
+    if (build_options.debug_server and builtin.os.tag == .linux) {
         var debug_path: [108]u8 = undefined;
         const dir = env.get("XDG_RUNTIME_DIR") orelse return error.NoRuntimeDir;
         const p = try std.fmt.bufPrint(&debug_path, "{s}/swala-{d}.sock", .{ dir, std.os.linux.getpid() });
@@ -3022,8 +3039,11 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // pieces, written to the user's config.json (#533); a terminal split
     // and the keys moved between splits (#585); reloading from disk,
     // which drops the person's edits (#567); the two side bars' toggles,
-    // which may show a terminal (#497).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2, gated);
+    // which may show a terminal (#497); Save As and Close Folder, which
+    // ask the person (#636); running a code lens, which runs code, and
+    // its menu, which takes the keys (#570); running entry points (#571);
+    // Run File, Run Selection, Stop Running (#572); test reruns (#573); tasks (#574).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2 + 2 + 2 + 3 + 3 + 2 + 4, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -3261,6 +3281,8 @@ test "without SWALA_STARTUP_EXIT, the start is logged once by the next build, an
 const WindowDiagnostics = if (@hasDecl(zui.Window, "Diagnostics")) zui.Window.Diagnostics else struct {};
 
 fn noWindow(w: *std.Io.Writer, io: std.Io, err: anyerror, env: *const std.process.Environ.Map, diag: WindowDiagnostics) !void {
+    // #615: Windows' window has no session or socket to name.
+    if (builtin.os.tag == .windows) return w.print("swala: cannot open a window: {t}.\n", .{err});
     const runtime_dir = env.get("XDG_RUNTIME_DIR");
     const display = env.get("WAYLAND_DISPLAY");
     var buf: [108]u8 = undefined;
@@ -3460,6 +3482,9 @@ test {
     _ = @import("snippet_session.zig");
     _ = @import("menu_bar.zig");
     _ = @import("git/object.zig");
+    _ = @import("git/blame.zig");
+    _ = @import("git/line_log.zig");
+    _ = @import("git/file_log.zig");
     _ = @import("git/delta.zig");
     _ = @import("git/pack.zig");
     _ = @import("git/write.zig");
@@ -3488,6 +3513,9 @@ test {
     _ = @import("git_marks.zig");
     _ = @import("vim.zig");
     _ = @import("decorations.zig");
+    _ = @import("lenses.zig");
+    _ = @import("runs.zig");
+    _ = @import("tasks.zig");
     _ = @import("breakpoints.zig");
     _ = @import("debug/launch.zig");
     _ = @import("debug/Session.zig");
@@ -4624,9 +4652,15 @@ test "the font pickers (#366): the installed families listed though startup read
     try env.put("HOME", root);
     inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
         try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
-    // One installed font: Inter, in the user's fonts folder.
-    try tmp.dir.createDirPath(io, "data/fonts");
-    try tmp.dir.writeFile(io, .{ .sub_path = "data/fonts/Inter.ttf", .data = zui.fonts.sans });
+    // One installed font: Inter, in the user's fonts folder (Windows':
+    // `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, #615).
+    const fonts = if (builtin.os.tag == .windows) "local/Microsoft/Windows/Fonts" else "data/fonts";
+    if (builtin.os.tag == .windows) {
+        try env.put("LOCALAPPDATA", try std.fmt.bufPrint(&p, "{s}\\local", .{root}));
+        try env.put("WINDIR", try std.fmt.bufPrint(&p, "{s}\\windows", .{root}));
+    }
+    try tmp.dir.createDirPath(io, fonts);
+    try tmp.dir.writeFile(io, .{ .sub_path = fonts ++ "/Inter.ttf", .data = zui.fonts.sans });
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;

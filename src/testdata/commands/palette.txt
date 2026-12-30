@@ -10,6 +10,7 @@ cancel_composer	Stop Composer
 cancel_server_download	Plugins: Cancel Language Server Download
 clear_debug_console	Clear Debug Console
 close_all_tabs	Close All Tabs
+close_folder	Close Folder
 close_other_tabs	Close Other Tabs
 close_saved_tabs	Close Saved Tabs
 close_tab	Close Tab
@@ -19,6 +20,7 @@ collapse	Keep First Selection
 collapse_explorer	Explorer: Collapse All
 commit	Git: Commit
 compare_conflict	Merge Conflict: Compare Current and Incoming
+compare_revision_with_working	Git: Compare Revision with Working File
 compare_with_disk	File: Compare with Disk
 continue_debugging	Continue
 continue_operation	Git: Continue
@@ -33,6 +35,7 @@ delete	Delete Left
 delete_file	Delete File
 drop_matching	Drop Selections Matching
 edit_breakpoint_here	Edit Breakpoint…
+edit_run_configuration	Edit Run Configuration…
 end_snippet	Snippet: Stop Filling In
 fetch	Git: Fetch
 find_in_folder	Find in Folder…
@@ -73,6 +76,7 @@ new_folder_in_explorer	Explorer: New Folder
 new_terminal	Terminal: Create New Terminal
 new_terminal_with_profile	Terminal: Create New Terminal (With Profile)…
 new_window	New Window
+newer_revision	Git: Newer Revision
 next_change	Go to Next Change
 next_conflict	Merge Conflict: Next Conflict
 next_problem	Next Problem
@@ -94,6 +98,7 @@ notebook_run_cell_and_select_below	Notebook: Run Cell and Select Below
 notebook_stop_editing	Notebook: Stop Editing Cell
 notebook_toggle_json	Notebook: Show as JSON or Cells
 number_selections	Number Selections
+older_revision	Git: Older Revision
 open_changes	Open Changes
 open_diff	Open Changes
 open_file	Open File…
@@ -129,7 +134,11 @@ rename_file	Rename File…
 rename_symbol	Rename Symbol
 reopen_closed_tab	Reopen Closed Tab
 replace_in_selections	Replace in Selections
+rerun_failed_tests	Rerun Failed Tests
+rerun_last_task	Rerun Last Task
+rerun_last_test	Rerun Last Test
 restart_debugging	Restart Debugging
+restore_revision	Git: Restore This Revision
 restrict_folder	Restrict Folder
 retry_server_downloads	Plugins: Retry Language Server Downloads
 reveal_in_explorer	Reveal in Explorer
@@ -139,7 +148,15 @@ revert_change	Revert Change
 revert_file	Roll Back File
 review_changes	Review Changes
 rotate_selections	Rotate Selections
+run_build_task	Run Build Task
+run_file	Run File
+run_last	Run Last
+run_selection	Run Selection in REPL
+run_task	Run Task…
+run_without_debugging	Run Without Debugging
 save	Save
+save_all	Save All
+save_as	Save As…
 select_all	Select All
 select_all_matches	Select All Matches
 select_font	Preferences: Editor Font
@@ -150,7 +167,10 @@ select_ui_font	Preferences: Interface Font
 show_about	About swala
 show_accessibility_help	Show Accessibility Help
 show_change	Show Change Against HEAD
+show_code_lens_actions	Show Code Lens Actions
+show_file_history	Git: Show File History
 show_hover	Show Hover
+show_line_history	Git: Show Line History
 show_plugins	View: Show Plugins
 show_release_notes	What's New
 show_stash	Git: Show Latest Stash
@@ -176,13 +196,16 @@ step_into	Step Into
 step_out	Step Out
 step_over	Step Over
 stop_debugging	Stop Debugging
+stop_running	Stop Running
 switch_branch	Switch Branch…
 switch_tab	Switch to Last Used Tab
 switch_tab_back	Switch to Least Recently Used Tab
 switch_worktree	Switch Worktree…
 sync	Git: Sync
+terminate_task	Terminate Task
 title_case	Title Case
 toggle_activity_bar	Toggle Activity Bar
+toggle_blame_annotations	Git: Toggle Blame Annotations
 toggle_block_comment	Toggle Block Comment
 toggle_breakpoint	Toggle Breakpoint
 toggle_composer	Toggle Composer
@@ -192,6 +215,7 @@ toggle_debug_console	Toggle Debug Console
 toggle_editor_title_actions	Toggle Editor Title Actions
 toggle_explorer	Toggle Explorer
 toggle_explorer_tools	Toggle Explorer Header Tools
+toggle_inline_blame	Git: Toggle Inline Blame
 toggle_line_comment	Toggle Line Comment
 toggle_maximized_panel	Toggle Maximized Panel
 toggle_menu_bar	Toggle Menu Bar

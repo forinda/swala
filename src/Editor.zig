@@ -274,18 +274,20 @@ find_pending: ?struct { author: Buffer.Author, forward: bool, step: bool } = nul
 comments: Comments = .{},
 /// Underlines, highlights and hints others put on the text (`decorate`).
 decorations: decoration.Decorations,
+/// Code lenses (#570): labels above lines that run a command.
+lenses: @import("lenses.zig").Lenses,
 /// The values its language conceals shown (#220): Show Values, per file.
 values_shown: bool = false,
 /// Each author's snippet being filled in (#558).
 snippet_sessions: std.AutoHashMapUnmanaged(Buffer.Author, snippet_session.Session) = .empty,
 
 pub fn init(gpa: std.mem.Allocator, initial: []const u8) error{OutOfMemory}!Editor {
-    return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
+    return .{ .gpa = gpa, .buffer = try Buffer.init(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa), .lenses = .init(gpa) };
 }
 
 /// An editor over `initial`, which it takes (a file's mapped rope, say).
 pub fn fromRope(gpa: std.mem.Allocator, initial: Buffer.Rope) Editor {
-    return .{ .gpa = gpa, .buffer = .fromRope(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa) };
+    return .{ .gpa = gpa, .buffer = .fromRope(gpa, 0, initial), .finder = .init(gpa), .decorations = .init(gpa), .lenses = .init(gpa) };
 }
 
 pub fn deinit(e: *Editor) void {
@@ -295,6 +297,7 @@ pub fn deinit(e: *Editor) void {
     e.selections.deinit(e.gpa);
     e.finder.deinit();
     e.decorations.deinit();
+    e.lenses.deinit();
     e.buffer.deinit();
 }
 

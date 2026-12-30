@@ -15,6 +15,10 @@ const Buffer = @import("../Buffer.zig");
 const bp_view = @import("../view/breakpoints.zig");
 const model = @import("../breakpoints.zig");
 const debugging = @import("../view/debugging.zig");
+const runnables = @import("../view/runnables.zig");
+const run_file = @import("../view/run_file.zig");
+const test_runs = @import("../view/test_runs.zig");
+const tasks_view = @import("../view/tasks.zig");
 const run_debug = @import("../view/run_debug.zig");
 const Session = @import("../debug/Session.zig");
 
@@ -141,6 +145,110 @@ pub const commands = [_]Spec{
         // It starts programs again: the person's, as start_debugging.
         .who = .person,
         .redraw = true,
+    },
+    .{
+        .name = "run_without_debugging",
+        .title = "Run Without Debugging",
+        .description = "Run the entry point on the caret's line, else the nearest one above it (a `main` a plugin's runner takes), in a new terminal: with the arguments, environment and folder it was run with last. A trusted folder only.",
+        .run = spec.simple(runnables.runAtCaret),
+        // It runs the project's code: the person's alone.
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_last",
+        .title = "Run Last",
+        .description = "Run again the entry point run last, the same way.",
+        .run = spec.simple(runnables.runLast),
+        .keys = &.{"ctrl+f5"},
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "edit_run_configuration",
+        .title = "Edit Run Configuration…",
+        .description = "Set the arguments, environment and working folder the caret's entry point (else the one run last) runs with, then run it. Kept for this run of swala: the last five.",
+        .run = spec.simple(runnables.openEdit),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_task",
+        .title = "Run Task…",
+        .description = "Pick a task to run in a terminal: the folder's .swala/tasks.json, its package.json scripts, Makefile targets, justfile recipes and build.zig steps.",
+        .run = spec.simple(tasks_view.openRunTask),
+        .who = .person,
+        .redraw = true,
+        .opens_palette = true,
+    },
+    .{
+        .name = "run_build_task",
+        .title = "Run Build Task",
+        .description = "Run the default build task (tasks.json's group build with isDefault), else the only one; else pick one.",
+        .run = spec.simple(tasks_view.runBuild),
+        .who = .person,
+        .keys = &.{"ctrl+shift+b"},
+        .redraw = true,
+    },
+    .{
+        .name = "rerun_last_task",
+        .title = "Rerun Last Task",
+        .description = "Run the task run last again, the same way.",
+        .run = spec.simple(tasks_view.rerunLast),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "terminate_task",
+        .title = "Terminate Task",
+        .description = "Kill the program the task run last started.",
+        .run = spec.simple(tasks_view.terminate),
+        .who = .person,
+        .over_terminal = true,
+        .redraw = true,
+    },
+    .{
+        .name = "rerun_last_test",
+        .title = "Rerun Last Test",
+        .description = "Run again the test (or the file's tests) run last, the same way.",
+        .run = spec.simple(test_runs.rerunLast),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "rerun_failed_tests",
+        .title = "Rerun Failed Tests",
+        .description = "Run again the last run's failed test; several, the file's tests when its runner can run them all, else the first of them.",
+        .run = spec.simple(test_runs.rerunFailed),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_file",
+        .title = "Run File",
+        .description = "Run the shown file with its language's command (config.json's runners: python3, node, zig run…) in a terminal tab of its own, saved first (run.save_first); an untitled one through a copy. A trusted folder's only.",
+        .run = spec.simple(run_file.runFile),
+        .keys = &.{"ctrl+alt+n"},
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_selection",
+        .title = "Run Selection in REPL",
+        .description = "Send the selection, else the caret's line, to the shown file's language's REPL (runners' repl) in a terminal, started the first time.",
+        .run = spec.simple(run_file.runSelection),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "stop_running",
+        .title = "Stop Running",
+        .description = "Stop what Run File started for the shown file (else the run started last): its process group killed, the terminal kept.",
+        .run = spec.simple(run_file.stopRunning),
+        .keys = &.{"ctrl+alt+m"},
+        .who = .person,
+        .redraw = true,
+        .over_terminal = true,
     },
     .{
         .name = "toggle_run_and_debug",

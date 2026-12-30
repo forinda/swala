@@ -21,9 +21,32 @@ const download = @import("download.zig");
 
 pub const Kind = enum {
     node,
+    /// #604: a JVM for Java and Kotlin's servers; its program is put in
+    /// a command's `${runtime}`, not before it (JVM options come first).
+    java,
 
     pub fn parse(name: []const u8) ?Kind {
         return std.meta.stringToEnum(Kind, name);
+    }
+
+    /// As said to the user: its name, the oldest taken, swala's own.
+    pub fn title(k: Kind) []const u8 {
+        return switch (k) {
+            .node => "Node.js",
+            .java => "Java",
+        };
+    }
+    pub fn minText(k: Kind) []const u8 {
+        return switch (k) {
+            .node => min_text,
+            .java => std.fmt.comptimePrint("{d}", .{java_min}),
+        };
+    }
+    pub fn ownVersion(k: Kind) []const u8 {
+        return switch (k) {
+            .node => node_version,
+            .java => java_version,
+        };
     }
 };
 
@@ -104,7 +127,113 @@ fn version(v: []const u8) ?std.SemanticVersion {
     return std.SemanticVersion.parse(v[1..]) catch null;
 }
 
+/// The oldest system Java taken (#604): Eclipse JDT LS's, a feature
+/// release (the first number `java --version` prints).
+pub const java_min = 21;
+
+/// The Temurin JRE swala downloads (21, an LTS release; adoptium's
+/// temurin21-binaries, its SHA-256s from each asset's `.sha256.txt`).
+pub const java_version = "21.0.13.1+2";
+
+/// This system's pinned JRE, by its libc (`download.libc`: Alpine's
+/// build on musl), or null where swala downloads none.
+pub fn java() ?download.Download {
+    const sys = download.system orelse return null;
+    const musl = download.libc == .musl;
+    if (std.mem.eql(u8, sys, "linux-x86_64")) return if (musl)
+        jre("x64_alpine-linux", "72835f41a468ae949fc058f8ec6a73d303ca3e5ea165621e08aacb36bb537bba", 52334950)
+    else
+        jre("x64_linux", "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0", 52190567);
+    if (std.mem.eql(u8, sys, "linux-aarch64")) return if (musl)
+        jre("aarch64_alpine-linux", "0236751150c82f1ef91be8cc32a36091a95e97650285fea848f2bb82311e5da7", 51326014)
+    else
+        jre("aarch64_linux", "52bc58323d9266538a6361a3cf8365fc1186dd9510d7f33f623681c4aabb7e72", 51283573);
+    return null;
+}
+
+fn jre(comptime system: []const u8, comptime hex: *const [64]u8, size: u64) download.Download {
+    var sha: [32]u8 = undefined;
+    _ = std.fmt.hexToBytes(&sha, hex) catch unreachable;
+    return .{
+        .url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_" ++ system ++ "_hotspot_21.0.13.1_2.tar.gz",
+        .sha256 = sha,
+        .size = size,
+        .format = .tar_gz,
+        // Within its one top folder (`jdk-<version>-jre/`), as unpacked.
+        .program = "bin/java",
+        .whole = true,
+        .skip_links = true,
+    };
+}
+
+/// Where swala's own Java goes: `<runtimes>/java-<version>`; its program
+/// `java` there, a link into `java.pkg/`.
+pub fn javaDir(buf: []u8, runtimes: []const u8) error{NoSpaceLeft}![]const u8 {
+    return std.fmt.bufPrint(buf, "{s}/java-{s}", .{ runtimes, java_version });
+}
+
+/// The feature release `java --version` prints first ("openjdk 21.0.5
+/// 2024-10-15 LTS", "java 25 2025-09-16 LTS", "openjdk 21-ea"), or null
+/// when it can't be run (Java 8 has no `--version`) or prints something
+/// else. `--version` writes to stdout, all `format.probe` reads.
+pub fn javaVersion(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ?u32 {
+    const out = @import("../format.zig").probe(gpa, io, &.{ path, "--version" }, probe_ms) orelse return null;
+    defer gpa.free(out);
+    return javaFeature(out);
+}
+
+fn javaFeature(out: []const u8) ?u32 {
+    const first = out[0 .. std.mem.indexOfScalar(u8, out, '\n') orelse out.len];
+    var words = std.mem.tokenizeAny(u8, first, " \t\r");
+    _ = words.next() orelse return null;
+    const v = words.next() orelse return null;
+    var n: usize = 0;
+    while (n < v.len and std.ascii.isDigit(v[n])) n += 1;
+    if (n == 0 or (n < v.len and v[n] != '.' and v[n] != '-' and v[n] != '+')) return null;
+    return std.fmt.parseInt(u32, v[0..n], 10) catch null;
+}
+
 const testing = std.testing;
+
+test "runtime (#604): Java's feature release from `java --version`'s first line; what doesn't read null" {
+    try testing.expectEqual(21, javaFeature("openjdk 21.0.5 2024-10-15 LTS\nOpenJDK Runtime Environment Temurin-21.0.5+11 (build 21.0.5+11-LTS)\n").?);
+    try testing.expectEqual(25, javaFeature("java 25 2025-09-16 LTS\n").?);
+    try testing.expectEqual(21, javaFeature("openjdk 21-ea 2023-09-19\n").?);
+    try testing.expectEqual(17, javaFeature("openjdk 17.0.12 2024-07-16\n").?);
+    try testing.expectEqual(null, javaFeature("garbage"));
+    try testing.expectEqual(null, javaFeature(""));
+    try testing.expectEqual(null, javaFeature("openjdk version \"1.8.0_412\""));
+    try testing.expectEqual(null, javaFeature("openjdk 99999999999 x"));
+    if (@import("builtin").os.tag != .linux) return;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "java17", .data = "#!/bin/sh\necho 'openjdk 17.0.12 2024-07-16'\n", .flags = .{ .permissions = .executable_file } });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "java8", .data = "#!/bin/sh\necho 'Unrecognized option: --version' >&2\nexit 1\n", .flags = .{ .permissions = .executable_file } });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var p: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqual(17, javaVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/java17", .{root})).?);
+    try testing.expectEqual(null, javaVersion(testing.allocator, testing.io, try std.fmt.bufPrint(&p, "{s}/java8", .{root})));
+}
+
+test "runtime (#604): the pinned Temurin JRE: unpacked whole, its links passed over, Alpine's on musl" {
+    if (download.system == null) return error.SkipZigTest;
+    const saved = download.libc;
+    defer download.libc = saved;
+    download.libc = .glibc;
+    const g = java().?;
+    try testing.expect(std.mem.startsWith(u8, g.url, "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_"));
+    try testing.expect(std.mem.indexOf(u8, g.url, "_linux_hotspot_") != null);
+    try testing.expect(g.whole and g.skip_links);
+    try testing.expectEqual(.tar_gz, g.format);
+    try testing.expectEqualStrings("bin/java", g.program);
+    download.libc = .musl;
+    const m = java().?;
+    try testing.expect(std.mem.indexOf(u8, m.url, "_alpine-linux_hotspot_") != null);
+    try testing.expect(!std.mem.eql(u8, &g.sha256, &m.sha256));
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("/d/runtimes/java-21.0.13.1+2", try javaDir(&buf, "/d/runtimes"));
+}
 
 test "runtime (#259, #298 review): Node's version read from `node --version`, compared whole against 22.22.2" {
     try testing.expectEqual(22, version("v22.11.0").?.major);

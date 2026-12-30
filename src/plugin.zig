@@ -181,6 +181,33 @@ pub const Composer = struct {
     default: bool = false,
 };
 
+/// A runner a plugin contributes (#571): how to run a file's entry point
+/// that a grammar's runnables query tagged `tag` (`zig-main`, `go-main`).
+pub const Runner = struct {
+    /// The runnables query's tag (`validId`).
+    tag: []const u8,
+    /// Its name in words ("Go"); the tag when none.
+    title: []const u8 = "",
+    languages: []const []const u8,
+    /// The program and its arguments (on `PATH`, or `bin/<name>` made
+    /// absolute): `${file}`, `${fileDirname}`, `${symbol}`, launch.json's
+    /// variables, and an argument that is `${args}` alone the run's
+    /// arguments, one each.
+    command: []const []const u8,
+    /// A launch configuration template for Debug (an object with a
+    /// debugger's `type`); none: Run alone.
+    debug: ?std.json.Value = null,
+    /// A test runner's (#573) command for every test in the file (Run
+    /// All), checked as `command` is; none: no Run All.
+    all: ?[]const []const u8 = null,
+    /// A pattern over each line of a test run's output with `test` and
+    /// `status` groups (`PASS`, `ok`, `FAIL`…): each test's own result.
+    result_pattern: ?[]const u8 = null,
+};
+
+/// Runners one plugin contributes, at most.
+pub const max_runners = 16;
+
 /// Composers one plugin contributes, at most.
 pub const max_composers = 8;
 
@@ -222,6 +249,8 @@ pub const Plugin = struct {
     debuggers: []const Debugger = &.{},
     /// Its agents for composers (#513).
     composers: []const Composer = &.{},
+    /// How to run entry points its grammars' runnables tag (#571).
+    runners: []const Runner = &.{},
     /// Off until `plugins.enabled` names it (#513): what it does is
     /// asked for, not given (an agent that edits files).
     off_by_default: bool = false,
@@ -475,6 +504,8 @@ pub const Grammar = struct {
     /// Absolute.
     highlights: []const u8,
     injections: ?[]const u8 = null,
+    /// Its runnables query (#571): entry points to run, absolute.
+    runnables: ?[]const u8 = null,
 };
 
 /// The enabled plugins' languages, for `languages.plugins`: one with a
@@ -749,6 +780,20 @@ fn contributions(a: std.mem.Allocator, p: *Plugin, c: std.json.ObjectMap) error{
                 if (try debuggerOf(a, p.path, i, item)) |d| try out.append(a, d);
             }
             p.debuggers = out.items;
+        } else if (std.mem.eql(u8, k, "runners")) {
+            if (v != .array) {
+                warn("{s}/plugin.json: contributes.runners: not a list; left out", .{p.path});
+                continue;
+            }
+            var out: std.ArrayList(Runner) = .empty;
+            for (v.array.items, 0..) |item, i| {
+                if (out.items.len == max_runners) {
+                    warn("{s}/plugin.json: contributes.runners: over {d}; the rest left out", .{ p.path, max_runners });
+                    break;
+                }
+                if (try runnerOf(a, p.path, i, item)) |r| try out.append(a, r);
+            }
+            p.runners = out.items;
         } else if (std.mem.eql(u8, k, "formatters")) {
             if (v != .array) {
                 warn("{s}/plugin.json: contributes.formatters: not a list; left out", .{p.path});
@@ -1164,7 +1209,7 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
                 warn("{s}/plugin.json: language_servers.{s}.role: not \"main\" or \"add-on\"; left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "runtime")) {
             s.runtime = if (e.value_ptr.* == .string) @import("lsp/runtime.zig").Kind.parse(e.value_ptr.string) else null;
-            if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
+            if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node, java); left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "catalog")) {
             // #263: asked of a catalog when offered, on the systems swala
             // downloads for.
@@ -1180,6 +1225,18 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
     if (s.command.len == 0) {
         warn("{s}/plugin.json: language_servers.{s}: no command; server left out", .{ path, name });
         return null;
+    }
+    // #604: a Java server's command is the JVM's line, `${runtime}` its
+    // program: the plugin's own copy stands there (`bin/<name>`, a link
+    // into the package unpacked whole), Java put in its place to run.
+    if (s.runtime == .java) {
+        if (!std.mem.eql(u8, s.command[0], "${runtime}") or s.download == null or !s.download.?.whole) {
+            warn("{s}/plugin.json: language_servers.{s}: a Java server's command starts with ${{runtime}} and its download is unpacked whole (\"unpack\": \"all\"); server left out", .{ path, name });
+            return null;
+        }
+        const cmd = try a.dupe([]const u8, s.command);
+        cmd[0] = name;
+        s.command = cmd;
     }
     // A download: the program is the plugin's own, in `bin/`, found on
     // `PATH` first.
@@ -1220,7 +1277,8 @@ fn debuggerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Valu
     }
     if (o.get("runtime")) |t| {
         d.runtime = if (t == .string) @import("lsp/runtime.zig").Kind.parse(t.string) else null;
-        if (d.runtime == null) warn("{s}/plugin.json: debuggers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, d.type });
+        if (d.runtime == .java) d.runtime = null; // #604: servers only
+        if (d.runtime == null) warn("{s}/plugin.json: debuggers.{s}.runtime: not a runtime swala knows for debuggers (node); left out", .{ path, d.type });
     }
     if (o.get("configurations")) |cs| {
         if (cs != .array) {
@@ -1243,6 +1301,55 @@ fn debuggerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Valu
         d.configurations = out.items;
     }
     return d;
+}
+
+/// A runner as the manifest gives it, checked: a formatter's fields named
+/// by `tag`; a `title` and a `debug` template that aren't right left out
+/// alone.
+fn runnerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) error{OutOfMemory}!?Runner {
+    const f = try toolNamed(a, path, "runners", "tag", i, v, &.{ "title", "debug", "all", "result_pattern" }) orelse return null;
+    var r: Runner = .{ .tag = f.name, .languages = f.languages, .command = f.command };
+    const o = v.object;
+    if (o.get("title")) |t| {
+        if (t == .string and t.string.len <= max_install_hint and oneLine(t.string)) r.title = t.string else warn("{s}/plugin.json: runners.{s}.title: not one line of text; left out", .{ path, r.tag });
+    }
+    if (o.get("debug")) |d| {
+        const ok = d == .object and validId(str(d.object, "type") orelse "") and !config.deeperThan(d, config.max_settings_depth);
+        if (ok) r.debug = d else warn("{s}/plugin.json: runners.{s}.debug: not an object with a debugger's type; left out", .{ path, r.tag });
+    }
+    if (o.get("all")) |all| {
+        const list = config.Config.strings(a, all) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Bad => null,
+        };
+        if (list != null and list.?.len > 0) {
+            r.all = try programIn(a, path, "runners", r.tag, list.?);
+        } else warn("{s}/plugin.json: runners.{s}.all: not a command; left out", .{ path, r.tag });
+    }
+    if (o.get("result_pattern")) |rp| r.result_pattern = try resultPattern(a, path, r.tag, rp);
+    return r;
+}
+
+/// A test runner's `result_pattern`, checked: one that compiles, with
+/// `test` and `status` groups, of at most 1024 bytes; else null, warned.
+fn resultPattern(a: std.mem.Allocator, path: []const u8, tag: []const u8, v: std.json.Value) error{OutOfMemory}!?[]const u8 {
+    const text = if (v == .string and v.string.len > 0 and v.string.len <= 1024) v.string else {
+        warn("{s}/plugin.json: runners.{s}.result_pattern: not a pattern of at most 1024 bytes; left out", .{ path, tag });
+        return null;
+    };
+    var re = @import("regex/Regex.zig").compile(a, text, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            warn("{s}/plugin.json: runners.{s}.result_pattern: not a pattern swala reads ({t}); left out", .{ path, tag, e });
+            return null;
+        },
+    };
+    defer re.deinit(a);
+    if (re.groupNamed("test") == null or re.groupNamed("status") == null) {
+        warn("{s}/plugin.json: runners.{s}.result_pattern: no (?<test>...) and (?<status>...) groups; left out", .{ path, tag });
+        return null;
+    }
+    return text;
 }
 
 /// A linter as the manifest gives it, checked: a formatter's name,
@@ -1391,7 +1498,8 @@ fn composerOf(a: std.mem.Allocator, path: []const u8, source: Source, i: usize, 
             } else warn("{s}/plugin.json: composers.{s}.{s}: not one line of text up to {d} bytes; left out", .{ path, name, k, max_install_hint });
         } else if (std.mem.eql(u8, k, "runtime")) {
             c.runtime = if (t == .string) @import("lsp/runtime.zig").Kind.parse(t.string) else null;
-            if (c.runtime == null) warn("{s}/plugin.json: composers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
+            if (c.runtime == .java) c.runtime = null; // #604: servers only
+            if (c.runtime == null) warn("{s}/plugin.json: composers.{s}.runtime: not a runtime swala knows for composers (node); left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "default")) {
             if (t != .bool) {
                 warn("{s}/plugin.json: composers.{s}.default: not true or false; left out", .{ path, name });
@@ -1609,7 +1717,7 @@ fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) 
     var g: Grammar = .{ .language = l, .highlights = "" };
     var symbol: []const u8 = "";
     // What only a tree-sitter grammar uses: none of it without highlights.
-    const needs_grammar = o.get("symbol") != null or o.get("injections") != null or o.get("source") != null;
+    const needs_grammar = o.get("symbol") != null or o.get("injections") != null or o.get("runnables") != null or o.get("source") != null;
     var it = o.iterator();
     while (it.next()) |e| {
         const k = e.key_ptr.*;
@@ -1629,6 +1737,8 @@ fn grammar(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) 
                 g.highlights = try inside(a, path, val) orelse break :blk true;
             } else if (std.mem.eql(u8, k, "injections")) {
                 g.injections = try inside(a, path, val) orelse break :blk true;
+            } else if (std.mem.eql(u8, k, "runnables")) {
+                g.runnables = try inside(a, path, val) orelse break :blk true;
             } else if (std.mem.eql(u8, k, "later_wins")) {
                 l.later_wins = if (val == .bool) val.bool else break :blk true;
             } else if (std.mem.eql(u8, k, "source")) {
@@ -2134,6 +2244,7 @@ fn readQueries(a: std.mem.Allocator, io: Io, grammars: []const Grammar) error{Ou
         // Lexer rules alone have none.
         if (g.highlights.len > 0) g.language.highlights = try readQuery(a, io, g.highlights) orelse continue;
         if (g.injections) |i| g.language.injections = try readQuery(a, io, i) orelse "";
+        if (g.runnables) |r| g.language.runnables = try readQuery(a, io, r) orelse "";
         try out.append(a, g);
     }
     return out.items;
@@ -3153,12 +3264,13 @@ test "grammars (#215): scan reads their queries; one without its highlights is l
     defer arena.deinit();
     const a = arena.allocator();
     try putPlugin(tmp.dir, "home", "rust", try withGrammars(a,
-        \\{ "name": "rust", "highlights": "h.scm", "injections": "i.scm" },
+        \\{ "name": "rust", "highlights": "h.scm", "injections": "i.scm", "runnables": "r.scm" },
         \\{ "name": "gone", "highlights": "missing.scm" },
-        \\{ "name": "ron", "highlights": "h.scm", "injections": "missing.scm" }
+        \\{ "name": "ron", "highlights": "h.scm", "injections": "missing.scm", "runnables": "missing.scm" }
     ));
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "home/swala/plugins/rust/h.scm", .data = "(string) @string" });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "home/swala/plugins/rust/i.scm", .data = "(comment) @injection.content" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "home/swala/plugins/rust/r.scm", .data = "(main) @run" });
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
     const root = try tmpRoot(&tmp, &root_buf);
     var set = try scan(testing.allocator, testing.io, .{ .xdg_data_home = try std.fmt.allocPrint(a, "{s}/home", .{root}), .xdg_data_dirs = try std.fmt.allocPrint(a, "{s}/none", .{root}) }, "1.0.0");
@@ -3168,6 +3280,8 @@ test "grammars (#215): scan reads their queries; one without its highlights is l
     try testing.expectEqualStrings("rust", gs[0].language.names[0]);
     try testing.expectEqualStrings("(string) @string", gs[0].language.highlights);
     try testing.expectEqualStrings("(comment) @injection.content", gs[0].language.injections);
+    try testing.expectEqualStrings("(main) @run", gs[0].language.runnables); // #571
+    try testing.expectEqualStrings("", gs[1].language.runnables);
     // A missing injections file: nothing embedded.
     try testing.expectEqualStrings("ron", gs[1].language.names[0]);
     try testing.expectEqualStrings("", gs[1].language.injections);
@@ -3580,6 +3694,39 @@ test "a server's download (#359): a package unpacked whole, packages with it; ba
     }
 }
 
+test "a Java server (#604): `${runtime}` first, its package unpacked whole; else left out" {
+    const sys = @import("lsp/download.zig").system orelse return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "abababababababababababababababababababababababababababababababab";
+    const pkg = "\"url\": \"https://e.org/jdtls.tar.gz\", \"sha256\": \"" ++ hash ++ "\", \"size\": 10, \"format\": \"tar.gz\", \"program\": \"plugins/launcher.jar\"";
+    const manifest =
+        \\{{ "schema": 1, "id": "java", "name": "Java", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "jdtls", "language": "java", "runtime": "java",
+        \\    "command": [{s}, "-jar", "${{package}}/plugins/launcher.jar"],
+        \\    "download": {{ "{s}": {{ {s} }} }} }} ] }} }}
+    ;
+    const ok = (try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ "\"${runtime}\"", sys, pkg ++ ", \"unpack\": \"all\"" }), "java")).?;
+    const sv = ok.language_servers[0];
+    try testing.expectEqual(.java, sv.runtime.?);
+    try testing.expectEqualStrings("/p/rust/bin/jdtls", sv.command[0]);
+    try testing.expectEqualStrings("${package}/plugins/launcher.jar", sv.command[2]);
+
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    // A program named, not `${runtime}`; the package not unpacked whole.
+    try testing.expectEqual(0, (try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ "\"jdtls\"", sys, pkg ++ ", \"unpack\": \"all\"" }), "java")).?.language_servers.len);
+    try testing.expectEqual(0, (try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ "\"${runtime}\"", sys, pkg }), "java")).?.language_servers.len);
+    // A debugger or composer on Java: not a runtime they take.
+    const dbg = (try parseTest(a,
+        \\{ "schema": 1, "id": "java", "name": "Java", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "debuggers": [ { "type": "java", "title": "Java", "languages": ["java"], "command": ["jdb"], "runtime": "java" } ] } }
+    , "java")).?;
+    try testing.expect(dbg.debuggers[0].runtime == null);
+}
+
 const zig_catalog =
     \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
     \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog":
@@ -3684,6 +3831,74 @@ test "a plugin's formatters (#101): a name, languages and a command, bin/ made a
     try testing.expectEqualStrings("--emit=stdout", p.formatters[0].command[1]);
     try testing.expectEqualStrings("/p/rust/bin/fmt", p.formatters[1].command[0]);
     try testing.expectEqualStrings("toml", p.formatters[1].languages[1]);
+}
+
+test "a plugin's runners (#571): a tag, languages, a command (bin/ made absolute), a title and a debug template; bad ones left out" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "go", "name": "G", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "runners": [
+        \\    { "tag": "go-main", "title": "Go", "languages": ["go"], "command": ["go", "run", "${file}", "${args}"],
+        \\      "debug": { "type": "go", "mode": "debug", "program": "${file}" } },
+        \\    { "tag": "own", "languages": ["go"], "command": ["bin/run"] },
+        \\    { "tag": "Bad Tag", "languages": ["go"], "command": ["x"] },
+        \\    { "tag": "nocmd", "languages": ["go"] },
+        \\    { "tag": "baddebug", "languages": ["go"], "command": ["x"], "debug": 3 },
+        \\    { "tag": "notype", "languages": ["go"], "command": ["x"], "debug": { "program": "x" } } ] } }
+    , "go")).?;
+    try testing.expectEqual(4, p.runners.len);
+    try testing.expectEqualStrings("go-main", p.runners[0].tag);
+    try testing.expectEqualStrings("Go", p.runners[0].title);
+    try testing.expectEqualStrings("${args}", p.runners[0].command[3]);
+    try testing.expectEqualStrings("go", p.runners[0].debug.?.object.get("type").?.string);
+    try testing.expectEqualStrings("/p/rust/bin/run", p.runners[1].command[0]);
+    try testing.expectEqual(null, p.runners[1].debug);
+    // A debug template that isn't an object with a type: the runner
+    // kept, without Debug.
+    try testing.expectEqualStrings("baddebug", p.runners[2].tag);
+    try testing.expectEqual(null, p.runners[2].debug);
+    try testing.expectEqual(null, p.runners[3].debug);
+}
+
+test "a plugin's test runners (#573): a Run All command (its program checked as the command's) and a result pattern with test and status groups; a bad one left out, the runner kept" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = (try parseTest(arena.allocator(),
+        \\{ "schema": 1, "id": "go", "name": "G", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "runners": [
+        \\    { "tag": "go-test", "languages": ["go"], "command": ["go", "test", "-run", "^${test}$"],
+        \\      "all": ["bin/gotest", "./..."], "result_pattern": "^--- (?<status>PASS|FAIL): (?<test>\\S+)" },
+        \\    { "tag": "nogroups", "languages": ["go"], "command": ["x"], "result_pattern": "^(\\w+)$" },
+        \\    { "tag": "badall", "languages": ["go"], "command": ["x"], "all": [], "result_pattern": "(" } ] } }
+    , "go")).?;
+    try testing.expectEqual(3, p.runners.len);
+    try testing.expectEqualStrings("/p/rust/bin/gotest", p.runners[0].all.?[0]);
+    try testing.expectEqualStrings("^--- (?<status>PASS|FAIL): (?<test>\\S+)", p.runners[0].result_pattern.?);
+    try testing.expectEqual(null, p.runners[1].result_pattern);
+    try testing.expectEqual(null, p.runners[2].all);
+    try testing.expectEqual(null, p.runners[2].result_pattern);
+}
+
+test "a grammar's runnables query (#571): a path inside the folder, read with the others; one outside refuses the grammar" {
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = (try parseTest(a, try withGrammars(a,
+        \\{ "name": "go", "file_types": [".go"], "highlights": "h.scm", "runnables": "queries/runnables.scm" },
+        \\{ "name": "gox", "file_types": [".gox"], "highlights": "h.scm", "runnables": "../r.scm" }
+    ), "rust")).?;
+    try testing.expectEqual(1, p.grammars.len);
+    try testing.expectEqualStrings("/p/rust/queries/runnables.scm", p.grammars[0].runnables.?);
 }
 
 test "a plugin's linters (#102): when, a pattern with a line group; bad ones left out" {

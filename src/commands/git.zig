@@ -12,8 +12,89 @@ const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const fetching = @import("../view/fetching.zig");
 const Repo = @import("../git/Repo.zig");
+const blaming = @import("../view/blaming.zig");
+
+fn fileHistoryJson(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return try @import("../view/file_history.zig").json(v, c.arena);
+}
+
+fn lineHistoryJson(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return try @import("../view/line_history.zig").json(v, c.arena);
+}
+
+fn blameJson(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    return try blaming.json(v, c.arena);
+}
 
 pub const commands = [_]Spec{
+    .{
+        .name = "toggle_inline_blame",
+        .title = "Git: Toggle Inline Blame",
+        .description = "Show or hide the commit that last changed the caret's line, at the line's end and in the status bar (the inline_blame setting, for this run).",
+        .run = simple(blaming.toggle),
+    },
+    .{
+        .name = "toggle_blame_annotations",
+        .title = "Git: Toggle Blame Annotations",
+        .description = "Show or hide each line's author and date in a column left of the line numbers, lines of one commit grouped and shaded by age (newer warmer); a click on one opens its commit.",
+        .run = simple(@import("../view/blame_gutter.zig").toggle),
+    },
+    .{
+        .name = "show_line_history",
+        .title = "Git: Show Line History",
+        .description = "List the commits that changed the selected lines (the caret's line with none), newest first, as git log -L gives them from HEAD; one chosen opens its changes. Lines typed since HEAD have none.",
+        .run = simple(@import("../view/line_history.zig").show),
+    },
+    .{
+        .name = "older_revision",
+        .title = "Git: Older Revision",
+        .description = "While a file history's revision is shown, the commit before it in the history (an older one).",
+        .run = simple(@import("../view/file_history.zig").older),
+        .keys = &.{"alt+pagedown"},
+    },
+    .{
+        .name = "newer_revision",
+        .title = "Git: Newer Revision",
+        .description = "While a file history's revision is shown, the commit after it in the history (a newer one).",
+        .run = simple(@import("../view/file_history.zig").newer),
+        .keys = &.{"alt+pageup"},
+    },
+    .{
+        .name = "compare_revision_with_working",
+        .title = "Git: Compare Revision with Working File",
+        .description = "While a file history's revision is shown, that version beside the file's text now.",
+        .run = simple(@import("../view/file_history.zig").compareWithWorking),
+    },
+    .{
+        .name = "restore_revision",
+        .title = "Git: Restore This Revision",
+        .description = "While a file history's revision is shown, put that version's text in the file, asked first (Restore This Version?): one undo step, not saved.",
+        .run = simple(@import("../view/file_history.zig").askRestore),
+    },
+    .{
+        .name = "file_history",
+        .title = null,
+        .description = "The last show_file_history's commits, JSON: {ready, of, folder, commits: [{commit, author, time (seconds since the epoch), summary, added, deleted}]}; {ready: false} while it's read.",
+        .run = fileHistoryJson,
+        .action = false,
+    },
+    .{
+        .name = "line_history",
+        .title = null,
+        .description = "The last show_line_history's commits, JSON: {ready, of, commits: [{commit, author, time (seconds since the epoch), summary, ranges: [[from, to]] (the lines in that commit, from 1)}]}; {ready: false} while it's read.",
+        .run = lineHistoryJson,
+        .action = false,
+    },
+    .{
+        .name = "blame",
+        .title = null,
+        .description = "The file shown's lines and the commits that last changed them, as git blame gives them from HEAD, JSON: {ready, file, lines: [{line (from 1), commit (null: not committed yet), author, time (seconds since the epoch), summary}]}; {ready: false} while it's read.",
+        .run = blameJson,
+        .action = false,
+    },
     .{
         .name = "toggle_source_control",
         .title = "Toggle Source Control",

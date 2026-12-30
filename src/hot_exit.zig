@@ -391,6 +391,9 @@ pub fn restore(v: *View, path: []const u8, b: session.Backup) !?*Files.Open {
     try d.editor.run(Buffer.local, .{ .insert = .{ .text = text } });
     try d.editor.run(Buffer.local, .{ .select = .{ .tail = 0, .head = 0 } });
     if (path.len == 0) return o;
+    // Fails closed (#637 review): unsaved text outside the folder may be a
+    // language server's edit left for review; auto save waits for yours.
+    if (!@import("recent.zig").inside(@import("view/file_menu.zig").realRootOf(v) orelse "", d.target)) o.auto_hold = true;
     const base = std.fs.path.basename(path);
     if (opened == null) {
         v.say(.warning, "{f} is gone since swala quit; its unsaved text is back in an untitled file.", .{std.unicode.fmtUtf8(base)});

@@ -79,13 +79,15 @@ const Job = struct {
     wake: Rope.Done,
     /// A stash's changes instead (#431), in the repository `root` is in.
     stash: ?@import("../git/object.zig").Oid = null,
+    /// `stash` is a commit (#575).
+    commit: bool = false,
     root: []u8 = &.{},
     thread: std.Thread = undefined,
     done: std.atomic.Value(bool) = .init(false),
     result: error{OutOfMemory}!Result = error.OutOfMemory,
 
     fn run(j: *Job) void {
-        j.result = if (j.stash) |oid| compareStash(j.gpa, j.io, j.root, oid) else compare(j.gpa, j.io, j.inputs);
+        j.result = if (j.stash) |oid| compareStash(j.gpa, j.io, j.root, oid, j.commit) else compare(j.gpa, j.io, j.inputs);
         j.done.store(true, .release);
         j.wake.call(j.wake.ctx);
     }
@@ -156,7 +158,7 @@ fn compare(gpa: std.mem.Allocator, io: std.Io, inputs: []const Input) error{OutO
 /// repository's `stash.showIncludeUntracked` says so, as `git stash
 /// show`. Links, submodules, binary files and those past `max_bytes`
 /// show nothing. On a thread of its own: `gpa` thread-safe.
-fn compareStash(gpa: std.mem.Allocator, io: std.Io, root: []const u8, oid: @import("../git/object.zig").Oid) error{OutOfMemory}!Result {
+fn compareStash(gpa: std.mem.Allocator, io: std.Io, root: []const u8, oid: @import("../git/object.zig").Oid, commit: bool) error{OutOfMemory}!Result {
     var out: Result = .{ .arena = .init(gpa) };
     errdefer out.arena.deinit();
     const a = out.arena.allocator();
@@ -164,7 +166,9 @@ fn compareStash(gpa: std.mem.Allocator, io: std.Io, root: []const u8, oid: @impo
     defer repo.deinit();
     const tree = repo.work_tree orelse return out;
     const untracked = @import("stashes.zig").showUntracked(gpa, &repo);
-    const changes = @import("../git/stash.zig").changes(a, &repo, oid, untracked) catch |e| switch (e) {
+    const stash = @import("../git/stash.zig");
+    const got = if (commit) stash.commitChanges(a, &repo, oid) else stash.changes(a, &repo, oid, untracked);
+    const changes = got catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             log.info("review: the stash's changes: {t}", .{e});
@@ -329,7 +333,8 @@ pub const Review = struct {
     /// A stash's changes shown, read-only (#431), in place of HEAD's.
     stash: ?Stashed = null,
 
-    pub const Stashed = struct { oid: @import("../git/object.zig").Oid, index: u32 };
+    /// A stash, or (`commit`, #575) a commit against its first parent.
+    pub const Stashed = struct { oid: @import("../git/object.zig").Oid, index: u32, commit: bool = false };
 
     pub fn deinit(r: *Review) void {
         if (r.job) |j| if (j.finish()) |res| {
@@ -398,7 +403,7 @@ pub const Review = struct {
                 gpa.free(root);
                 return;
             };
-            j.* = .{ .gpa = gpa, .io = bg.io, .inputs = &.{}, .wake = bg.wake, .stash = st.oid, .root = root };
+            j.* = .{ .gpa = gpa, .io = bg.io, .inputs = &.{}, .wake = bg.wake, .stash = st.oid, .commit = st.commit, .root = root };
             j.thread = std.Thread.spawn(.{}, Job.run, .{j}) catch |e| {
                 log.warn("review: no thread: {t}", .{e});
                 gpa.free(root);
@@ -477,7 +482,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     defer f.endNode();
     const close_w = ch;
     // A stash's (#431), read-only.
-    const title = if (r.stash) |st| try std.fmt.allocPrint(f.arena, "Changes in stash@{{{d}}}", .{st.index}) else "Changes since HEAD";
+    const title = if (r.stash) |st| (if (st.commit) try std.fmt.allocPrint(f.arena, "Changes in commit {s}", .{(&@import("../git/object.zig").hex(st.oid))[0..7]}) else try std.fmt.allocPrint(f.arena, "Changes in stash@{{{d}}}", .{st.index})) else "Changes since HEAD";
     try zui.widgets.label(f, .{ .x = rect.x + pad, .y = rect.y, .w = @max(0, rect.w - close_w - 2 * pad), .h = ch }, title, .{});
     if (try zui.widgets.iconButton(f, @src(), .{ .x = rect.x + rect.w - close_w, .y = rect.y, .w = close_w, .h = ch }, zui.icons.lucide.x, "Close Review", .{})) {
         r.shown = false;
@@ -498,7 +503,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         return null;
     };
     if (res.files.len == 0) {
-        try zui.widgets.label(f, note, if (r.busy() or r.stale) "Reading the changes…" else if (r.stash != null) "This stash changes no text files." else "No changes since HEAD.", .{ .color = c.text_muted });
+        try zui.widgets.label(f, note, if (r.busy() or r.stale) "Reading the changes…" else if (r.stash) |st| (if (st.commit) "This commit changes no text files." else "This stash changes no text files.") else "No changes since HEAD.", .{ .color = c.text_muted });
         return null;
     }
     // The rows: a header per file, then its lines.

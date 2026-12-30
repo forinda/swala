@@ -22,6 +22,7 @@
 //!   "tab_width": 4,                      // 1 to 16
 //!   "line_numbers": true,
 //!   "hot_exit": true,                    // quit keeps unsaved work (#141)
+//!   "save.auto": "off",                  // or after_delay, on_focus_change, on_window_change (#637)
 //!   "vim_mode": false,                   // modal editing (#144)
 //!   "languages": { "markdown": { "tab_width": 2 } },
 //!   "file_types": { ".jsonl": "json", "Zonfile": "zig" },
@@ -81,10 +82,25 @@ pub const Options = struct {
     /// Language servers' inlay hints (types, parameter names) drawn
     /// muted after their line (#262).
     inlay_hints: bool = true,
+    /// Code lenses (#570): language servers' labels above lines ("Run",
+    /// "3 references") that run a command when pressed.
+    code_lens: bool = true,
+    /// The commit that last changed the caret's line at its end and in
+    /// the status bar (#575).
+    inline_blame: bool = true,
+    /// Lenses above each symbol: its latest change and its authors, from
+    /// the file's blame (#576); off unless set, per language too.
+    git_code_lens: bool = false,
+    /// Run File saves the file first (#572, `run.save_first`).
+    run_save_first: bool = true,
     /// The diff view's layout (`diff.layout`, #418).
     diff_layout: DiffLayout = .unified,
     /// Where the panel is (`panel.position`, #495).
     panel_position: PanelPosition = .bottom,
+    /// When files save by themselves (`save.auto`, #637).
+    save_auto: AutoSave = .off,
+    /// `after_delay`'s wait after the last edit (`save.auto_delay_ms`).
+    save_auto_delay_ms: u32 = 1000,
     /// Where each view lives (`layout.views`, #497).
     views: ViewPlaces = view_places_default,
     /// Every remote fetched every 3 minutes while a repository's folder is
@@ -140,12 +156,15 @@ pub const Options = struct {
     }
 
     pub const SetError = error{ UnknownOption, BadValue };
+    /// `save.auto_delay_ms`'s bounds (#637).
+    pub const min_auto_delay_ms = 100;
+    pub const max_auto_delay_ms = 60_000;
 
     /// Sets option `name` to `value`.
     /// `name` is config.json's key or the field's name (`set_option`'s
     /// schema lists the fields: `git_autofetch` for `git.autofetch`).
     pub fn set(o: *Options, name_in: []const u8, value: std.json.Value) SetError!void {
-        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "release_notes_show_on_update", "release_notes.show_on_update" }, .{ "diff_layout", "diff.layout" }, .{ "panel_position", "panel.position" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" } };
+        const dotted = [_][2][]const u8{ .{ "git_autofetch", "git.autofetch" }, .{ "explorer_git_status", "explorer.git_status" }, .{ "release_notes_show_on_update", "release_notes.show_on_update" }, .{ "diff_layout", "diff.layout" }, .{ "panel_position", "panel.position" }, .{ "terminal_font_size", "terminal.font_size" }, .{ "terminal_line_height", "terminal.line_height" }, .{ "save_auto", "save.auto" }, .{ "save_auto_delay_ms", "save.auto_delay_ms" }, .{ "run_save_first", "run.save_first" } };
         var name = name_in;
         for (dotted) |d| if (std.mem.eql(u8, name, d[0])) {
             name = d[1];
@@ -168,6 +187,14 @@ pub const Options = struct {
             o.conceal = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "inlay_hints")) {
             o.inlay_hints = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "git_code_lens")) {
+            o.git_code_lens = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "inline_blame")) {
+            o.inline_blame = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "code_lens")) {
+            o.code_lens = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "run.save_first")) {
+            o.run_save_first = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "git.autofetch")) {
             o.git_autofetch = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "explorer.git_status")) {
@@ -177,6 +204,12 @@ pub const Options = struct {
         } else if (std.mem.eql(u8, name, "diff.layout")) {
             if (value != .string) return error.BadValue;
             o.diff_layout = std.meta.stringToEnum(DiffLayout, value.string) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "save.auto")) {
+            if (value != .string) return error.BadValue;
+            o.save_auto = std.meta.stringToEnum(AutoSave, value.string) orelse return error.BadValue;
+        } else if (std.mem.eql(u8, name, "save.auto_delay_ms")) {
+            if (value != .integer or value.integer < min_auto_delay_ms or value.integer > max_auto_delay_ms) return error.BadValue;
+            o.save_auto_delay_ms = @intCast(value.integer);
         } else if (std.mem.eql(u8, name, "panel.position")) {
             if (value != .string) return error.BadValue;
             o.panel_position = std.meta.stringToEnum(PanelPosition, value.string) orelse return error.BadValue;
@@ -246,6 +279,10 @@ pub const Pipe = enum { off, user, agents };
 /// each other, or beside each other with bands joining each change.
 pub const DiffLayout = enum { unified, split, guided };
 
+/// When files save by themselves (`save.auto`, #637), as VS Code's
+/// `files.autoSave`.
+pub const AutoSave = enum { off, after_delay, on_focus_change, on_window_change };
+
 /// The views that can move (#497): the side bars' and the terminal.
 pub const ViewId = enum { explorer, search, source_control, outline, run_and_debug, composer, plugins, terminal };
 /// Where a view lives: the side bar left of the editor, the one right
@@ -307,6 +344,7 @@ pub const From = struct {
     terminal_default_profile: ?layersMod.Kind = null,
     diff_layout: ?layersMod.Kind = null,
     panel_position: ?layersMod.Kind = null,
+    save_auto: ?layersMod.Kind = null,
     views: ?layersMod.Kind = null,
     /// Each of `Options.chrome_keys` (#533).
     chrome: [Options.chrome_keys.len]?layersMod.Kind = @splat(null),
@@ -369,11 +407,23 @@ pub const Language = struct {
     line_height: ?f32 = null,
     /// Formatted before each save (#101); off unless set.
     format_on_save: ?bool = null,
+    /// Git lenses above its symbols (#576), over `git_code_lens`.
+    git_code_lens: ?bool = null,
 };
 
 /// The formatter picked for a language (#101): `formatters` in
 /// config.json, `"rust": "rustfmt"` (a short name) or `"rust:rustfmt"`.
 pub const FormatterPick = struct { language: []const u8, name: []const u8 };
+
+/// How Run File runs a language's files and Run Selection its REPL
+/// (#572): `runners` in config.json by language name, `{ "run":
+/// "python3 -u ${file}", "repl": "python3 -q" }`, each a shell command
+/// (`/bin/sh -c`) with launch.json's variables filled in, quoted; null
+/// a layer below's left alone, `false` (the whole entry) none.
+pub const LanguageRunner = struct { language: []const u8, run: ?[]const u8 = null, repl: ?[]const u8 = null };
+
+/// A runner's command, at most.
+pub const max_runner_command = 4096;
 
 /// The linters wanted for a language (#102): `linters` in config.json,
 /// `"json": false` none, `"rust": ["clippy"]` only those (short or
@@ -520,6 +570,8 @@ pub const Config = struct {
     languages: []const Language = &.{},
     /// The formatter picked per language (#101).
     formatters: []const FormatterPick = &.{},
+    /// Run File's and Run Selection's commands per language (#572).
+    runners: []const LanguageRunner = &.{},
     /// The linters wanted per language (#102).
     linters: []const LinterPick = &.{},
     file_types: []const FileType = &.{},
@@ -696,11 +748,17 @@ pub const Config = struct {
                     c.keymap_preset = got;
                     c.from.keymap_preset = c.kind;
                 } else log.warn("{s}: keymap_preset: not vscode, jetbrains or sublime; left out", .{file});
+            } else if (std.mem.eql(u8, key, "save.auto") or std.mem.eql(u8, key, "save.auto_delay_ms")) {
+                if (c.options.set(key, v)) {
+                    if (key.len == "save.auto".len) c.from.save_auto = c.kind;
+                } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, if (key.len == "save.auto".len) "not off, after_delay, on_focus_change or on_window_change" else "not a whole number from 100 to 60000" });
+            } else if (std.mem.eql(u8, key, "run.save_first")) {
+                c.options.set(key, v) catch log.warn("{s}: {s}: not true or false; left out", .{ file, key });
             } else if (std.mem.eql(u8, key, "line_height")) {
                 if (c.options.set(key, v)) {
                     c.from.line_height = c.kind;
                 } else |_| log.warn("{s}: line_height: not a number from 1 to {d}; left out", .{ file, Options.max_line_height });
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "release_notes.show_on_update") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "code_lens") or std.mem.eql(u8, key, "inline_blame") or std.mem.eql(u8, key, "git_code_lens") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "release_notes.show_on_update") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind else if (key[0] == 'p') c.from.panel_position = c.kind else if (key[0] == 'r') c.from.release_notes_show_on_update = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -727,12 +785,21 @@ pub const Config = struct {
                     if (l.tab_width == null) l.tab_width = old.tab_width;
                     if (l.line_height == null) l.line_height = old.line_height;
                     if (l.format_on_save == null) l.format_on_save = old.format_on_save;
+                    if (l.git_code_lens == null) l.git_code_lens = old.git_code_lens;
                 };
                 c.languages = try merge(Language, "name", a, c.languages, over);
             } else if (std.mem.eql(u8, key, "linters")) {
                 c.linters = try merge(LinterPick, "language", a, c.linters, try parseLinters(a, v, file));
             } else if (std.mem.eql(u8, key, "formatters")) {
                 c.formatters = try merge(FormatterPick, "language", a, c.formatters, try parseFormatters(a, v, file));
+            } else if (std.mem.eql(u8, key, "runners")) {
+                const over = try parseRunners(a, v, file);
+                // A command a layer sets alone keeps the other below.
+                for (over) |*r| for (c.runners) |old| if (std.mem.eql(u8, old.language, r.language)) {
+                    if (r.run == null) r.run = old.run;
+                    if (r.repl == null) r.repl = old.repl;
+                };
+                c.runners = try merge(LanguageRunner, "language", a, c.runners, over);
             } else if (std.mem.eql(u8, key, "env")) {
                 c.env = try merge(env_probe.Var, "name", a, c.env, try parseEnv(a, v, file));
             } else if (std.mem.eql(u8, key, "file_types")) {
@@ -895,6 +962,8 @@ pub const Config = struct {
             while (fit.next()) |f| {
                 if (std.mem.eql(u8, f.key_ptr.*, "format_on_save")) {
                     if (f.value_ptr.* == .bool) l.format_on_save = f.value_ptr.bool else log.warn("{s}: languages.{s}.format_on_save: not true or false; left out", .{ file, name });
+                } else if (std.mem.eql(u8, f.key_ptr.*, "git_code_lens")) {
+                    if (f.value_ptr.* == .bool) l.git_code_lens = f.value_ptr.bool else log.warn("{s}: languages.{s}.git_code_lens: not true or false; left out", .{ file, name });
                 } else if (std.mem.eql(u8, f.key_ptr.*, "line_height")) {
                     l.line_height = Options.lineHeight(f.value_ptr.*) orelse blk: {
                         log.warn("{s}: languages.{s}.line_height: not a number from 1 to {d}; left out", .{ file, name, Options.max_line_height });
@@ -936,6 +1005,58 @@ pub const Config = struct {
             try out.append(a, .{ .language = e.key_ptr.*, .names = names });
         }
         return out.items;
+    }
+
+    fn parseRunners(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]LanguageRunner {
+        if (v != .object) {
+            log.warn("{s}: runners: not an object; left out", .{file});
+            return &.{};
+        }
+        var out: std.ArrayList(LanguageRunner) = .empty;
+        var it = v.object.iterator();
+        each: while (it.next()) |e| {
+            const name = e.key_ptr.*;
+            if (name.len == 0 or name.len > plugin.max_id) continue;
+            var r: LanguageRunner = .{ .language = name };
+            switch (e.value_ptr.*) {
+                // Turned off: both commands empty, over what's below.
+                .bool => |b| if (!b) {
+                    r.run = "";
+                    r.repl = "";
+                } else {
+                    log.warn("{s}: runners.{s}: true isn't a runner; left out", .{ file, name });
+                    continue;
+                },
+                .object => |o| {
+                    var fit = o.iterator();
+                    while (fit.next()) |f| {
+                        const which: *?[]const u8 = if (std.mem.eql(u8, f.key_ptr.*, "run")) &r.run else if (std.mem.eql(u8, f.key_ptr.*, "repl")) &r.repl else {
+                            log.warn("{s}: runners.{s}.{s}: not run or repl; left out", .{ file, name, f.key_ptr.* });
+                            continue;
+                        };
+                        const cmd = f.value_ptr.*;
+                        if (cmd != .string or cmd.string.len > max_runner_command or std.mem.indexOfAny(u8, cmd.string, "\x00\n\r") != null) {
+                            log.warn("{s}: runners.{s}.{s}: not a one-line command of at most {d} bytes; left out", .{ file, name, f.key_ptr.*, max_runner_command });
+                            continue :each;
+                        }
+                        which.* = cmd.string;
+                    }
+                },
+                else => {
+                    log.warn("{s}: runners.{s}: not an object or false; left out", .{ file, name });
+                    continue;
+                },
+            }
+            try out.append(a, r);
+        }
+        return out.items;
+    }
+
+    /// The runner for a language, by any of its names; its commands
+    /// empty when turned off.
+    pub fn runnerFor(c: *const Config, names: []const []const u8) ?LanguageRunner {
+        for (names) |n| for (c.runners) |r| if (std.mem.eql(u8, r.language, n)) return r;
+        return null;
     }
 
     fn parseFormatters(a: std.mem.Allocator, v: std.json.Value, file: []const u8) error{OutOfMemory}![]const FormatterPick {
@@ -1613,6 +1734,13 @@ pub const Config = struct {
     }
 
     /// Whether files in `language` are formatted before they're saved.
+    /// Whether files in `language` get git lenses (#576): its own
+    /// `languages.<name>.git_code_lens`, else `git_code_lens`.
+    pub fn gitCodeLens(c: *const Config, language: ?[]const u8) bool {
+        if (languages.byName(language orelse "")) |lang| for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) if (l.git_code_lens) |on| return on;
+        return c.options.git_code_lens;
+    }
+
     pub fn formatOnSave(c: *const Config, language: ?[]const u8) bool {
         const lang = languages.byName(language orelse return false) orelse return false;
         for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) return l.format_on_save orelse false;
@@ -1701,7 +1829,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "code_lens", "inline_blame", "git_code_lens", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "run.save_first", "save.auto", "save.auto_delay_ms", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "runners", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");
@@ -1712,10 +1840,10 @@ pub const Layer = layersMod.Layer;
 /// apply only once its folder is trusted (#152, `trust.zig`).
 // ponytail: swala's own keys; plugins' settings join when plugins
 // declare settings of their own, by a `trust` mark in their schema.
-pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe" };
+pub const gated_keys = [_][]const u8{ "language_servers", "plugins", "env", "terminal.profiles", "terminal.default_profile", "pipe", "runners" };
 
 /// swala's own dotted keys, not a plugin's.
-const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
+const own_dotted = [_][]const u8{ "terminal.font", "terminal.font_size", "terminal.line_height", "save.auto", "save.auto_delay_ms", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts" };
 
 pub fn isGated(key: []const u8) bool {
     for (gated_keys) |g| if (std.mem.eql(u8, g, key)) return true;
@@ -1838,6 +1966,12 @@ test "set_option changes an option while swala runs; bad ones are refused" {
     try testing.expect(!o.inlay_hints);
     try testing.expectError(error.BadValue, o.set("inlay_hints", .{ .integer = 0 }));
     o.inlay_hints = true;
+    // Code lenses (#570): on by default, a bool.
+    try testing.expect(o.code_lens);
+    try o.set("code_lens", .{ .bool = false });
+    try testing.expect(!o.code_lens);
+    try testing.expectError(error.BadValue, o.set("code_lens", .{ .integer = 0 }));
+    o.code_lens = true;
     try testing.expectError(error.BadValue, o.set("conceal", .{ .string = "values" }));
     o.conceal = true;
     var c = try Config.parse(testing.allocator, "{ \"conceal\": false }", "config.json");
@@ -2996,6 +3130,24 @@ test "diff.layout (#418): unified, split or guided; anything else left out" {
     try std.testing.expectEqual(DiffLayout.unified, d.options.diff_layout);
 }
 
+test "save.auto (#637): off, after a delay, on focus change, on window change; the delay 100 to 60000 ms; anything else left out" {
+    const gpa = std.testing.allocator;
+    var c = try Config.parse(gpa, "{ \"save.auto\": \"after_delay\", \"save.auto_delay_ms\": 2500 }", "config.json");
+    defer c.deinit();
+    try std.testing.expectEqual(AutoSave.after_delay, c.options.save_auto);
+    try std.testing.expectEqual(2500, c.options.save_auto_delay_ms);
+    try std.testing.expectEqual(layersMod.Kind.user, c.from.save_auto.?);
+    std.testing.log_level = .err;
+    defer std.testing.log_level = .warn;
+    var d = try Config.parse(gpa, "{ \"save.auto\": \"sometimes\", \"save.auto_delay_ms\": 5 }", "config.json");
+    defer d.deinit();
+    try std.testing.expectEqual(AutoSave.off, d.options.save_auto);
+    try std.testing.expectEqual(1000, d.options.save_auto_delay_ms);
+    var o: Options = .{};
+    try o.set("save_auto", .{ .string = "on_window_change" });
+    try std.testing.expectEqual(AutoSave.on_window_change, o.save_auto);
+}
+
 test "a project's layer (#484 review): its config.json a link isn't read" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -3078,4 +3230,34 @@ test "layout.views (#497): each view's place over the defaults; what isn't one l
         defer d.deinit();
         for (std.enums.values(ViewId)) |id| try std.testing.expectEqual(view_places_default.get(id), d.options.views.get(id));
     }
+}
+
+test "runners (#572): run and repl per language by name, a layer's one command over the other below, false none, bad ones left out; run.save_first" {
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "runners": { "python": { "run": "python3 -u ${file}", "repl": "python3 -q" },
+        \\               "go": { "run": "go run ${file}" }, "ruby": { "run": 3 }, "lua": true,
+        \\               "sh": { "run": "a\nb" }, "c": { "build": "x" } },
+        \\  "run.save_first": false }
+    , "config.json");
+    defer c.deinit();
+    try testing.expect(!c.options.run_save_first);
+    const py = c.runnerFor(&.{ "py", "python" }).?;
+    try testing.expectEqualStrings("python3 -u ${file}", py.run.?);
+    try testing.expectEqualStrings("python3 -q", py.repl.?);
+    try testing.expectEqual(null, c.runnerFor(&.{"go"}).?.repl);
+    // A wrong command leaves the language out; another key alone.
+    try testing.expectEqual(null, c.runnerFor(&.{"ruby"}));
+    try testing.expectEqual(null, c.runnerFor(&.{"lua"}));
+    try testing.expectEqual(null, c.runnerFor(&.{"sh"}));
+    try testing.expectEqual(null, c.runnerFor(&.{"c"}).?.run);
+    // A layer over it: its run alone, the repl kept; false turns it off.
+    try c.apply(testing.allocator, "{ \"runners\": { \"python\": { \"run\": \"py ${file}\" }, \"go\": false } }", "user");
+    const over = c.runnerFor(&.{"python"}).?;
+    try testing.expectEqualStrings("py ${file}", over.run.?);
+    try testing.expectEqualStrings("python3 -q", over.repl.?);
+    try testing.expectEqualStrings("", c.runnerFor(&.{"go"}).?.run.?);
+    try testing.expect(isGated("runners"));
 }

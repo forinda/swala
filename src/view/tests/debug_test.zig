@@ -139,6 +139,17 @@ const Rig = struct {
     }
 };
 
+test "debugging (#615): off Linux, F5 says debugging isn't here yet, not that a configuration is missing" {
+    if (@import("builtin").os.tag == .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    try h.frame();
+    h.key(.f5, .{});
+    try h.frame();
+    try std.testing.expect(std.mem.startsWith(u8, h.view.notice.text(), "Debugging isn't on Windows yet"));
+}
+
 test "debugging (#325): an untrusted folder's launch.json listed as gated; agents refused, the person told why and nothing started" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;

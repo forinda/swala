@@ -60,6 +60,9 @@ pub const Capabilities = struct {
     document_symbol: bool = false,
     workspace_symbol: bool = false,
     inlay_hint: bool = false,
+    /// `textDocument/codeLens` (#570), and `codeLens/resolve`.
+    code_lens: bool = false,
+    code_lens_resolve: bool = false,
     formatting: bool = false,
     range_formatting: bool = false,
     encoding: position.Encoding = .utf16,
@@ -157,6 +160,12 @@ pub const Heard = union(enum) {
     /// The workspace's symbols matching a query.
     workspace_symbols: Symbols,
     inlay_hints: struct { id: u64, hints: []const InlayHint = &.{} },
+    /// A document's code lenses (#570).
+    code_lens: struct { id: u64, lenses: []const CodeLens = &.{} },
+    /// `codeLens/resolve`'s reply: the lens filled in (null: refused).
+    code_lens_resolved: struct { id: u64, lens: ?CodeLens = null },
+    /// `workspace/codeLens/refresh`: ask the lenses again (answered).
+    code_lens_refresh,
     /// A formatting reply: its edits (null when refused: `refused`).
     formatted: struct { id: u64, edits: ?[]const TextEdit = null, refused: ?[]const u8 = null },
     /// `$/progress` (work done progress): a server's long task.
@@ -191,6 +200,13 @@ pub const Symbol = struct {
     depth: u8 = 0,
     uri: []const u8 = "",
 };
+
+/// A code lens (#570): its line, its command's title (empty while it
+/// isn't resolved), the command and the lens as JSON text ("" none).
+pub const CodeLens = struct { line: u32, title: []const u8, command: []const u8, raw: []const u8 };
+
+/// Most code lenses read from one reply.
+pub const max_code_lenses = 10_000;
 
 /// An inlay hint: its text at a position (labels joined).
 pub const InlayHint = struct { at: position.Position, label: []const u8 };
@@ -372,7 +388,7 @@ pub const Doc = struct {
 };
 
 pub const Method = enum { definition, hover };
-const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, signature, document_symbol, workspace_symbol, inlay_hint, formatting, range_formatting, shutdown };
+const Kind = enum { initialize, definition, hover, completion, references, prepare_rename, rename, code_action, resolve, execute, signature, document_symbol, workspace_symbol, inlay_hint, code_lens, code_lens_resolve, formatting, range_formatting, shutdown };
 
 /// Output waiting past this: the server stopped reading, it's hung.
 pub const max_out = 64 << 20;
@@ -498,6 +514,7 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
             .signatureHelp = .{ .contextSupport = true, .signatureInformation = .{ .documentationFormat = &[_][]const u8{ "plaintext", "markdown" }, .parameterInformation = .{ .labelOffsetSupport = true }, .activeParameterSupport = true } },
             .documentSymbol = .{ .hierarchicalDocumentSymbolSupport = true },
             .inlayHint = struct {}{},
+            .codeLens = struct {}{},
             .formatting = struct {}{},
             .rangeFormatting = struct {}{},
             .rename = .{ .prepareSupport = true },
@@ -509,7 +526,7 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
                 .resolveSupport = .{ .properties = &[_][]const u8{"edit"} },
             },
         },
-        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = struct {}{}, .symbol = struct {}{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
+        .workspace = .{ .configuration = true, .workspaceFolders = true, .applyEdit = true, .workspaceEdit = .{ .documentChanges = true }, .executeCommand = struct {}{}, .codeLens = .{ .refreshSupport = true }, .symbol = struct {}{}, .didChangeWatchedFiles = .{ .dynamicRegistration = false } },
         .window = .{ .workDoneProgress = true },
     };
     // Two literals: `initializationOptions` left out, not null, without any.
@@ -909,6 +926,28 @@ pub fn askInlayHints(c: *Client, doc: *const Doc, from: usize, to: usize) error{
     return c.taken(id);
 }
 
+/// Asks for `doc`'s code lenses (#570).
+pub fn askCodeLens(c: *Client, doc: *const Doc) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.code_lens)) return null;
+    const id = c.next_id;
+    try c.request(.code_lens, .{ .textDocument = .{ .uri = doc.uri } });
+    return c.taken(id);
+}
+
+/// Sends a lens back to be filled in (`raw`: the lens as JSON text).
+pub fn resolveCodeLens(c: *Client, raw: []const u8) error{OutOfMemory}!?u64 {
+    if (!c.can(c.caps.code_lens_resolve) or raw.len == 0) return null;
+    var arena: std.heap.ArenaAllocator = .init(c.gpa);
+    defer arena.deinit();
+    const v = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), raw, .{}) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null, // ours, as read: never
+    };
+    const id = c.next_id;
+    try c.request(.code_lens_resolve, v);
+    return c.taken(id);
+}
+
 /// Asks for the edits formatting `doc` (`range`: only that part, when
 /// the server formats ranges).
 pub fn askFormatting(c: *Client, doc: *const Doc, range: ?[2]usize, tab_size: u32, spaces: bool) error{OutOfMemory}!?u64 {
@@ -1017,7 +1056,11 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
     const id = get(msg, "id");
     if (method) |m| {
         if (m != .string) return; // nothing to answer to
-        if (id) |i| if (std.mem.eql(u8, m.string, "workspace/applyEdit")) {
+        if (id) |i| if (std.mem.eql(u8, m.string, "workspace/codeLens/refresh")) {
+            if (i != .integer and i != .string) return;
+            try c.reply(i, null);
+            return out.append(arena, .code_lens_refresh);
+        } else if (std.mem.eql(u8, m.string, "workspace/applyEdit")) {
             if (i != .integer and i != .string) return;
             const edit = get(get(msg, "params") orelse .null, "edit") orelse .null;
             return out.append(arena, .{ .apply_edit = .{ .id = i, .edit = try workspaceEditOf(arena, edit) } });
@@ -1062,6 +1105,8 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
             .document_symbol => try out.append(arena, .{ .symbols = .{ .id = k, .failed = true } }),
             .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = k, .failed = true } }),
             .inlay_hint => try out.append(arena, .{ .inlay_hints = .{ .id = k } }),
+            .code_lens => try out.append(arena, .{ .code_lens = .{ .id = k } }),
+            .code_lens_resolve => try out.append(arena, .{ .code_lens_resolved = .{ .id = k } }),
             .formatting, .range_formatting => try out.append(arena, .{ .formatted = .{ .id = k, .refused = why } }),
             .initialize, .shutdown => {},
         }
@@ -1107,6 +1152,8 @@ fn handle(c: *Client, arena: std.mem.Allocator, body: []const u8, out: *std.Arra
         .document_symbol => try out.append(arena, .{ .symbols = .{ .id = kind.key, .list = try symbolsOf(arena, result) } }),
         .workspace_symbol => try out.append(arena, .{ .workspace_symbols = .{ .id = kind.key, .list = try symbolsOf(arena, result) } }),
         .inlay_hint => try out.append(arena, .{ .inlay_hints = .{ .id = kind.key, .hints = try inlayHintsOf(arena, result) } }),
+        .code_lens => try out.append(arena, .{ .code_lens = .{ .id = kind.key, .lenses = try lensesOf(arena, result) } }),
+        .code_lens_resolve => try out.append(arena, .{ .code_lens_resolved = .{ .id = kind.key, .lens = try lensOf(arena, result) } }),
         .formatting, .range_formatting => {
             var total: usize = 0;
             const edits = if (result == .null) &[_]TextEdit{} else try textEditsOf(arena, result, &total);
@@ -1287,6 +1334,10 @@ fn capabilities(caps: std.json.Value, encoding: std.json.Value) Capabilities {
     out.document_symbol = provided(get(caps, "documentSymbolProvider"));
     out.workspace_symbol = provided(get(caps, "workspaceSymbolProvider"));
     out.inlay_hint = provided(get(caps, "inlayHintProvider"));
+    if (get(caps, "codeLensProvider")) |cl| if (cl == .object) {
+        out.code_lens = true;
+        if (get(cl, "resolveProvider")) |rp| out.code_lens_resolve = rp == .bool and rp.bool;
+    };
     out.formatting = provided(get(caps, "documentFormattingProvider"));
     out.range_formatting = provided(get(caps, "documentRangeFormattingProvider"));
     if (get(caps, "codeActionProvider")) |a| {
@@ -1546,6 +1597,32 @@ fn cutUtf8(t: []const u8, max: usize) []const u8 {
     return t[0..n];
 }
 
+/// A codeLens reply's lenses: each with a start line; a command's
+/// title a string or the lens has none; at most `max_code_lenses`.
+fn lensesOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const CodeLens {
+    if (result != .array) return &.{};
+    var out: std.ArrayList(CodeLens) = .empty;
+    for (result.array.items) |v| {
+        if (out.items.len == max_code_lenses) break;
+        try out.append(arena, try lensOf(arena, v) orelse continue);
+    }
+    return out.items;
+}
+
+/// One lens, or null when it doesn't read.
+fn lensOf(arena: std.mem.Allocator, v: std.json.Value) error{OutOfMemory}!?CodeLens {
+    const from = get(get(v, "range") orelse return null, "start") orelse return null;
+    const line = get(from, "line") orelse return null;
+    if (line != .integer or line.integer < 0 or line.integer > std.math.maxInt(u32)) return null;
+    var title: []const u8 = "";
+    var command: []const u8 = "";
+    if (get(v, "command")) |cmd| if (get(cmd, "title")) |t| if (t == .string) {
+        title = t.string;
+        command = try std.json.Stringify.valueAlloc(arena, cmd, .{});
+    };
+    return .{ .line = @intCast(line.integer), .title = title, .command = command, .raw = try std.json.Stringify.valueAlloc(arena, v, .{}) };
+}
+
 /// Inlay hints: a string label, or parts joined.
 fn inlayHintsOf(arena: std.mem.Allocator, result: std.json.Value) error{OutOfMemory}![]const InlayHint {
     if (result != .array) return &.{};
@@ -1603,6 +1680,11 @@ fn rangeOf(v: std.json.Value) ?Range {
 
 /// Lines and characters past `u32` are clamped (the text's end anyway);
 /// negative ones, or not integers, aren't positions.
+/// A JSON `Position` read (#570: a lens command's argument).
+pub fn positionFrom(v: std.json.Value) ?position.Position {
+    return positionOf(v);
+}
+
 fn positionOf(v: std.json.Value) ?position.Position {
     const l = get(v, "line") orelse return null;
     const ch = get(v, "character") orelse return null;
@@ -1632,6 +1714,8 @@ fn request(c: *Client, kind: Kind, params: anytype) error{OutOfMemory}!void {
         .document_symbol => "textDocument/documentSymbol",
         .workspace_symbol => "workspace/symbol",
         .inlay_hint => "textDocument/inlayHint",
+        .code_lens => "textDocument/codeLens",
+        .code_lens_resolve => "codeLens/resolve",
         .formatting => "textDocument/formatting",
         .range_formatting => "textDocument/rangeFormatting",
         .shutdown => "shutdown",
@@ -2664,4 +2748,96 @@ test "$/typescriptVersion (#537): the version and where it comes from, on one li
     try testing.expectEqual(max_ts_version, r.c.typescriptVersion().?[0].len);
     try r.send("{{\"jsonrpc\":\"2.0\",\"method\":\"$/typescriptVersion\",\"params\":{{\"version\":7}}}}", .{});
     try testing.expect(r.c.typescriptVersion() == null);
+}
+
+test "code lens (#570): offered with refresh; asked for a document; lenses read with their line, title, command and the lens itself; hostile ones left out" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    const gpa = testing.allocator;
+    try r.c.start(r.f.launch(), &.{"fake"}, "file:///project", null);
+    try r.pump();
+    const init_ = (try r.f.named(try r.f.received(), "initialize"))[0];
+    const offered = init_.object.get("params").?.object.get("capabilities").?.object;
+    try testing.expect(offered.get("textDocument").?.object.get("codeLens").? == .object);
+    try testing.expect(offered.get("workspace").?.object.get("codeLens").?.object.get("refreshSupport").?.bool);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"capabilities\":{{\"textDocumentSync\":2,\"codeLensProvider\":{{\"resolveProvider\":true}}}}}}}}", .{init_.object.get("id").?.integer});
+    try testing.expect(r.c.caps.code_lens and r.c.caps.code_lens_resolve);
+    var e = try @import("../Editor.zig").init(gpa, "fn a() {}\ntest \"b\" {}\n");
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a.zig"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try r.c.didOpen(&doc, &e.buffer);
+    const id = (try r.c.askCodeLens(&doc)).?;
+    try r.pump();
+    const asked = (try r.f.named(try r.f.received(), "textDocument/codeLens"))[0].object.get("params").?.object;
+    try testing.expectEqualStrings("file:///p/a.zig", asked.get("textDocument").?.object.get("uri").?.string);
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[" ++
+        "{{\"range\":{{\"start\":{{\"line\":1,\"character\":0}},\"end\":{{\"line\":1,\"character\":4}}}},\"command\":{{\"title\":\"Run test\",\"command\":\"zls.run\",\"arguments\":[1]}}}}," ++
+        "{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":2}}}},\"data\":7}}," ++
+        "{{\"range\":{{\"start\":{{\"line\":-1,\"character\":0}}}}}},{{\"command\":{{\"title\":\"no range\"}}}},3," ++
+        "{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}}}},\"command\":{{\"title\":5}}}}]}}", .{id});
+    const got = r.heard.items[0].code_lens;
+    try testing.expectEqual(id, got.id);
+    try testing.expectEqual(3, got.lenses.len); // the bad title: a lens without a command
+    try testing.expectEqual(1, got.lenses[0].line);
+    try testing.expectEqualStrings("Run test", got.lenses[0].title);
+    try testing.expect(std.mem.indexOf(u8, got.lenses[0].command, "\"zls.run\"") != null);
+    try testing.expectEqual(0, got.lenses[1].line);
+    try testing.expectEqualStrings("", got.lenses[1].command); // to resolve
+    try testing.expect(std.mem.indexOf(u8, got.lenses[1].raw, "\"data\":7") != null);
+    try testing.expectEqualStrings("", got.lenses[2].title);
+    // Resolved: the lens sent back, its command read.
+    const rid = (try r.c.resolveCodeLens(got.lenses[1].raw)).?;
+    try r.pump();
+    const sent = (try r.f.named(try r.f.received(), "codeLens/resolve"))[0].object.get("params").?.object;
+    try testing.expectEqual(7, sent.get("data").?.integer);
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}}}},\"command\":{{\"title\":\"2 references\",\"command\":\"x\"}}}}}}", .{rid});
+    const res = r.heard.items[0].code_lens_resolved;
+    try testing.expectEqual(rid, res.id);
+    try testing.expectEqualStrings("2 references", res.lens.?.title);
+}
+
+test "code lens (#570): workspace/codeLens/refresh is answered null and heard" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.ready(incremental);
+    _ = try r.f.received();
+    r.heard.clearRetainingCapacity();
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"workspace/codeLens/refresh\"}}", .{});
+    const msgs = try r.f.received();
+    try testing.expectEqual(4, msgs[0].object.get("id").?.integer);
+    try testing.expectEqual(std.json.Value.null, msgs[0].object.get("result").?);
+    try testing.expectEqual(Heard.code_lens_refresh, r.heard.items[0]);
+}
+
+test "code lens (#570): every prefix and byte flip of a reply reads without a crash, within max_code_lenses" {
+    const recorded = "[{\"range\":{\"start\":{\"line\":1,\"character\":0}},\"command\":{\"title\":\"Run\",\"command\":\"r\",\"arguments\":[{\"a\":[1,2]}]}},{\"range\":{\"start\":{\"line\":0}},\"data\":{\"k\":\"v\"}}]";
+    var buf: [recorded.len]u8 = undefined;
+    for (0..recorded.len * 2) |k| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        @memcpy(&buf, recorded);
+        const text = if (k < recorded.len) recorded[0..k] else blk: {
+            buf[k - recorded.len] ^= 0x5a;
+            break :blk &buf;
+        };
+        const v = std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}) catch continue;
+        _ = try lensesOf(a, v);
+        _ = try lensOf(a, v);
+    }
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var many: std.ArrayList(u8) = .empty;
+    try many.append(arena.allocator(), '[');
+    for (0..max_code_lenses + 5) |k| try many.appendSlice(arena.allocator(), if (k == 0) "{\"range\":{\"start\":{\"line\":0}}}" else ",{\"range\":{\"start\":{\"line\":0}}}");
+    try many.append(arena.allocator(), ']');
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), many.items, .{});
+    try testing.expectEqual(max_code_lenses, (try lensesOf(arena.allocator(), v)).len);
 }

@@ -25,13 +25,14 @@
 
 ## Platforms
 
-Linux (Wayland or X11) today; Windows and macOS come with zui v1.0.
+Linux (Wayland or X11), and Windows 10 and 11 as a zip without language servers, the terminal, the debugger or agents
+yet ([docs/install.md](docs/install.md#windows)); macOS comes with zui's window there.
 
 
 ## Installing
 
 Each [release](https://github.com/forinda/swala/releases) has Linux builds for x86_64 and aarch64 (glibc 2.31 or later):
-an AppImage, a Debian package and an archive. How to install each, checksums first: [docs/install.md](docs/install.md).
+an AppImage, a Debian package and an archive, and a Windows zip for x86_64. How to install each, checksums first: [docs/install.md](docs/install.md).
 
 ## Documentation
 
@@ -53,7 +54,7 @@ On the website: **https://swala.forinda.org/** (made from the files below).
 ## Releases
 
 Versions follow semver: before 1.0, a breaking change bumps the minor version. Each release ships Linux builds (glibc 2.31 or later)
-for x86_64 and aarch64 as an AppImage, a `.deb` and an archive, with `SHA256SUMS`; the zui release it's built on is the one
+for x86_64 and aarch64 as an AppImage, a `.deb` and an archive, and a Windows zip for x86_64, with `SHA256SUMS`; the zui release it's built on is the one
 `build.zig.zon` pins at its tag. What changed is in [CHANGELOG.md](CHANGELOG.md). How a release is made:
 [docs/releasing.md](docs/releasing.md).
 

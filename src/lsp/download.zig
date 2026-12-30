@@ -54,6 +54,9 @@ pub const Download = struct {
     /// out), `bin/<name>` a link to `program` in it: a Node server
     /// whose script imports the files beside it. `tar.gz` only.
     whole: bool = false,
+    /// A whole package's links passed over, never written (#604: a JRE's
+    /// `legal/` copies of its licenses); refused otherwise.
+    skip_links: bool = false,
     /// Packages the server needs beside its own (`with`, #359), each
     /// unpacked whole into `bin/<name>.with/<package>/` before the
     /// program is put in place, so a program there means they are too.
@@ -247,7 +250,7 @@ pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
     var sum: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &sum, .{});
     if (!std.mem.eql(u8, &sum, &dl.sha256)) return error.Checksum;
-    if (dl.whole) return installWhole(gpa, io, bin, name, dl.program, bytes);
+    if (dl.whole) return installWhole(gpa, io, bin, name, dl.program, bytes, dl.skip_links);
     const program = try unpack(gpa, bytes, dl.format, dl.program);
     defer gpa.free(program);
     var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
@@ -260,10 +263,10 @@ pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
 
 /// `"unpack": "all"`: the package in `bin/<name>.pkg/`, then `bin/<name>`
 /// a link to its program there (relative, so the folder can move).
-fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, program: []const u8, gz: []const u8) !void {
+fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, program: []const u8, gz: []const u8, skip_links: bool) !void {
     var pkg_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
     const pkg = try std.fmt.bufPrint(&pkg_buf, "{s}.pkg", .{name});
-    try putTree(gpa, io, bin, pkg, gz, program);
+    try putTree(gpa, io, bin, pkg, gz, program, skip_links);
     var target_buf: [std.fs.max_path_bytes]u8 = undefined;
     const target = try std.fmt.bufPrint(&target_buf, "{s}/{s}", .{ pkg, program });
     var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
@@ -278,8 +281,10 @@ fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []con
 /// `.<sub>.new`, then renamed over the one there (moved aside first, and
 /// deleted). `program`, when given, must be a file in it, and is made
 /// executable. Paths and sizes as `plugin_archive.server_limits` allow.
-fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, gz: []const u8, program: []const u8) !void {
-    var a = try archive.readWith(gpa, gz, archive.server_limits);
+fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, gz: []const u8, program: []const u8, skip_links: bool) !void {
+    var limits = archive.server_limits;
+    limits.skip_links = skip_links;
+    var a = try archive.readWith(gpa, gz, limits);
     defer a.deinit(gpa);
     if (program.len > 0) for (a.entries) |e| {
         if (e.kind == .file and std.mem.eql(u8, e.path, program)) break;
@@ -322,7 +327,7 @@ pub fn installPackage(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, serve
     try bin.createDirPath(io, with);
     var d = try bin.openDir(io, with, .{});
     defer d.close(io);
-    try putTree(gpa, io, d, pkg.name, bytes, "");
+    try putTree(gpa, io, d, pkg.name, bytes, "", false);
 }
 
 /// `${download:<name>}` in `v`'s strings (a server's settings) made the

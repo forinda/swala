@@ -565,3 +565,142 @@ test "#60 review: a save error says the file's whole name and goes once a save w
     try std.testing.expect(!doc.modified());
     try std.testing.expect(!h.view.notice.revealed);
 }
+
+test "save_all (#636): every modified file saved; one changed on disk refused and said, the rest saved; an agent's untitled one left" {
+    const commands = @import("../../commands.zig");
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    const b = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/src/b.zig", .{h.view.project.root}));
+    const u = try p.files.?.untitled();
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    for ([_]*@TypeOf(a.*){ a, b, u }) |o| {
+        try h.view.show(&o.doc.editor, &o.doc, null);
+        try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    }
+    // a.txt changed on disk since it was opened: refused.
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "from elsewhere, longer\n" });
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const agent: Buffer.Author = 9;
+    const out = (try commands.run(&h.view, arena.allocator(), agent, "save_all", null)).?;
+    try std.testing.expectEqualStrings("{\"saved\":1,\"not_saved\":[{\"file\":\"a.txt\",\"why\":\"it changed on disk since it was opened\"}],\"untitled\":1}", out);
+    const got = try p.read("src/b.zig");
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("xconst cat = 1;\n", got);
+    const kept = try p.read("a.txt");
+    defer std.testing.allocator.free(kept);
+    try std.testing.expectEqualStrings("from elsewhere, longer\n", kept);
+    try std.testing.expect(!b.doc.modified());
+    try std.testing.expect(a.doc.modified());
+    // Said once, summing up; the dialog never asked for an agent.
+    try std.testing.expect(h.view.notice.revealed);
+    try std.testing.expectEqualStrings("Saved 1 file. a.txt isn't saved: it changed on disk since it was opened. Untitled isn't saved: it needs a name (Save As).", h.view.notice.text());
+    try std.testing.expect(!h.view.save_wanted);
+
+    // The person's: the untitled one shown and its save dialog asked for.
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    _ = try commands.run(&h.view, arena.allocator(), Buffer.local, "save_all", null);
+    try std.testing.expect(h.view.save_wanted);
+    try std.testing.expectEqual(&u.doc, h.view.document.?);
+}
+
+test "save_all (#636): nothing modified says so" {
+    const commands = @import("../../commands.zig");
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try commands.run(&h.view, arena.allocator(), Buffer.local, "save_all", null);
+    try std.testing.expectEqualStrings("Nothing to save: no file has unsaved changes.", h.view.notice.text());
+}
+
+test "save_as (#636): a file saved under another name through the save dialog, starting at its name; the tab is that file from then on" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.show(&a.doc.editor, &a.doc, null);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    var portal: FakePortal = try .init(&h.ui);
+    defer portal.deinit();
+
+    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = abs_buf[0..try p.tmp.dir.realPathFile(std.testing.io, ".", &abs_buf)];
+    var uri_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    const uri = try std.fmt.bufPrint(&uri_buf, "file://{s}/c.txt", .{dir});
+    var app: SaveApp = .{ .view = &h.view, .portal = &portal, .response = 0, .uri = uri };
+    h.key(.s, .{ .ctrl = true, .shift = true });
+    try h.ui.run(std.testing.io, &h.w, &app, SaveApp.build);
+    try std.testing.expect(app.answered);
+    try std.testing.expectEqualStrings("a.txt", portal.asked_name);
+    try h.frame();
+    const got = try p.read("c.txt");
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("xone\ntwo cat\n", got);
+    const kept = try p.read("a.txt");
+    defer std.testing.allocator.free(kept);
+    try std.testing.expectEqualStrings("one\ntwo cat\n", kept);
+    try std.testing.expectEqualStrings("c.txt", std.fs.path.basename(a.doc.path));
+    try std.testing.expect(!a.doc.modified());
+    try std.testing.expectEqual(null, h.view.save_as);
+}
+
+test "close_folder (#636): the folder's tabs closed, no folder open, the Welcome tab shown, the last folder not brought back; unsaved changes asked about first" {
+    const commands = @import("../../commands.zig");
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    var path_buf: [192]u8 = undefined;
+    const a = try p.files.?.open(try std.fmt.bufPrint(&path_buf, "{s}/a.txt", .{h.view.project.root}));
+    defer h.view.show(&h.editor, null, null) catch {}; // before the files go
+    try h.view.showOpen(a);
+    try h.view.runLocal(.{ .insert = .{ .text = "x" } });
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const agent: Buffer.Author = 9;
+    try std.testing.expectError(error.NotAllowed, commands.run(&h.view, arena.allocator(), agent, "close_folder", null));
+
+    // Unsaved: asked; Cancel keeps all.
+    h.key(.k, .{ .ctrl = true });
+    h.key(.f, .{});
+    try h.frame();
+    _ = nodeOf(&h.ui, .dialog, "Save Changes?") orelse return error.TestExpectedDialog;
+    h.clickNode(.button, "Cancel");
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.project.root.len > 0);
+    try std.testing.expectEqual(1, p.files.?.list.items.len);
+
+    // Discard: closed.
+    _ = try commands.run(&h.view, arena.allocator(), Buffer.local, "close_folder", null);
+    try h.frame();
+    h.clickNode(.button, "Discard");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqualStrings("", h.view.project.root);
+    for (p.files.?.list.items) |o| try std.testing.expect(o.stand_in); // no file's tab left
+    try std.testing.expect(h.view.welcome_shown);
+    try std.testing.expect(h.view.recent.closed);
+    // A folder opened again: brought back from then on.
+    h.view.recent.add(.folder, "/srv/x");
+    try std.testing.expect(!h.view.recent.closed);
+}

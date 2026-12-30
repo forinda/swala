@@ -3,7 +3,8 @@
 //! The files and folders opened lately (#122), for the Welcome tab:
 //! the last `max`, most recent first, kept in swala's state folder
 //! (`$XDG_STATE_HOME/swala`, else `~/.local/state/swala`) as
-//! `recent.txt`, one per line: `file /abs/path` or `folder /abs/path`.
+//! `recent.txt`, one per line: `file /abs/path` or `folder /abs/path`,
+//! and `closed` first when Close Folder left none open (#636).
 //! Read at start (lines that aren't one of those, and paths gone since,
 //! left out), written whole on each change (a temporary file, then a
 //! rename). Nothing allocated: the list is fixed storage.
@@ -40,6 +41,16 @@ pub const Recent = struct {
     len: usize = 0,
     /// Changed since last saved.
     changed: bool = false,
+    /// Close Folder left no folder open (#636): swala started with no
+    /// arguments brings none back, until a folder is opened again.
+    closed: bool = false,
+
+    /// Close Folder (#636): no folder is brought back at the next start.
+    pub fn close(r: *Recent) void {
+        if (r.closed) return;
+        r.closed = true;
+        r.changed = true;
+    }
 
     pub fn items(r: *const Recent) []const Entry {
         return r.entries[0..r.len];
@@ -51,6 +62,7 @@ pub const Recent = struct {
     /// (#265), as reading the list back would.
     pub fn add(r: *Recent, kind: Kind, path: []const u8) void {
         if (!usable(path)) return;
+        if (kind == .folder) r.closed = false;
         r.remove(path);
         // A folder's files go first: they may make room for it, and
         // the oldest is dropped only if they don't.
@@ -96,6 +108,10 @@ pub const Recent = struct {
         var r: Recent = .{};
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |line| {
+            if (std.mem.eql(u8, line, "closed")) {
+                r.closed = true;
+                continue;
+            }
             if (r.len == max) break;
             const kind: Kind, const rest = if (std.mem.startsWith(u8, line, "file "))
                 .{ .file, line[5..] }
@@ -136,6 +152,7 @@ pub const Recent = struct {
     }
 
     pub fn write(r: *const Recent, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (r.closed) try w.writeAll("closed\n");
         for (r.items()) |*e| try w.print("{t} {s}\n", .{ e.kind, e.path() });
     }
 
@@ -327,4 +344,19 @@ test "recent (#332 review): adding a folder also takes out files inside folders 
     r.add(.folder, "/D");
     try testing.expect(!r.find("/A/f"));
     try testing.expect(r.find("/Z"));
+}
+
+test "closed (#636): Close Folder's mark kept in the list, written first; a folder opened takes it away" {
+    var r: Recent = .parse("closed\nfolder /srv/a\n");
+    try std.testing.expect(r.closed);
+    try std.testing.expectEqual(1, r.len);
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try r.write(&w);
+    try std.testing.expectEqualStrings("closed\nfolder /srv/a\n", w.buffered());
+    r.add(.folder, "/srv/b");
+    try std.testing.expect(!r.closed);
+    r.add(.file, "/srv/c.txt");
+    r.close();
+    try std.testing.expect(r.closed and r.changed);
 }

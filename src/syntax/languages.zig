@@ -32,6 +32,9 @@ pub const Language = struct {
     highlights: []const u8,
     /// Empty when nothing is embedded in it.
     injections: []const u8,
+    /// Its runnables query (#571): entry points captured `@run` (and
+    /// `@symbol`), each pattern `(#set! tag <runner's tag>)`; empty none.
+    runnables: []const u8 = "",
     /// Its queries come from nvim-treesitter, where of several patterns
     /// capturing one node the last written wins (tree-sitter's own: the
     /// first).
@@ -130,7 +133,16 @@ pub const json: Language = .{ .names = &.{ "json", "jsonc" }, .extensions = &.{ 
     .quotes = &.{.{ .char = '"' }},
     .numbers = true,
 } };
-pub const zig: Language = .{ .names = &.{"zig"}, .extensions = &.{ ".zig", ".zon" }, .grammar = ts.Language.zig, .highlights = ts.highlights_zig, .injections = ts.injections_zig, .later_wins = true, .lexer = .{
+/// Zig's entry point (#571): a top-level `main`, run by the zig plugin's
+/// `zig-main` runner.
+const runnables_zig =
+    \\((function_declaration name: (identifier) @symbol) @run
+    \\  (#eq? @symbol "main") (#set! tag zig-main) (#set! parent source_file))
+    \\((test_declaration [(string) (identifier)] @symbol) @run
+    \\  (#set! tag zig-test))
+;
+
+pub const zig: Language = .{ .names = &.{"zig"}, .extensions = &.{ ".zig", ".zon" }, .grammar = ts.Language.zig, .highlights = ts.highlights_zig, .injections = ts.injections_zig, .runnables = runnables_zig, .later_wins = true, .lexer = .{
     .line_comments = &.{"//"},
     .quotes = &.{ .{ .char = '"' }, .{ .char = '\'', .name = "character" } },
     .line_strings = &.{"\\\\"},
@@ -197,11 +209,35 @@ fn lists() [2][]const *const Language {
 
 /// The language called `name` (any case), if swala has it.
 pub fn byName(name: []const u8) ?*const Language {
+    if (exactly(name)) |l| return l;
+    // Short names fences and servers write (#631), tried when no
+    // language names them itself.
+    for (aliases) |al| if (std.ascii.eqlIgnoreCase(al[0], name)) for (al[1]) |to| {
+        if (exactly(to)) |l| return l;
+    };
+    return null;
+}
+
+fn exactly(name: []const u8) ?*const Language {
     for (lists()) |list| for (list) |l| for (l.names) |n| {
         if (std.ascii.eqlIgnoreCase(n, name)) return l;
     };
     return null;
 }
+
+/// A short name and the names it may stand for, tried in order.
+const aliases = [_]struct { []const u8, []const []const u8 }{
+    .{ "py", &.{"python"} },           .{ "py3", &.{"python"} },             .{ "python3", &.{"python"} },
+    .{ "rs", &.{"rust"} },             .{ "golang", &.{"go"} },              .{ "js", &.{"javascript"} },
+    .{ "mjs", &.{"javascript"} },      .{ "cjs", &.{"javascript"} },         .{ "node", &.{"javascript"} },
+    .{ "jsx", &.{"javascriptreact"} }, .{ "ts", &.{"typescript"} },          .{ "tsx", &.{"typescriptreact"} },
+    .{ "sh", &.{ "bash", "shell" } },  .{ "shell", &.{"bash"} },             .{ "zsh", &.{ "bash", "shell" } },
+    .{ "bash", &.{"shell"} },          .{ "yml", &.{"yaml"} },               .{ "c++", &.{"cpp"} },
+    .{ "cc", &.{"cpp"} },              .{ "cxx", &.{"cpp"} },                .{ "hpp", &.{"cpp"} },
+    .{ "h", &.{"c"} },                 .{ "kt", &.{"kotlin"} },              .{ "kts", &.{"kotlin"} },
+    .{ "rb", &.{"ruby"} },             .{ "cs", &.{ "csharp", "c_sharp" } }, .{ "c#", &.{ "csharp", "c_sharp" } },
+    .{ "zon", &.{"zig"} },             .{ "json5", &.{"json"} },             .{ "jsonl", &.{"json"} },
+};
 
 /// The language of a file named `path` whose text starts with `first`
 /// (its first line, or more).
@@ -396,4 +432,19 @@ test "git's files (#427): commit, merge, tag and squash messages as git-commit, 
     try testing.expectEqual(@as(?*const Language, null), detect("COMMIT_EDITMSG.bak", ""));
     // Colored by their lexer: no grammar.
     try testing.expectEqual(null, byName("git-commit").?.tsLanguage());
+}
+
+test "byName (#631): a short name a fence writes tried for the language it stands for, after every language's own names" {
+    try testing.expectEqual(&zig, byName("zon").?);
+    try testing.expectEqual(&json, byName("JSON5").?);
+    try testing.expectEqual(null, byName("py"));
+    const py: Language = .{ .names = &.{"python"}, .extensions = &.{".py"}, .highlights = "", .injections = "" };
+    const saved = plugins;
+    defer plugins = saved;
+    plugins = &.{&py};
+    try testing.expectEqual(&py, byName("py").?);
+    // A language naming the short form itself wins.
+    const own: Language = .{ .names = &.{ "pyish", "py" }, .extensions = &.{}, .highlights = "", .injections = "" };
+    plugins = &.{ &py, &own };
+    try testing.expectEqual(&own, byName("py").?);
 }

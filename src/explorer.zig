@@ -11,10 +11,11 @@
 //! VS Code and Zed (#147): a chain of single folders is one row (`a/b/c`),
 //! the file shown is revealed (its folders opened, its row selected), and
 //! letters typed in the tree select the next row starting with them.
-// ponytail: the whole tree is walked when the bar is shown (48 ms on
-// angular's 11,729 files), not each folder as it opens; nothing watches
-// the disk: the tree is read again when the window gets the focus back
-// and after Save As (`refresh`).
+// ponytail: the whole tree is walked on the frame (about 160 ms on
+// angular's 11,729 files), not each folder as it opens, nor on a thread
+// (#626); nothing watches the disk: the tree is read again when the
+// window gets the focus back and after Save As (`refresh`), then only
+// when it's shown, the bar shown again keeping it otherwise (#607).
 
 const std = @import("std");
 const zui = @import("zui");
@@ -47,6 +48,11 @@ const type_ms = 1000;
 
 pub const Explorer = struct {
     shown: bool = false,
+    /// The tree may be out of date (#607): a refresh came while hidden.
+    /// Shown again, it's read only then, or for another folder.
+    stale: bool = true,
+    /// The folder the tree was read from, by its hash.
+    read_from: u64 = 0,
     /// The bar's share of the window's width (zui's `split`).
     fraction: f32 = 0.22,
     /// The tree: node 0 is the root (the project's folder itself).
@@ -102,17 +108,30 @@ pub const Explorer = struct {
         e.* = .{};
     }
 
-    /// Shows or hides the bar; shown, the tree is read again from `root`.
+    /// Shows or hides the bar; shown, the tree read from `root` when it
+    /// may be out of date (#607: a big folder's walk was each show's
+    /// cost), else kept as it was.
     pub fn toggle(e: *Explorer, gpa: std.mem.Allocator, io: ?std.Io, root: []const u8) error{OutOfMemory}!void {
         e.shown = !e.shown;
         e.revealed.clearRetainingCapacity(); // shown again: the file shown revealed
         if (!e.shown or root.len == 0) return; // no folder: nothing to read
+        const same = e.read_from == std.hash.Wyhash.hash(0, root) and e.nodes.items.len > 0;
+        if (same and !e.stale) return;
         errdefer e.shown = false;
+        // The same folder's: read again with its open folders kept.
+        if (same) return e.refresh(gpa, io, root);
         try e.load(gpa, io, root);
     }
 
     /// The tree of the files under `root`, every folder closed.
     fn load(e: *Explorer, gpa: std.mem.Allocator, io_: ?std.Io, root: []const u8) error{OutOfMemory}!void {
+        e.stale = true; // until it's read whole
+        try e.loadFrom(gpa, io_, root);
+        e.stale = false;
+        e.read_from = std.hash.Wyhash.hash(0, root);
+    }
+
+    fn loadFrom(e: *Explorer, gpa: std.mem.Allocator, io_: ?std.Io, root: []const u8) error{OutOfMemory}!void {
         if (e.arena) |*a| _ = a.reset(.retain_capacity) else e.arena = .init(gpa);
         const a = e.arena.?.allocator();
         // The rows name nodes: gone with them, should the load fail.
@@ -476,7 +495,10 @@ pub const Explorer = struct {
     /// since), its open folders and selected row kept where they still
     /// are.
     pub fn refresh(e: *Explorer, gpa: std.mem.Allocator, io: ?std.Io, root: []const u8) error{OutOfMemory}!void {
-        if (!e.shown) return;
+        if (!e.shown) {
+            e.stale = true; // read when shown next
+            return;
+        }
         var keep: std.heap.ArenaAllocator = .init(gpa);
         defer keep.deinit();
         const a = keep.allocator();
@@ -688,6 +710,7 @@ test "a reload that runs out of memory leaves no rows naming nodes that are gone
     try e.setOpen(fa.allocator(), 0, true); // a/ open: more rows than the root alone
     try std.testing.expect(e.rows.items.len > 2);
     e.shown = false;
+    e.stale = true; // as the focus back while hidden: read when shown
     // More files than the last tree held: the reload must allocate.
     for (0..64) |k| {
         var name_buf: [16]u8 = undefined;
@@ -727,6 +750,30 @@ const Fixture = struct {
         return .{ fx.e.labelOf(r), fx.e.depthOf(r) };
     }
 };
+
+test "shown again (#607): the tree kept, not walked again; read again once a refresh came while hidden" {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.txt", .data = "" });
+    var root_buf: [128]u8 = undefined;
+    const root = try std.fmt.bufPrint(&root_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var e: Explorer = .{};
+    defer e.deinit(gpa);
+    try e.toggle(gpa, std.testing.io, root);
+    try std.testing.expectEqual(@as(usize, 1), e.rows.items.len);
+    try e.toggle(gpa, std.testing.io, root); // hidden
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.txt", .data = "" });
+    // Shown again: as it was (a big folder's walk is the toggle's cost).
+    try e.toggle(gpa, std.testing.io, root);
+    try std.testing.expectEqual(@as(usize, 1), e.rows.items.len);
+    // The focus back while hidden: read when it's shown next.
+    try e.toggle(gpa, std.testing.io, root);
+    try e.refresh(gpa, std.testing.io, root);
+    try std.testing.expectEqual(@as(usize, 1), e.rows.items.len);
+    try e.toggle(gpa, std.testing.io, root);
+    try std.testing.expectEqual(@as(usize, 2), e.rows.items.len);
+}
 
 test "compact folders (#147): a chain of single folders is one row, its names joined; open, its children one level in" {
     var fx: Fixture = undefined;

@@ -183,11 +183,12 @@ pub const Server = struct {
 
     /// Listens at `path`, unless a running swala already does (`InUse`).
     /// A socket left by one that's gone is replaced.
-    // ponytail: on Windows (where swala doesn't run yet) a refused
-    // connection comes back as `error.Unexpected` from std, so a stale
-    // socket is never replaced; map NTSTATUS CONNECTION_REFUSED there
-    // when swala gets a Windows window.
+    // ponytail: Linux only (#615): elsewhere nothing checks who connects
+    // (`fromUs`) and Windows' socket isn't made the user's alone; a
+    // peer check there (GetNamedPipeClientProcessId, getpeereid) is the
+    // upgrade.
     pub fn start(gpa: std.mem.Allocator, io: Io, path: []const u8, handler: Handler) StartError!*Server {
+        if (builtin.os.tag != .linux) return error.Unavailable;
         const address = net.UnixAddress.init(path) catch return error.Unavailable;
         // Anything at the path that isn't a socket is someone's file: left
         // alone, and never connected to (macOS fails that with ENOTSOCK,
@@ -677,4 +678,9 @@ test "a reply's line (#317 review): its limit holds for the piece with the newli
     line.clearRetainingCapacity();
     try testing.expectEqual(null, try appendLine(testing.allocator, &line, "ab", 4));
     try testing.expectEqualStrings("abcd", (try appendLine(testing.allocator, &line, "cd\nrest", 4)).?);
+}
+
+test "remote (#615): not served off Linux, where no one checks who connects" {
+    if (builtin.os.tag == .linux) return error.SkipZigTest;
+    try std.testing.expectError(error.Unavailable, Server.start(std.testing.allocator, std.testing.io, "swala-test.sock", undefined));
 }
