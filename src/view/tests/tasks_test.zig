@@ -233,3 +233,22 @@ test "tasks (#574 review): a task naming the shown file needs that file's folder
         try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Trust the file's folder") != null);
     }
 }
+
+test "tasks (#574 review): a task given a folder (a lens's, Rerun Last Task's) runs only while that folder is trusted" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    var other = std.testing.tmpDir(.{});
+    defer other.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try other.dir.realPathFile(std.testing.io, ".", &buf)];
+    const list = try tasks_view.offered(&r.h.view, r.arena.allocator());
+    try tasks_view.runTask(&r.h.view, list[0], dir);
+    try std.testing.expect(r.h.view.terminals.want_run == null);
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "Trust the task's folder") != null);
+    try r.h.view.trust.set(std.testing.allocator, dir, true);
+    try tasks_view.runTask(&r.h.view, list[0], dir);
+    try std.testing.expect(r.h.view.terminals.want_run != null);
+    try r.settle(true);
+}

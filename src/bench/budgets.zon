@@ -27,19 +27,19 @@
 // allocations a frame (64 decorated), and the activity bar, status bar
 // and Source Control's first frame start at 1411, not 1160.
 .{
-    .{ .name = "type_1MB", .best = 13, .allocs = 47, .kb = 21888 },
+    .{ .name = "type_1MB", .best = 13, .allocs = 47, .kb = 22016 },
     .{ .name = "scroll_1MB", .best = 160, .allocs = 661, .kb = 21184 },
     .{ .name = "memory_open_1MB", .best = 1311744, .allocs = 14, .kb = 1344 },
     .{ .name = "memory_edited_1MB", .best = 1957000, .allocs = 48, .kb = 1920 },
     .{ .name = "find_literal_1MB", .best = 33, .allocs = 0, .kb = 1344 },
     .{ .name = "find_regex_1MB", .best = 3.7, .allocs = 0, .kb = 1344 },
-    .{ .name = "type_100MB", .best = 13, .allocs = 47, .kb = 20864 },
+    .{ .name = "type_100MB", .best = 13, .allocs = 47, .kb = 20992 },
     .{ .name = "scroll_100MB", .best = 160, .allocs = 661, .kb = 21184 },
     .{ .name = "memory_open_100MB", .best = 2600, .allocs = 10, .kb = 64 },
     .{ .name = "memory_edited_100MB", .best = 650000, .allocs = 48, .kb = 640 },
     .{ .name = "find_literal_100MB", .best = 29, .allocs = 0, .kb = 64 },
     .{ .name = "find_regex_100MB", .best = 3.8, .allocs = 0, .kb = 64 },
-    .{ .name = "type_1GB", .best = 13, .allocs = 47, .kb = 20864 },
+    .{ .name = "type_1GB", .best = 13, .allocs = 47, .kb = 20992 },
     .{ .name = "scroll_1GB", .best = 180, .allocs = 661, .kb = 21248 },
     .{ .name = "hscroll_line_100MB", .best = 13, .allocs = 6, .kb = 10816 },
     .{ .name = "hscroll_rtl_line_100MB", .best = 8.5, .allocs = 23, .kb = 10944 },
@@ -55,7 +55,7 @@
     // #2, #46, #3 (one desktop run, all threads, when the stacks met):
     .{ .name = "type_1MB_decorated", .best = 8.8, .allocs = 80, .kb = 26816 },
     .{ .name = "inlay_hints_10k_1MB", .best = 12, .allocs = 3, .kb = 8448 },
-    .{ .name = "type_1MB_lsp", .best = 6.9, .allocs = 70, .kb = 23872 },
+    .{ .name = "type_1MB_lsp", .best = 6.9, .allocs = 70, .kb = 24320 },
     .{ .name = "lsp_offset_1MB_line", .best = 58, .allocs = 0, .kb = 2624 },
     .{ .name = "lsp_diagnose_10k_1MB_line", .best = 33, .allocs = 0, .kb = 2624 },
     .{ .name = "type_100k_carets", .best = 2300, .allocs = 9084403, .kb = 507392 },

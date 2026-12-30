@@ -120,6 +120,9 @@ fn detailOf(t: tasks.Task) []const u8 {
 /// the folder open).
 pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!void {
     if (runnables.refusal(v, null)) |why| return v.say(.info, "{s}", .{why});
+    // A folder given (a file's lens, Rerun Last Task) is trusted now,
+    // whatever it was when the run was first asked (#574 review).
+    if (dir) |d| if (!dirTrusted(v, d)) return v.say(.info, "Trust the task's folder to run it (it isn't the folder open).", .{});
     const fs = v.files orelse return;
     var arena: std.heap.ArenaAllocator = .init(v.editor.gpa);
     errdefer arena.deinit();
@@ -280,6 +283,13 @@ pub fn rerunLast(v: *View) !void {
     for (t.env, env) |x, *y| y.* = .{ .name = try a.dupe(u8, x.name), .value = try a.dupe(u8, x.value) };
     t.env = env;
     try runTask(v, t, try a.dupe(u8, l.cwd));
+}
+
+fn dirTrusted(v: *View, dir: []const u8) bool {
+    const fs = v.files orelse return false;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = std.Io.Dir.cwd().realPathFile(fs.io, dir, &buf) catch return false;
+    return v.trust.trusts(buf[0..n]);
 }
 
 /// `terminate_task`: the last task's program killed.

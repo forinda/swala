@@ -304,6 +304,7 @@ pub fn linesFor(a: std.mem.Allocator, pattern: []const u8, output: []const u8, c
     var m = try Regex.Matcher.init(a, &re, .{});
     defer m.deinit();
     var out: std.ArrayList(u8) = .empty;
+    const want = try std.fs.path.resolve(a, &.{path});
     var it = std.mem.splitScalar(u8, output, '\n');
     var n: usize = 0;
     while (it.next()) |raw| : (n += 1) {
@@ -313,8 +314,9 @@ pub fn linesFor(a: std.mem.Allocator, pattern: []const u8, output: []const u8, c
         _ = try m.find(&hay, 0) orelse continue;
         const s = m.group(g) orelse continue;
         const file = std.mem.trim(u8, line[s.start..s.end], " \t");
-        const abs = if (std.fs.path.isAbsolute(file)) file else try std.fs.path.join(a, &.{ cwd, file });
-        if (!std.mem.eql(u8, abs, path)) continue;
+        // Resolved both sides: `..`, and `/` beside `\` on Windows.
+        const abs = try std.fs.path.resolve(a, &.{ cwd, file });
+        if (!std.mem.eql(u8, abs, want)) continue;
         try out.appendSlice(a, line);
         try out.append(a, '\n');
     }
@@ -436,6 +438,7 @@ test "problems from a task's output (#574): the lines naming a file (relative to
     const out = "src/a.zig:3: bad\n/w/src/b.zig:1: worse\nnoise\nsrc/a.zig:9: again\r\n";
     try testing.expectEqualStrings("src/a.zig:3: bad\nsrc/a.zig:9: again\n", try linesFor(a, pattern, out, "/w", "/w/src/a.zig"));
     try testing.expectEqualStrings("/w/src/b.zig:1: worse\n", try linesFor(a, pattern, out, "/w", "/w/src/b.zig"));
+    try testing.expectEqualStrings("./src/../src/a.zig:4: dots\n", try linesFor(a, pattern, "./src/../src/a.zig:4: dots\n", "/w", "/w/src/a.zig"));
     try testing.expect(try patternOk(a, pattern));
     try testing.expect(!try patternOk(a, "^(?<line>\\d+)"));
     try testing.expect(!try patternOk(a, "("));
