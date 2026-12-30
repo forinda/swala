@@ -135,3 +135,26 @@ test "auto save (#637): on_window_change saves when the window loses the focus, 
     try r.h.frame();
     try std.testing.expect(b.doc.modified());
 }
+
+test "auto save (#637 review): a file held for review (a server's edit outside the folder) or deleted on disk isn't saved; a save of your own lets go of the hold" {
+    var r: Rig = undefined;
+    try r.init(.after_delay);
+    defer r.deinit();
+    const a = try r.open("a.txt");
+    const b = try r.open("src/b.zig");
+    try r.type_(b);
+    b.auto_hold = true;
+    try r.type_(a);
+    a.doc.deleted = true;
+    try r.h.frame();
+    r.h.w.advance(600);
+    try r.h.frame();
+    try std.testing.expect(a.doc.modified());
+    try std.testing.expect(b.doc.modified());
+    const got = try r.disk("src/b.zig");
+    defer std.testing.allocator.free(got);
+    try std.testing.expect(std.mem.indexOf(u8, got, "x") != 0); // not written
+    try b.doc.save();
+    try r.h.frame();
+    try std.testing.expect(!b.auto_hold);
+}

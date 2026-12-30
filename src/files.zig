@@ -64,6 +64,10 @@ pub const Files = struct {
         auto_ops: usize = 0,
         auto_since_ms: i64 = 0,
         auto_tried: ?usize = null,
+        /// Not auto saved until you save it yourself (#637 review): a
+        /// language server's edit to a file outside the folder, left
+        /// unsaved for you to look at.
+        auto_hold: bool = false,
         /// Made because the view needs a document, not asked for (#411):
         /// no file shown (at startup, the last tab closed). Never a tab;
         /// the view shows an empty page over it, and it goes once a

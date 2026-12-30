@@ -1263,6 +1263,8 @@ fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Cli
             },
         };
         _ = try doc.editor.finder.sync(&doc.editor.buffer);
+        // Outside the folder: left for you to look at, auto save too (#637 review).
+        if (!under(s.root, doc.target)) p.o.auto_hold = true;
         if (save and clean and !doc.isUntitled() and under(s.root, doc.target)) doc.save() catch |err| {
             log.warn("{s}: edited, not saved: {t}", .{ doc.path, err });
             unsaved += 1;
@@ -3983,6 +3985,7 @@ test "an edit to a file outside the folder open: applied, left unsaved" {
     try testing.expect((try replyTo(&r, 5)).get("result").?.object.get("applied").?.bool);
     const o = r.s.files.find(rc).?;
     try testing.expect(o.doc.modified());
+    try testing.expect(o.auto_hold); // auto save leaves it for you too (#637 review)
     const disk = try out.dir.readFileAlloc(testing.io, "rc", testing.allocator, .limited(100));
     defer testing.allocator.free(disk);
     try testing.expectEqualStrings("safe\n", disk);
