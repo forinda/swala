@@ -2443,6 +2443,7 @@ test {
     _ = @import("view/tests/auto_save_test.zig");
     _ = @import("view/tests/code_lens_test.zig");
     _ = @import("view/tests/runnables_test.zig");
+    _ = @import("view/tests/run_file_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");

@@ -141,7 +141,9 @@ revert_change	Revert Change
 revert_file	Roll Back File
 review_changes	Review Changes
 rotate_selections	Rotate Selections
+run_file	Run File
 run_last	Run Last
+run_selection	Run Selection in REPL
 run_without_debugging	Run Without Debugging
 save	Save
 save_all	Save All
@@ -183,6 +185,7 @@ step_into	Step Into
 step_out	Step Out
 step_over	Step Over
 stop_debugging	Stop Debugging
+stop_running	Stop Running
 switch_branch	Switch Branch…
 switch_tab	Switch to Last Used Tab
 switch_tab_back	Switch to Least Recently Used Tab

@@ -16,6 +16,7 @@ const bp_view = @import("../view/breakpoints.zig");
 const model = @import("../breakpoints.zig");
 const debugging = @import("../view/debugging.zig");
 const runnables = @import("../view/runnables.zig");
+const run_file = @import("../view/run_file.zig");
 const run_debug = @import("../view/run_debug.zig");
 const Session = @import("../debug/Session.zig");
 
@@ -168,6 +169,33 @@ pub const commands = [_]Spec{
         .run = spec.simple(runnables.openEdit),
         .who = .person,
         .redraw = true,
+    },
+    .{
+        .name = "run_file",
+        .title = "Run File",
+        .description = "Run the shown file with its language's command (config.json's runners: python3, node, zig run…) in a terminal tab of its own, saved first (run.save_first); an untitled one through a copy. A trusted folder's only.",
+        .run = spec.simple(run_file.runFile),
+        .keys = &.{"ctrl+alt+n"},
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_selection",
+        .title = "Run Selection in REPL",
+        .description = "Send the selection, else the caret's line, to the shown file's language's REPL (runners' repl) in a terminal, started the first time.",
+        .run = spec.simple(run_file.runSelection),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "stop_running",
+        .title = "Stop Running",
+        .description = "Stop what Run File started for the shown file (else the run started last): its process group killed, the terminal kept.",
+        .run = spec.simple(run_file.stopRunning),
+        .keys = &.{"ctrl+alt+m"},
+        .who = .person,
+        .redraw = true,
+        .over_terminal = true,
     },
     .{
         .name = "toggle_run_and_debug",

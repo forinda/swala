@@ -19,6 +19,8 @@ Ctrl+Alt+C	copy_path
 Ctrl+Alt+Down	{"add_cursor":{"up":false}}
 Ctrl+Alt+I	toggle_composer
 Ctrl+Alt+L	format_document
+Ctrl+Alt+M	stop_running
+Ctrl+Alt+N	run_file
 Ctrl+Alt+R	reveal_in_file_manager
 Ctrl+Alt+S	open_settings
 Ctrl+Alt+Up	{"add_cursor":{"up":true}}
@@ -220,6 +222,7 @@ shortcut replace_in_selections	Ctrl+K R
 shortcut restart_debugging	Ctrl+F5
 shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
+shortcut run_file	Ctrl+Alt+N
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
 shortcut save_as	Ctrl+Shift+S
@@ -242,6 +245,7 @@ shortcut step_into	F7
 shortcut step_out	Shift+F8
 shortcut step_over	F8
 shortcut stop_debugging	Ctrl+F2
+shortcut stop_running	Ctrl+Alt+M
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T
