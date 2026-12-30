@@ -168,6 +168,8 @@ pub fn build(b: *std.Build) void {
         const unknown_run = b.addRunArtifact(swala);
         unknown_run.addArg("--nope");
         unknown_run.expectExitCode(2);
+        // Its message expected, so a passing run prints nothing (#62).
+        unknown_run.expectStdErrMatch("swala: unknown option --nope; swala --help lists them");
         test_step.dependOn(&unknown_run.step);
     }
     if (target.result.os.tag == .linux) {
