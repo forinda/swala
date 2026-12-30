@@ -185,6 +185,9 @@ fn load(v: *View, s: Saved) void {
     v.lines = s.lines;
     v.widest = s.widest;
     v.geometry = s.geometry;
+    // Saved geometry's lens rows may have moved since: the editor's own,
+    // as they are now (#570 review).
+    v.geometry.lens_lines = s.editor.lenses.rows.items;
     v.git_marks = s.git_marks;
     v.conflicts = s.conflicts;
     v.change_block = s.change_block;

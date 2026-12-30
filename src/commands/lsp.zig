@@ -67,6 +67,9 @@ pub const commands = [_]Spec{
         .title = "Show Code Lens Actions",
         .description = "List the code lenses on the caret's line (the language server's Run, Debug, references) in a menu at the caret; one chosen runs. None on the line: said.",
         .run = simple(code_lens.showActions),
+        // The menu takes the keys: an agent's could take them mid-typing
+        // (#570 review); agents list and run lenses with the others.
+        .who = .person,
         .edits_text = true,
     },
     .{

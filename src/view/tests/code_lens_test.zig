@@ -138,3 +138,31 @@ test "code lens (#570): code_lens off drops the rows and asks nothing; lenses co
     try r.frame();
     try std.testing.expectEqual(asked, r.count("textDocument/codeLens"));
 }
+
+test "code lens (#570 review): the rows are each editor's own; showing another editor points the geometry at its rows, not the last one's, which may be freed with it" {
+    var h: Harness = undefined;
+    try h.init("a\nb\nc\n");
+    defer h.deinit();
+    try h.editor.lenses.set(&h.editor.buffer, "t", &.{.{ .line_start = 2, .title = "Run" }});
+    try h.frame();
+    try std.testing.expectEqualSlices(u32, &.{1}, h.view.geometry.lens_lines);
+    try std.testing.expectEqual(h.editor.lenses.rows.items.ptr, h.view.geometry.lens_lines.ptr);
+    var other = try @import("../../Editor.zig").init(std.testing.allocator, "x\ny\n");
+    try other.lenses.set(&other.buffer, "t", &.{.{ .line_start = 0, .title = "Debug" }});
+    try h.view.show(&other, null, null);
+    try std.testing.expectEqual(other.lenses.rows.items.ptr, h.view.geometry.lens_lines.ptr);
+    try h.frame();
+    try std.testing.expectEqualSlices(u32, &.{0}, h.view.geometry.lens_lines);
+    try h.view.show(&h.editor, null, null);
+    other.deinit();
+    try std.testing.expectEqualSlices(u32, &.{1}, h.view.geometry.lens_lines);
+}
+
+test "code lens (#570 review): an agent can't open the lens menu (it takes the keys)" {
+    var h: Harness = undefined;
+    try h.init("a\n");
+    defer h.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.NotAllowed, commands.run(&h.view, arena.allocator(), 7, "show_code_lens_actions", null));
+}

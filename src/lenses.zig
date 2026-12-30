@@ -67,6 +67,12 @@ pub const Lenses = struct {
     /// Most `follow`s one `sync` makes for a set: past it the set is
     /// dropped for its source to send again (as decorations).
     work_limit: usize = 1 << 24,
+    /// The view's cache of which lines hold lenses (`view/code_lens.zig`'s
+    /// `rows`), kept here so each editor has its own: a view's
+    /// `Geometry.lens_lines` points into it, valid while this lives.
+    rows: std.ArrayList(u32) = .empty,
+    /// `sets_gen` and the op count `rows` was worked out at; null: never.
+    rows_key: ?[2]u64 = null,
 
     const Set = struct {
         arena: std.heap.ArenaAllocator,
@@ -86,6 +92,7 @@ pub const Lenses = struct {
     pub fn deinit(l: *Lenses) void {
         for (l.sets.items) |*s| s.arena.deinit();
         l.sets.deinit(l.gpa);
+        l.rows.deinit(l.gpa);
         l.* = undefined;
     }
 

@@ -26,34 +26,37 @@ pub fn rows(v: *View) error{OutOfMemory}![]const u32 {
     if (!v.options.code_lens or !v.lines.known()) return &.{};
     _ = l.sync(b);
     if (!l.any()) return &.{};
+    // Each editor keeps its own rows: two groups showing other files
+    // don't take turns working them out, and a group's saved geometry
+    // points into its own editor's (#570 review).
     // Which lines hold lenses moves only with the sets or a line break
     // typed or removed: typing in a line keeps the rows (1,500 `lineOf`s
     // a frame would cost more than the frame).
     const now = b.log.items.len;
-    if (v.lens_key[0] == @intFromPtr(v.editor) and v.lens_key[1] == l.sets_gen and v.lens_key[2] <= now) {
-        const same = for (b.log.items[v.lens_key[2]..]) |op| {
+    if (l.rows_key) |k| if (k[0] == l.sets_gen and k[1] <= now) {
+        const same = for (b.log.items[k[1]..]) |op| {
             if (std.mem.indexOfScalar(u8, op.removed, '\n') != null or std.mem.indexOfScalar(u8, op.inserted, '\n') != null) break false;
         } else true;
         if (same) {
-            v.lens_key[2] = now;
-            return v.lens_rows.items;
+            l.rows_key = .{ l.sets_gen, now };
+            return l.rows.items;
         }
-    }
-    const key: [3]u64 = .{ @intFromPtr(v.editor), l.sets_gen, now };
+    };
     const gpa = v.editor.gpa;
     var starts: std.ArrayList(usize) = .empty;
     defer starts.deinit(gpa);
     try l.lineStarts(&starts, gpa);
-    v.lens_rows.clearRetainingCapacity();
-    try v.lens_rows.ensureTotalCapacity(gpa, starts.items.len);
+    l.rows.clearRetainingCapacity();
+    l.rows_key = null;
+    try l.rows.ensureTotalCapacity(gpa, starts.items.len);
     for (starts.items) |at| {
         const line = b.text.lineOf(at) orelse continue;
         const n: u32 = @intCast(@min(line, std.math.maxInt(u32)));
-        if (v.lens_rows.items.len > 0 and v.lens_rows.items[v.lens_rows.items.len - 1] >= n) continue;
-        v.lens_rows.appendAssumeCapacity(n);
+        if (l.rows.items.len > 0 and l.rows.items[l.rows.items.len - 1] >= n) continue;
+        l.rows.appendAssumeCapacity(n);
     }
-    v.lens_key = key;
-    return v.lens_rows.items;
+    l.rows_key = .{ l.sets_gen, now };
+    return l.rows.items;
 }
 
 /// Asks the shown file's lenses, and resolves those in `from`..`to`;

@@ -586,13 +586,9 @@ pub const View = struct {
     /// The file whose editor had the keys last frame, by serial (#637:
     /// `on_focus_change` saves it when that changes).
     auto_focus: ?u64 = null,
-    /// Code lenses (#570): the shown text's lines with a lens row, for
-    /// `Geometry.lens_lines`, cached by editor, lenses' generation and
-    /// op count; the rows at or above the top line last frame (the top
+    /// Code lenses (#570): the rows at or above the top line last frame (the top
     /// line kept in place when rows come and go above it), and the
     /// menu of a line's lenses (its line start) while open.
-    lens_rows: std.ArrayList(u32) = .empty,
-    lens_key: [3]u64 = .{ 0, 0, 0 },
     lens_top: struct { editor: usize = 0, rows: usize = 0 } = .{},
     lens_menu_open: bool = false,
     lens_menu_at: usize = 0,
@@ -1020,6 +1016,8 @@ pub const View = struct {
         const text = &editor.buffer.text;
         v.widest = if (text.len() <= measured) try lines.widest(editor.gpa, text) else 0;
         v.editor = editor;
+        // The old editor's lens rows may go with it (#570 review).
+        v.geometry.lens_lines = editor.lenses.rows.items;
         v.document = document;
         v.syntax = colors;
         v.lines = .init(text);
@@ -1848,7 +1846,6 @@ pub const View = struct {
         if (v.project_root) |r| v.editor.gpa.free(r);
         if (v.closing_folder) |p| v.editor.gpa.free(p);
         v.save_all_next.deinit(v.editor.gpa);
-        v.lens_rows.deinit(v.editor.gpa);
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }
