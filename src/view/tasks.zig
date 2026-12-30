@@ -132,7 +132,16 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     // A shell task's command goes to /bin/sh: each variable's value
     // quoted for it (`run_file.fill`), so a file named `$(…)` is a name
     // (#574 review). A process task's isn't read by a shell.
-    const command = (if (t.kind == .shell) @import("run_file.zig").fill(a, t.command, &map, vars, &why) else launch.fillArg(a, t.command, &map, vars, &why)) catch |e| return fail(v, &arena, e, said, t.label, why);
+    // A shell task's command goes to /bin/sh: each variable's value, and
+    // each argument, through the environment (`run_file.fill`), so a file
+    // named `$(…)` is a name (#574 review). A process task's isn't read
+    // by a shell.
+    const run_file = @import("run_file.zig");
+    var shell: run_file.Filled = .{ .text = "", .env = &.{} };
+    const command = if (t.kind == .shell) c: {
+        shell = run_file.fill(a, t.command, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
+        break :c shell.text;
+    } else launch.fillArg(a, t.command, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
     const args = try a.alloc([]const u8, t.args.len);
     for (t.args, args) |x, *y| y.* = launch.fillArg(a, x, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
     const cwd = if (dir) |d| d else if (t.cwd) |c| launch.fillArg(a, c, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why) else v.project.root;
@@ -141,13 +150,8 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     var argv: []const []const u8 = &.{};
     switch (t.kind) {
         .shell => {
-            var line: std.ArrayList(u8) = .empty;
-            try line.appendSlice(a, command);
-            for (args) |x| {
-                try line.append(a, ' ');
-                try line.appendSlice(a, try @import("run_file.zig").quote(a, x));
-            }
-            argv = try a.dupe([]const u8, &.{ "-c", line.items });
+            shell = try run_file.appendWords(a, shell, args);
+            argv = try a.dupe([]const u8, &.{ "-c", shell.text });
         },
         .process => {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -157,8 +161,9 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
             argv = args;
         },
     }
-    const env = try a.alloc(env_probe.Var, t.env.len);
-    for (t.env, env) |x, *y| y.* = .{ .name = x.name, .value = launch.fillArg(a, x.value, &map, vars, &why) catch x.value };
+    const env = try a.alloc(env_probe.Var, t.env.len + shell.env.len);
+    for (t.env, env[0..t.env.len]) |x, *y| y.* = .{ .name = x.name, .value = launch.fillArg(a, x.value, &map, vars, &why) catch x.value };
+    @memcpy(env[t.env.len..], shell.env);
     // A task naming the shown file (any file variable, anywhere: the
     // filler says) runs it: that file's folder must be trusted too
     // (#574 review), as a run's.
@@ -182,7 +187,9 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     const kept_env = try a.alloc(tasks.Var, t.env.len);
     for (t.env, kept_env) |x, *y| y.* = .{ .name = try a.dupe(u8, x.name), .value = try a.dupe(u8, x.value) };
     kept.env = kept_env;
-    s.task = .{ .arena = arena, .task = kept, .cwd = try a.dupe(u8, cwd), .token = s.token };
+    // Everything allocated before the arena is copied in.
+    const kept_cwd = try a.dupe(u8, cwd);
+    s.task = .{ .arena = arena, .task = kept, .cwd = kept_cwd, .token = s.token };
 }
 
 fn dupeAll(a: std.mem.Allocator, xs: []const []const u8) ![]const []const u8 {

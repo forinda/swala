@@ -92,7 +92,10 @@ test "run file (#572): untrusted, said and nothing run; trusted, the language's 
     try std.testing.expectEqualStrings("/bin/sh", w.profile.path);
     try std.testing.expectEqualStrings("-c", w.profile.args[0]);
     var buf: [std.fs.max_path_bytes + 64]u8 = undefined;
-    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "sh -c 'echo ran' 'main.zig' '{s}/main.zig'", .{r.h.view.project.root}), w.profile.args[1]);
+    // The values through the environment (#574 review), never the text.
+    try std.testing.expectEqualStrings("sh -c 'echo ran' \"${SWALA_VAR_0}\" \"${SWALA_VAR_1}\"", w.profile.args[1]);
+    try std.testing.expectEqualStrings("main.zig", w.profile.env[0].value.?);
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "{s}/main.zig", .{r.h.view.project.root}), w.profile.env[1].value.?);
     try std.testing.expectEqualStrings(r.h.view.project.root, w.profile.cwd.?);
     try std.testing.expectEqualStrings("Run: main.zig", w.profile.name);
     r.h.view.terminals.keepRun(.runner, null);
@@ -208,9 +211,9 @@ test "run file (#572): an untitled file, its language from a modeline, runs thro
         std.debug.print("said: {s}\n", .{r.h.view.notice.text()});
         return error.TestNotRun;
     };
-    try std.testing.expect(std.mem.startsWith(u8, w.profile.args[1], "cat '"));
-    try std.testing.expect(std.mem.endsWith(u8, w.profile.args[1], ".zig'"));
-    const path = w.profile.args[1]["cat '".len .. w.profile.args[1].len - 1];
+    try std.testing.expectEqualStrings("cat \"${SWALA_VAR_0}\"", w.profile.args[1]);
+    const path = w.profile.env[0].value.?;
+    try std.testing.expect(std.mem.endsWith(u8, path, ".zig"));
     try std.testing.expect(std.mem.startsWith(u8, path, rt_path));
     const copy = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(1024));
     defer std.testing.allocator.free(copy);

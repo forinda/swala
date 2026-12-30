@@ -99,31 +99,67 @@ pub fn quote(a: std.mem.Allocator, s: []const u8) error{OutOfMemory}![]const u8 
     return out.toOwnedSlice(a);
 }
 
-/// `template` with each `${…}` filled as launch.json fills it, quoted
-/// for `/bin/sh` where it sits (#574 review): outside quotes as one
-/// single-quoted word, inside double quotes with `\ " $ `` ` escaped,
-/// inside single quotes with each `'` as `'\''`; an unknown one
-/// `error.Unsupported` (`why` its name).
-pub fn fill(a: std.mem.Allocator, template: []const u8, map: *const std.process.Environ.Map, vars: launch.Vars, why: *[]const u8) (launch.ResolveError || error{OutOfMemory})![]const u8 {
+/// A shell command filled: its text, and the environment its values
+/// come through.
+pub const Filled = struct { text: []const u8, env: []const env_probe.Var };
+
+/// The environment variable holding a filled value: `SWALA_VAR_<n>`.
+pub const var_prefix = "SWALA_VAR_";
+/// Values one command takes, at most.
+pub const max_vars = 64;
+
+/// `template` with each `${…}` (filled as launch.json fills it) a
+/// reference to an environment variable holding its value (#574
+/// review): the shell never parses a value as code, whatever quotes,
+/// `$(…)` or backquotes it sits in. A reference is double-quoted outside
+/// quotes (one word), bare inside double quotes, and closes and reopens
+/// single quotes, as far as the template's quotes are followed (each
+/// `$(…)` and backquote a context of its own; a backquote's own escapes
+/// not); a wrong guess there splits or keeps a word, never runs one. An unknown
+/// variable is `error.Unsupported` (`why` its name).
+pub fn fill(a: std.mem.Allocator, template: []const u8, map: *const std.process.Environ.Map, vars: launch.Vars, why: *[]const u8) (launch.ResolveError || error{OutOfMemory})!Filled {
     var out: std.ArrayList(u8) = .empty;
-    var state: enum { none, single, double } = .none;
+    var env: std.ArrayList(env_probe.Var) = .empty;
+    const State = enum { none, single, double };
+    var state: State = .none;
+    // `$(…)` and backquotes start a context of their own: the state
+    // outside each, to go back to at its end.
+    var outer: [16]struct { state: State, tick: bool } = undefined;
+    var depth: usize = 0;
     var i: usize = 0;
     while (i < template.len) {
         const c = template[i];
-        if (c == '$') if (i + 1 < template.len and template[i + 1] == '{') {
-            if (std.mem.indexOfScalarPos(u8, template, i, '}')) |end| {
-                const value = try launch.fillArg(a, template[i .. end + 1], map, vars, why);
-                switch (state) {
-                    .none => try out.appendSlice(a, try quote(a, value)),
-                    .double => for (value) |x| {
-                        if (x == '\\' or x == '"' or x == '$' or x == '`') try out.append(a, '\\');
-                        try out.append(a, x);
-                    },
-                    .single => for (value) |x| if (x == '\'') try out.appendSlice(a, "'\\''") else try out.append(a, x),
-                }
-                i = end + 1;
-                continue;
+        if (state != .single and depth < outer.len and (c == '`' and !(depth > 0 and outer[depth - 1].tick) or c == '$' and i + 1 < template.len and template[i + 1] == '(')) {
+            outer[depth] = .{ .state = state, .tick = c == '`' };
+            depth += 1;
+            state = .none;
+            const n: usize = if (c == '`') 1 else 2;
+            try out.appendSlice(a, template[i .. i + n]);
+            i += n;
+            continue;
+        }
+        if (state == .none and depth > 0 and (c == ')' and !outer[depth - 1].tick or c == '`' and outer[depth - 1].tick)) {
+            depth -= 1;
+            state = outer[depth].state;
+            try out.append(a, c);
+            i += 1;
+            continue;
+        }
+        if (c == '$' and i + 1 < template.len and template[i + 1] == '{') if (std.mem.indexOfScalarPos(u8, template, i, '}')) |end| {
+            if (env.items.len == max_vars) {
+                why.* = "too many variables";
+                return error.Unsupported;
             }
+            const value = try launch.fillArg(a, template[i .. end + 1], map, vars, why);
+            const name = try std.fmt.allocPrint(a, var_prefix ++ "{d}", .{env.items.len});
+            try env.append(a, .{ .name = name, .value = value });
+            try out.appendSlice(a, switch (state) {
+                .none => try std.fmt.allocPrint(a, "\"${{{s}}}\"", .{name}),
+                .double => try std.fmt.allocPrint(a, "${{{s}}}", .{name}),
+                .single => try std.fmt.allocPrint(a, "'\"${{{s}}}\"'", .{name}),
+            });
+            i = end + 1;
+            continue;
         };
         switch (state) {
             .none => switch (c) {
@@ -152,7 +188,20 @@ pub fn fill(a: std.mem.Allocator, template: []const u8, map: *const std.process.
         try out.append(a, c);
         i += 1;
     }
-    return out.items;
+    return .{ .text = out.items, .env = env.items };
+}
+
+/// `filled` with `more` values as words after it, each through the
+/// environment too.
+pub fn appendWords(a: std.mem.Allocator, filled: Filled, more: []const []const u8) error{OutOfMemory}!Filled {
+    var out: std.ArrayList(u8) = .fromOwnedSlice(try a.dupe(u8, filled.text));
+    var env: std.ArrayList(env_probe.Var) = .fromOwnedSlice(try a.dupe(env_probe.Var, filled.env));
+    for (more) |w| {
+        const name = try std.fmt.allocPrint(a, var_prefix ++ "{d}", .{env.items.len});
+        try env.append(a, .{ .name = name, .value = w });
+        try out.print(a, " \"${{{s}}}\"", .{name});
+    }
+    return .{ .text = out.items, .env = env.items };
 }
 
 /// The program a command starts: its first word, unless that's `cd`
@@ -242,7 +291,7 @@ fn start(v: *View, s: *runnables.State, a: std.mem.Allocator, template: []const 
     var map = try mergedEnv(v, a);
     var why: []const u8 = "";
     const vars: launch.Vars = .{ .root = v.project.root, .file = file };
-    const cmd = fill(a, template, &map, vars, &why) catch |e| return switch (e) {
+    const filled = fill(a, template, &map, vars, &why) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         else => v.say(.warning, "{s} can't run: {s}", .{ name, why }),
     };
@@ -252,7 +301,7 @@ fn start(v: *View, s: *runnables.State, a: std.mem.Allocator, template: []const 
             return v.say(.info, "{s} isn't installed (not on the folder's PATH).", .{prog});
     }
     s.token +%= 1;
-    try v.terminals.openRunFor(.runner, s.token, .{ .name = name, .path = "/bin/sh", .args = &.{ "-c", cmd }, .env = &.{}, .cwd = v.project.root }, null);
+    try v.terminals.openRunFor(.runner, s.token, .{ .name = name, .path = "/bin/sh", .args = &.{ "-c", filled.text }, .env = filled.env, .cwd = v.project.root }, null);
     // Taken only once it's asked for: a refusal or an error leaves the
     // caller's text with the caller.
     if (s.pending) |*old| old.text.deinit(v.editor.gpa);
@@ -347,7 +396,7 @@ pub fn stopRunning(v: *View) error{}!void {
     v.say(.info, "Stopped.", .{});
 }
 
-test "fill (#574 review): a value reaches the shell as itself outside quotes, inside double quotes and inside single quotes" {
+test "fill (#574 review): a value reaches the shell as itself, never as code: bare, in quotes, in $(…) and backquotes, after a comment's apostrophe" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -355,13 +404,40 @@ test "fill (#574 review): a value reaches the shell as itself outside quotes, in
     const a = arena.allocator();
     var map: std.process.Environ.Map = .init(gpa);
     defer map.deinit();
-    const nasty = "/w/a b;$(echo X)`echo Y`\"q\" 'p' \\n $HOME!.txt";
-    for ([_][]const u8{ "printf %s ${file}", "printf %s \"${file}\"", "printf %s '${file}'", "printf %s \"x\"${file}'y'", "printf %s \\\"${file}" }, [_][]const u8{ "", "", "", "x", "\"" }, [_][]const u8{ "", "", "", "y", "" }) |template, pre, post| {
+    const nasty = "/w/a b;$(touch pwned)`touch pwned`\"q\" 'p' \\n $HOME!.txt";
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "printf %s ${file}", nasty },
+        .{ "printf %s \"${file}\"", nasty },
+        .{ "printf %s '${file}'", nasty },
+        .{ "printf %s \"x\"${file}'y'", "x" ++ nasty ++ "y" },
+        .{ "printf %s \"$(printf %s \"${file}\")\"", nasty },
+        .{ "printf %s \"$(printf %s ${file})\"", nasty },
+        .{ "printf %s \"$(printf %s '${file}')\"", nasty },
+        .{ "printf %s \"`printf %s \\\"${file}\\\"`\"", nasty },
+        .{ "printf %s ${file} # it's", nasty },
+    };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    for (cases) |case| {
+        const template, const want = case;
         var why: []const u8 = "";
-        const cmd = try fill(a, template, &map, .{ .file = nasty }, &why);
-        const res = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", cmd } });
+        const filled = try fill(a, template, &map, .{ .file = nasty }, &why);
+        var env: std.process.Environ.Map = .init(gpa);
+        defer env.deinit();
+        try env.put("PATH", "/usr/bin:/bin");
+        for (filled.env) |x| try env.put(x.name, x.value.?);
+        const res = try std.process.run(gpa, std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", filled.text }, .environ_map = &env, .cwd = .{ .path = dir } });
         defer gpa.free(res.stdout);
         defer gpa.free(res.stderr);
-        try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ pre, nasty, post }), res.stdout);
+        // Never run: whatever the template's quotes made of it.
+        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "pwned", .{}));
+        // Where the quotes are followed, it comes back whole: all but a
+        // backquote's own escapes (ponytail: `\"` inside backquotes is
+        // taken as written, so that reference splits).
+        if (std.mem.indexOf(u8, template, "`") == null) try std.testing.expectEqualStrings(want, res.stdout);
     }
+    const words = try appendWords(a, .{ .text = "printf %s", .env = &.{} }, &.{"$(touch pwned)"});
+    try std.testing.expectEqualStrings("printf %s \"${SWALA_VAR_0}\"", words.text);
 }
