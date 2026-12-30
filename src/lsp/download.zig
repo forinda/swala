@@ -64,7 +64,16 @@ pub const Download = struct {
     /// The version the manifest pins (#603), leading its install
     /// folder's name (`installs.versionName`); "" for none.
     version: []const u8 = "",
+    /// This system's values for `${download.<name>}` in the server's
+    /// command and settings (#633: JDT LS's `config_linux_arm`).
+    vars: []const Var = &.{},
 };
+
+/// A download's `vars` entry.
+pub const Var = struct { name: []const u8, value: []const u8 };
+
+/// `vars` at most.
+pub const max_vars = 8;
 
 /// A package a server's download brings with it (#359): TypeScript for
 /// typescript-language-server. Its folder is `${download:<name>}` in the
@@ -107,11 +116,32 @@ pub fn copy(gpa: std.mem.Allocator, d: Download) error{OutOfMemory}!Download {
         n += 1;
     }
     out.with = with;
+    const vars = try gpa.alloc(Var, d.vars.len);
+    var m: usize = 0;
+    errdefer {
+        for (vars[0..m]) |x| {
+            gpa.free(x.name);
+            gpa.free(x.value);
+        }
+        gpa.free(vars);
+    }
+    for (d.vars, vars) |x, *w| {
+        const vname = try gpa.dupe(u8, x.name);
+        errdefer gpa.free(vname);
+        w.* = .{ .name = vname, .value = try gpa.dupe(u8, x.value) };
+        m += 1;
+    }
+    out.vars = vars;
     return out;
 }
 
 /// Frees what `copy` made.
 pub fn free(gpa: std.mem.Allocator, d: Download) void {
+    for (d.vars) |x| {
+        gpa.free(x.name);
+        gpa.free(x.value);
+    }
+    gpa.free(d.vars);
     if (d.catalog) |c| @import("catalog.zig").free(gpa, c);
     gpa.free(d.version);
     for (d.with) |p| {
@@ -125,7 +155,7 @@ pub fn free(gpa: std.mem.Allocator, d: Download) void {
 
 test "download (#359): copied whole, its packages too; out of memory at any point leaks nothing" {
     const with = [_]Package{ .{ .name = "typescript", .url = "https://e.org/t.tgz", .sha256 = @splat(1), .size = 2 }, .{ .name = "b", .url = "https://e.org/b", .sha256 = @splat(2), .size = 3 } };
-    const d: Download = .{ .url = "https://e.org/p.tgz", .sha256 = @splat(3), .size = 4, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with, .catalog = @import("catalog.zig").zigForTest(undefined) };
+    const d: Download = .{ .url = "https://e.org/p.tgz", .sha256 = @splat(3), .size = 4, .format = .tar_gz, .program = "lib/cli.mjs", .whole = true, .with = &with, .catalog = @import("catalog.zig").zigForTest(undefined), .vars = &.{.{ .name = "config", .value = "config_linux" }} };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn run(gpa: std.mem.Allocator, x: Download) !void {
             const c = try copy(gpa, x);
@@ -135,6 +165,7 @@ test "download (#359): copied whole, its packages too; out of memory at any poin
             try std.testing.expect(c.with[1].url.ptr != x.with[1].url.ptr);
             // #611: its catalog's strings its own too.
             try std.testing.expect(c.catalog.?.url.ptr != x.catalog.?.url.ptr);
+            try std.testing.expectEqualStrings("config_linux", c.vars[0].value);
         }
     }.run, .{d});
 }

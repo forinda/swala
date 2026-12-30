@@ -1596,7 +1596,32 @@ fn downloadOf(a: std.mem.Allocator, path: []const u8, name: []const u8, v: std.j
         }
         version = vv.string;
     }
-    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program, .whole = whole, .with = with, .version = version };
+    // #633: this system's values for `${download.<name>}`.
+    var vars: []const @import("lsp/download.zig").Var = &.{};
+    if (o.get("vars")) |vv| {
+        const dl = @import("lsp/download.zig");
+        const why = "vars isn't an object of up to 8 names (a-z, 0-9, _) and one-line strings";
+        if (vv != .object or vv.object.count() > dl.max_vars) {
+            warn(bad, .{ path, name, sys, why });
+            return null;
+        }
+        const list = try a.alloc(dl.Var, vv.object.count());
+        var it = vv.object.iterator();
+        var i: usize = 0;
+        while (it.next()) |e| : (i += 1) {
+            const k = e.key_ptr.*;
+            const ok_name = k.len > 0 and k.len <= 32 and for (k) |c| {
+                if (!std.ascii.isLower(c) and !std.ascii.isDigit(c) and c != '_') break false;
+            } else true;
+            if (!ok_name or e.value_ptr.* != .string or e.value_ptr.string.len > 256 or !oneLine(e.value_ptr.string)) {
+                warn(bad, .{ path, name, sys, why });
+                return null;
+            }
+            list[i] = .{ .name = k, .value = e.value_ptr.string };
+        }
+        vars = list;
+    }
+    return .{ .url = url, .sha256 = sha, .size = @intCast(size.integer), .format = format, .program = program, .whole = whole, .with = with, .version = version, .vars = vars };
 }
 
 /// A download's `format` by its name.
@@ -4414,4 +4439,28 @@ test "a server's download on musl (#580): only a -musl entry offered; none, no d
     dl.libc = .musl;
     try testing.expectEqualStrings("https://example.org/musl", (try parseTest(a, both, "md")).?.language_servers[0].download.?.url);
     try testing.expectEqual(null, (try parseTest(a, glibc_only, "md")).?.language_servers[0].download);
+}
+
+test "a download's vars (#633): this system's values for ${download.<name>}; bad ones leave the download out" {
+    const sys = @import("lsp/download.zig").system orelse return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "abababababababababababababababababababababababababababababababab";
+    const manifest =
+        \\{{ "schema": 1, "id": "java", "name": "Java", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "jdtls", "language": "java", "command": ["jdtls", "-configuration", "${{package}}/${{download.config}}"],
+        \\    "download": {{ "{s}": {{ "url": "https://e.org/j.tar.gz", "sha256": "{s}", "size": 10, "format": "tar.gz", "program": "bin/jdtls", "vars": {s} }} }} }} ] }} }}
+    ;
+    const ok = (try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ sys, hash, "{ \"config\": \"config_linux\" }" }), "java")).?;
+    const vars = ok.language_servers[0].download.?.vars;
+    try testing.expectEqual(1, vars.len);
+    try testing.expectEqualStrings("config", vars[0].name);
+    try testing.expectEqualStrings("config_linux", vars[0].value);
+
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    for ([_][]const u8{ "[\"config\"]", "{ \"Bad Name\": \"x\" }", "{ \"config\": 1 }", "{ \"config\": \"a\\nb\" }" }) |bad|
+        try testing.expect((try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ sys, hash, bad }), "java")).?.language_servers[0].download == null);
 }

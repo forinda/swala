@@ -1548,16 +1548,36 @@ fn names(v: ?std.json.Value) bool {
     };
 }
 
-/// Each `${storage}` in `v`'s strings replaced by `path`.
-fn fillStorage(a: std.mem.Allocator, v: *std.json.Value, path: []const u8) error{OutOfMemory}!void {
+/// `text` with `${storage}` (when there's one) and each
+/// `${download.<name>}` of `vars` filled in; other variables as written.
+fn fillText(a: std.mem.Allocator, text: []const u8, store: ?[]const u8, vars: []const download.Var) error{OutOfMemory}![]u8 {
+    var out = try a.dupe(u8, text);
+    if (std.mem.indexOf(u8, out, "${") == null) return out;
+    if (store) |st| {
+        const next = try std.mem.replaceOwned(u8, a, out, "${storage}", st);
+        a.free(out);
+        out = next;
+    }
+    for (vars) |x| {
+        var buf: [64]u8 = undefined;
+        const key = std.fmt.bufPrint(&buf, "${{download.{s}}}", .{x.name}) catch continue;
+        const next = try std.mem.replaceOwned(u8, a, out, key, x.value);
+        a.free(out);
+        out = next;
+    }
+    return out;
+}
+
+/// `fillText` over every string in `v` (an arena's).
+fn fillJson(a: std.mem.Allocator, v: *std.json.Value, store: ?[]const u8, vars: []const download.Var) error{OutOfMemory}!void {
     switch (v.*) {
-        .string => |t| if (std.mem.indexOf(u8, t, "${storage}") != null) {
-            v.* = .{ .string = try std.mem.replaceOwned(u8, a, t, "${storage}", path) };
+        .string => |t| if (std.mem.indexOf(u8, t, "${") != null) {
+            v.* = .{ .string = try fillText(a, t, store, vars) };
         },
-        .array => |*arr| for (arr.items) |*x| try fillStorage(a, x, path),
+        .array => |*arr| for (arr.items) |*x| try fillJson(a, x, store, vars),
         .object => |*o| {
             var it = o.iterator();
-            while (it.next()) |e| try fillStorage(a, e.value_ptr, path);
+            while (it.next()) |e| try fillJson(a, e.value_ptr, store, vars);
         },
         else => {},
     }
@@ -1585,8 +1605,10 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     // #633: `${storage}` a plugin server's folder for this project.
     var store_buf: [std.fs.max_path_bytes]u8 = undefined;
     const store = s.storageOf(&store_buf, set);
+    // #633: `${download.<name>}` this system's value.
+    const dl_vars: []const download.Var = if (set.download) |d| d.vars else &.{};
     for (argv, 0..) |*a, i| {
-        a.* = if (store) |st| try std.mem.replaceOwned(u8, s.gpa, set.arg(i), "${storage}", st) else try s.gpa.dupe(u8, set.arg(i));
+        a.* = try fillText(s.gpa, set.arg(i), store, dl_vars);
         n += 1;
     }
     const b = set.binary orelse Binary{};
@@ -1607,7 +1629,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         if (o.value != .object) o.value = .{ .object = .empty };
         try o.value.object.put(o.arena.allocator(), "handledSchemaProtocols", .{ .array = .init(o.arena.allocator()) });
     }
-    if (init_options) |*o| if (store) |st| try fillStorage(o.arena.allocator(), &o.value, st);
+    if (init_options) |*o| try fillJson(o.arena.allocator(), &o.value, store, dl_vars);
     // #359: `${download:<name>}` the folder of a package the download
     // brings, beside the program it puts in place: the command's, never
     // `binary.path`'s (#379 review: the packages stay where it put them).
@@ -5623,4 +5645,35 @@ test "storage (#633): ${storage} in a plugin server's command and settings, a fo
     try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/ws", .{want}), sv.?.argv[2]);
     try testing.expectEqualStrings(want, sv.?.init_options.?.value.object.get("index").?.array.items[0].string);
     try testing.expectEqual(.directory, (try std.Io.Dir.cwd().statFile(testing.io, want, .{})).kind);
+}
+
+test "download vars (#633): ${download.<name>} in a server's command and settings, this system's value" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    const a = r.arena.allocator();
+    const cmd = try a.alloc([]const u8, 3);
+    cmd[0] = "jdtls";
+    cmd[1] = "-configuration";
+    cmd[2] = "${package}/${download.config}";
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"c\": \"${download.config}\", \"other\": \"${download.nope}\"}", .{});
+    const vars = [_]download.Var{.{ .name = "config", .value = "config_linux" }};
+    const dl: Download = .{ .url = "https://e.org/j.tar.gz", .sha256 = @splat(1), .size = 10, .format = .tar_gz, .program = "bin/jdtls", .vars = &vars };
+    const servers = [_]@import("../config.zig").LanguageServer{.{ .language = "java", .command = cmd, .file_types = &.{".java"}, .plugin = "java", .settings = settings, .download = dl }};
+    r.config.language_servers = &servers;
+    _ = try r.open("A.java", "class A {}\n");
+    try r.frame(0);
+    var sv: ?*Server = null;
+    for (r.s.servers.items) |x| if (std.mem.eql(u8, x.language, "java")) {
+        sv = x;
+    };
+    try testing.expectEqualStrings("${package}/config_linux", sv.?.argv[2]);
+    const o = sv.?.init_options.?.value.object;
+    try testing.expectEqualStrings("config_linux", o.get("c").?.string);
+    // A name it doesn't give stays as written.
+    try testing.expectEqualStrings("${download.nope}", o.get("other").?.string);
 }

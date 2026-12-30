@@ -194,7 +194,15 @@ A Java or Kotlin server says `"runtime": "java"`. Its `command` is the JVM's com
 of the program, and its `download` is unpacked whole (`"unpack": "all"`); `${package}` in its arguments is that
 unpacked package's folder, and `${storage}` (in any server's command or settings) a folder of its own for the
 plugin and the project, `~/.local/state/swala/storage/<plugin>/<hash of the folder>/`, made when the server starts
-(JDT LS's `-data` workspace):
+(JDT LS's `-data` workspace). A download entry's `vars` (at most 8, names of `a-z`, `0-9`, `_`, one-line values)
+give `${download.<name>}` in the server's command and settings that system's value, as JDT LS's configuration folder:
+
+```json
+"x86_64-linux": { "url": "…", "sha256": "…", "size": 50600952, "format": "tar.gz", "unpack": "all",
+  "program": "plugins/org.eclipse.equinox.launcher_1.8.0.v20260804-1928.jar", "vars": { "config": "config_linux" } }
+```
+
+
 
 ```json
 "runtime": "java",
