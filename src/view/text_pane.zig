@@ -1251,6 +1251,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         if (range.end > range.first) try code_lens.ask(v, v.lines.start(range.first), if (range.end < count) v.lines.start(range.end) else b.len());
         try @import("runnables.zig").refresh(v, if (range.end > range.first) v.lines.start(range.first) else 0, if (range.end < count) v.lines.start(range.end) else b.len());
         try @import("tasks.zig").refresh(v);
+        try @import("git_lens.zig").refresh(v);
         try code_lens.popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
     }
     try scroll.bars(f, text_id, bounds, f.theme.scrollbar());

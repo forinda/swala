@@ -87,6 +87,12 @@ pub const State = struct {
     now_s: i64 = 0,
     clock: bool = true,
     menu_open: bool = false,
+    /// Moved whenever what `commitAt` answers may have (#576).
+    gen: u64 = 0,
+    /// Git lenses (#576): the document and ops its symbols were asked
+    /// for, and what the lenses were last set from.
+    lens_asked: ?[2]u64 = null,
+    lens_key: [4]u64 = @splat(0),
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         if (s.job) |j| {
@@ -98,6 +104,7 @@ pub const State = struct {
     }
 
     fn drop(s: *State, gpa: std.mem.Allocator) void {
+        s.gen +%= 1;
         if (s.got) |*b| b.deinit();
         s.got = null;
         s.missing = false;
@@ -137,7 +144,7 @@ pub fn stale(v: *View) void {
 /// it isn't the one blamed (the older cancelled), edits timed.
 pub fn frame(v: *View, f: *zui.Ui.Frame) !void {
     const gpa = v.editor.gpa;
-    const want = (v.options.inline_blame or v.blame != null) and v.files != null;
+    const want = (v.options.inline_blame or v.blame != null or @import("git_lens.zig").wanted(v)) and v.files != null;
     if (!want) return;
     const s = try stateOf(v);
     const bg = v.project.background orelse return;
@@ -164,6 +171,7 @@ pub fn frame(v: *View, f: *zui.Ui.Frame) !void {
             s.drop(gpa);
             s.serial = serial;
             if (r) |b| s.got = b;
+            s.gen +%= 1;
         } else |e| switch (e) {
             error.NotFound => {
                 s.drop(gpa);
@@ -243,14 +251,25 @@ fn remap(v: *View, s: *State) !void {
         }
     }
     s.map_ops = ops;
+    s.gen +%= 1;
 }
 
-/// What line `line` (0-based) of the shown text is blamed on: a commit,
-/// or null when not committed yet; error when not known (no blame, being
-/// read, past the text).
-const At = union(enum) { commit: *const blame.Commit, uncommitted };
+/// What a line is blamed on: a commit, or not committed yet.
+pub const At = union(enum) { commit: *const blame.Commit, uncommitted };
 
-fn at(v: *View, s: *State, line: usize) !?At {
+/// What line `line` (0-based) of the shown text is blamed on now; null
+/// when not known (no blame, being read, past the text).
+pub fn commitAt(v: *View, line: usize) error{OutOfMemory}!?At {
+    const s = v.blame orelse return null;
+    return at(v, s, line);
+}
+
+/// "2 days ago" for `c`, in `a`.
+pub fn ago(a: std.mem.Allocator, s: *const State, c: *const blame.Commit) []const u8 {
+    return agoOf(a, s, c);
+}
+
+fn at(v: *View, s: *State, line: usize) error{OutOfMemory}!?At {
     const here = shown(v) orelse return null;
     if (s.serial != here.serial) return null;
     if (s.got == null and !s.missing) return null;
@@ -323,8 +342,8 @@ pub fn describe(v: *View, a: std.mem.Allocator) !?[]const u8 {
     const c = try caretCommit(v) orelse return null;
     const id = object.hex(c.oid);
     var buf: [32]u8 = undefined;
-    const ago = @import("fetching.zig").ago(&buf, v.blame.?.now_s -| c.time);
-    return try std.fmt.allocPrint(a, "{s}\n\n{s} <{s}>, {s}\n{s}", .{ std.mem.trim(u8, c.message, "\n"), c.author, c.email, ago, &id });
+    const when = @import("fetching.zig").ago(&buf, v.blame.?.now_s -| c.time);
+    return try std.fmt.allocPrint(a, "{s}\n\n{s} <{s}>, {s}\n{s}", .{ std.mem.trim(u8, c.message, "\n"), c.author, c.email, when, &id });
 }
 
 /// The status bar's menu, under `anchor`: Open Commit, Copy ID.

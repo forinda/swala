@@ -88,6 +88,9 @@ pub const Options = struct {
     /// The commit that last changed the caret's line at its end and in
     /// the status bar (#575).
     inline_blame: bool = true,
+    /// Lenses above each symbol: its latest change and its authors, from
+    /// the file's blame (#576); off unless set, per language too.
+    git_code_lens: bool = false,
     /// Run File saves the file first (#572, `run.save_first`).
     run_save_first: bool = true,
     /// The diff view's layout (`diff.layout`, #418).
@@ -184,6 +187,8 @@ pub const Options = struct {
             o.conceal = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "inlay_hints")) {
             o.inlay_hints = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "git_code_lens")) {
+            o.git_code_lens = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "inline_blame")) {
             o.inline_blame = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "code_lens")) {
@@ -402,6 +407,8 @@ pub const Language = struct {
     line_height: ?f32 = null,
     /// Formatted before each save (#101); off unless set.
     format_on_save: ?bool = null,
+    /// Git lenses above its symbols (#576), over `git_code_lens`.
+    git_code_lens: ?bool = null,
 };
 
 /// The formatter picked for a language (#101): `formatters` in
@@ -751,7 +758,7 @@ pub const Config = struct {
                 if (c.options.set(key, v)) {
                     c.from.line_height = c.kind;
                 } else |_| log.warn("{s}: line_height: not a number from 1 to {d}; left out", .{ file, Options.max_line_height });
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "code_lens") or std.mem.eql(u8, key, "inline_blame") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "release_notes.show_on_update") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "code_lens") or std.mem.eql(u8, key, "inline_blame") or std.mem.eql(u8, key, "git_code_lens") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "release_notes.show_on_update") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind else if (key[0] == 'p') c.from.panel_position = c.kind else if (key[0] == 'r') c.from.release_notes_show_on_update = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -778,6 +785,7 @@ pub const Config = struct {
                     if (l.tab_width == null) l.tab_width = old.tab_width;
                     if (l.line_height == null) l.line_height = old.line_height;
                     if (l.format_on_save == null) l.format_on_save = old.format_on_save;
+                    if (l.git_code_lens == null) l.git_code_lens = old.git_code_lens;
                 };
                 c.languages = try merge(Language, "name", a, c.languages, over);
             } else if (std.mem.eql(u8, key, "linters")) {
@@ -954,6 +962,8 @@ pub const Config = struct {
             while (fit.next()) |f| {
                 if (std.mem.eql(u8, f.key_ptr.*, "format_on_save")) {
                     if (f.value_ptr.* == .bool) l.format_on_save = f.value_ptr.bool else log.warn("{s}: languages.{s}.format_on_save: not true or false; left out", .{ file, name });
+                } else if (std.mem.eql(u8, f.key_ptr.*, "git_code_lens")) {
+                    if (f.value_ptr.* == .bool) l.git_code_lens = f.value_ptr.bool else log.warn("{s}: languages.{s}.git_code_lens: not true or false; left out", .{ file, name });
                 } else if (std.mem.eql(u8, f.key_ptr.*, "line_height")) {
                     l.line_height = Options.lineHeight(f.value_ptr.*) orelse blk: {
                         log.warn("{s}: languages.{s}.line_height: not a number from 1 to {d}; left out", .{ file, name, Options.max_line_height });
@@ -1724,6 +1734,13 @@ pub const Config = struct {
     }
 
     /// Whether files in `language` are formatted before they're saved.
+    /// Whether files in `language` get git lenses (#576): its own
+    /// `languages.<name>.git_code_lens`, else `git_code_lens`.
+    pub fn gitCodeLens(c: *const Config, language: ?[]const u8) bool {
+        if (languages.byName(language orelse "")) |lang| for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) if (l.git_code_lens) |on| return on;
+        return c.options.git_code_lens;
+    }
+
     pub fn formatOnSave(c: *const Config, language: ?[]const u8) bool {
         const lang = languages.byName(language orelse return false) orelse return false;
         for (c.languages) |l| if (std.mem.eql(u8, l.name, lang.names[0])) return l.format_on_save orelse false;
@@ -1812,7 +1829,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "code_lens", "inline_blame", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "run.save_first", "save.auto", "save.auto_delay_ms", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "runners", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "code_lens", "inline_blame", "git_code_lens", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "run.save_first", "save.auto", "save.auto_delay_ms", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "runners", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");

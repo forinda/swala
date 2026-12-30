@@ -194,6 +194,7 @@ isn't JSON is left out whole, and the layers below it still apply.
   "inlay_hints": true,                 // language servers' type and parameter hints
   "code_lens": true,                   // language servers' lenses above lines (Run, 3 references)
   "inline_blame": true,                // the caret's line's last commit at its end and in the status bar
+  "git_code_lens": false,              // above each symbol its latest change and its authors (per language too)
   "diff.layout": "unified",            // the diff view's: unified, split or guided (its switch writes it)
   "panel.position": "bottom",          // the panel's place: bottom, left or right of the editor (move_panel writes it)
   "layout.views": {},                  // where views live, e.g. { "search": "secondary", "terminal": "primary" } (move_view writes it)
@@ -242,7 +243,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `save.auto_delay_ms` | `1000` | How long after the last edit `"after_delay"` saves, 100 to 60000 milliseconds |
 | `vim_mode` | `false` | Vim's modal editing over the keymap preset ([Vim mode](keys.md#vim-mode)) |
 | `completion` | `true` | Suggestions at the caret as you type ([Completion](using.md#completion)) |
-| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, `line_height`, and `format_on_save` (`false`) |
+| `languages` | none | Per language (`json`, `zig`, `markdown`): its own `tab_width`, `line_height`, `format_on_save` (`false`), and `git_code_lens` (over the setting) |
 | `linters` | none | Plugins' linters per language: `false` runs none, a list of names (or `<plugin>:<name>`) only those |
 | `formatters` | none | The formatter per language when plugins give several: its name or `<plugin>:<name>` |
 | `runners` | Python, JavaScript, TypeScript, Zig, C, C++, Rust, Go, Java, Ruby, PHP, Bash | How Run File and Run Selection run a language's files, by language name: `{ "python": { "run": "python3 -u ${file}", "repl": "python3 -q" } }`, each a shell command with launch.json's variables (`${file}`, `${fileDirname}`, `${fileBasenameNoExtension}`…) filled in, each value passed through the environment (`SWALA_VAR_0`…) so the shell never reads it as code; a layer's `run` alone keeps the `repl` below; `false` turns a language off ([Run File](using.md#run-file)) |
