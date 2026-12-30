@@ -742,11 +742,8 @@ pub const Startup = struct {
 pub fn catalogFor(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map) error{OutOfMemory}!d.Catalog {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const dirs = try d.linuxDirs(arena.allocator(), .{
-        .home = env.get("HOME"),
-        .xdg_data_home = env.get("XDG_DATA_HOME"),
-        .xdg_data_dirs = env.get("XDG_DATA_DIRS"),
-    });
+    // Windows' font folders there (#615), XDG's elsewhere.
+    const dirs = try d.systemDirs(arena.allocator(), env);
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     return d.scanCached(gpa, io, dirs, cacheDir(&buf, env.get("XDG_CACHE_HOME"), env.get("HOME")));
 }

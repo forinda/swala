@@ -25,6 +25,8 @@ const std = @import("std");
 const env_probe = @import("../env_probe.zig");
 const tool_path = @import("../tool_path.zig");
 const builtin = @import("builtin");
+/// Where swala runs without a piece yet (#615), in its words.
+pub const not_here = if (builtin.os.tag == .windows) "on Windows" else "on this system";
 /// zui watches fds here, handles on Windows (z-ui#1064), where language
 /// servers don't run.
 const posix_fds = builtin.os.tag != .windows;
@@ -36,6 +38,7 @@ const Files = @import("../files.zig").Files;
 const Document = @import("../Document.zig");
 const Buffer = @import("../Buffer.zig");
 const decoration = @import("../decorations.zig");
+const lenses_mod = @import("../lenses.zig");
 
 const log = std.log.scoped(.lsp);
 
@@ -69,6 +72,8 @@ completion: Completion = .{},
 /// A message for the window (`View.say`), set by `poll`, taken by the
 /// view: no server, no definition found.
 notice: ?Notice = null,
+/// Whether "language servers aren't on Windows yet" was said (#615).
+said_unsupported: bool = false,
 /// Room for a notice's text made here.
 notice_buf: [512]u8 = undefined,
 /// Where a definition reply goes: the view opens `path` and selects.
@@ -123,12 +128,24 @@ inlay: ?Asked = null,
 inlay_for: ?struct { doc: *Document, ops: usize, from: usize, to: usize } = null,
 /// Formatting asked for (#262).
 format: ?Asked = null,
+/// Code lenses asked for (#570): one question at a time, and the text
+/// it was for (not asked again until that changes or a refresh).
+lens: ?Asked = null,
+lens_for: ?struct { doc: *Document, ops: usize } = null,
+/// Lenses being resolved (#570), at most `max_resolving` at once.
+resolving: [max_resolving]?Resolve = @splat(null),
 
 pub const Notice = struct { severity: zui.widgets.Severity, text: []const u8 };
 
 /// A place to go: a file (absolute or relative to the working folder)
 /// and a range in it.
 pub const Jump = struct { path: []const u8, start: usize, end: usize, buf: [std.fs.max_path_bytes]u8 = undefined, peek: bool = false, preview: ?usize = null };
+
+/// Most `codeLens/resolve`s waiting at once (#570).
+pub const max_resolving = 8;
+
+/// A lens being resolved: which set (`Lenses.givenOf`) and which lens.
+const Resolve = struct { server: *Server, id: u64, doc: *Document, given: u64, index: usize };
 
 const Asked = struct {
     server: *Server,
@@ -517,8 +534,14 @@ pub fn forget(s: *Servers, doc: *Document) void {
 /// What #261's requests wait for from `sv` or about `doc` given up
 /// (the server died, the file closed).
 fn drop(s: *Servers, sv: ?*Server, doc: ?*Document) void {
-    for ([_]*?Asked{ &s.refs.asked, &s.rename.asked, &s.actions.asked, &s.signature.asked, &s.symbols.asked, &s.inlay, &s.format }) |slot| if (slot.*) |a| {
+    for ([_]*?Asked{ &s.refs.asked, &s.rename.asked, &s.actions.asked, &s.signature.asked, &s.symbols.asked, &s.inlay, &s.format, &s.lens }) |slot| if (slot.*) |a| {
         if (a.server == sv or a.doc == doc) slot.* = null;
+    };
+    for (&s.resolving) |*r| if (r.*) |x| if (x.server == sv or x.doc == doc) {
+        r.* = null;
+    };
+    if (s.lens_for) |w| if (w.doc == doc or sv != null) {
+        s.lens_for = null;
     };
     if (s.rename.ready) |r| if (r.doc == doc) {
         s.rename.ready = null;
@@ -538,6 +561,7 @@ fn closeOn(s: *Servers, sv: *Server, doc: *Document) void {
     for (sv.docs.items, 0..) |*e, i| if (e.doc == doc) {
         doc.editor.decorations.clear(sv.source);
         doc.editor.decorations.clear(sv.inlay_source);
+        doc.editor.lenses.clear(sv.source);
         if (sv.client.state != .dead) sv.client.didClose(&e.lsp) catch |err| log.info("{s}: didClose not sent: {t}", .{ sv.language, err });
         e.lsp.deinit(s.gpa);
         _ = sv.docs.orderedRemove(i);
@@ -560,6 +584,7 @@ fn stopServer(s: *Servers, sv: *Server, sources: ?*zui.Sources, ms: u32) void {
     for (sv.docs.items) |*e| {
         e.doc.editor.decorations.clear(sv.source);
         e.doc.editor.decorations.clear(sv.inlay_source);
+        e.doc.editor.lenses.clear(sv.source);
         sv.client.didClose(&e.lsp) catch {};
     }
     sv.client.shutdown(ms);
@@ -944,6 +969,84 @@ pub fn askInlayHints(s: *Servers, doc: *Document, from: usize, to: usize) error{
     s.inlay_for = .{ .doc = doc, .ops = ops, .from = from, .to = to };
 }
 
+/// Asks for `doc`'s code lenses (#570), unless asked for this text
+/// already or a question waits.
+// ponytail: the whole document asked again per text change, one
+// question at a time, no rest timer; add one if servers lag.
+pub fn askCodeLens(s: *Servers, doc: *Document) error{OutOfMemory}!void {
+    const ops = doc.editor.buffer.log.items.len;
+    if (s.lens_for) |w| if (w.doc == doc and w.ops == ops) return;
+    if (s.lens != null) return;
+    const sv, const e = s.entryOf(doc) orelse return;
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    const id = try sv.client.askCodeLens(&e.lsp) orelse return;
+    s.lens = .{ .server = sv, .id = id, .doc = doc, .ops = ops, .at = 0 };
+    s.lens_for = .{ .doc = doc, .ops = ops };
+}
+
+/// Asks the server to fill in `doc`'s lenses not resolved yet whose line
+/// starts in `from`..`to` (those in view).
+pub fn resolveLenses(s: *Servers, doc: *Document, from: usize, to: usize) error{OutOfMemory}!void {
+    const sv, const e = s.entryOf(doc) orelse return;
+    if (!sv.client.caps.code_lens_resolve) return;
+    const l = &doc.editor.lenses;
+    const given = l.givenOf(sv.source) orelse return;
+    for (l.of(sv.source), 0..) |lens, i| {
+        if (lens.at < from or lens.at > to or lens.command.len > 0 or lens.raw.len == 0) continue;
+        const busy = for (s.resolving) |r| {
+            if (r) |x| if (x.doc == doc and x.given == given and x.index == i) break true;
+        } else false;
+        if (busy) continue;
+        const slot = for (&s.resolving) |*r| {
+            if (r.* == null) break r;
+        } else return;
+        _ = e;
+        const id = try sv.client.resolveCodeLens(lens.raw) orelse return;
+        slot.* = .{ .server = sv, .id = id, .doc = doc, .given = given, .index = i };
+    }
+}
+
+/// Runs lens `index` of `source`'s set in `doc`: its command sent to the
+/// server (`workspace/executeCommand`), or `showReferences` as Find
+/// References at its place. Null when sent, else why not.
+pub fn runLens(s: *Servers, doc: *Document, source: []const u8, index: usize) error{OutOfMemory}!?[]const u8 {
+    const lenses = doc.editor.lenses.of(source);
+    if (index >= lenses.len) return "No such code lens.";
+    const lens = lenses[index];
+    if (lens.command.len == 0) return "This lens isn't ready yet.";
+    const sv, const e = s.entryOf(doc) orelse return s.whyNot(doc);
+    if (!std.mem.eql(u8, sv.source, source)) return "That lens's language server isn't running.";
+    var arena: std.heap.ArenaAllocator = .init(s.gpa);
+    defer arena.deinit();
+    const cmd = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), lens.command, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return "This lens's command doesn't read.",
+    };
+    const name = if (cmd == .object) cmd.object.get("command") orelse return "This lens has no command." else return "This lens has no command.";
+    if (name != .string or name.string.len == 0) return "This lens has no command.";
+    // VS Code's own command (servers send it for reference counts):
+    // Find References at the place it names (`[uri, position, locations]`).
+    if (std.mem.eql(u8, name.string, "editor.action.showReferences") or std.mem.endsWith(u8, name.string, ".showReferences")) {
+        const args = cmd.object.get("arguments") orelse return "This lens doesn't say where.";
+        if (args != .array or args.array.items.len < 2) return "This lens doesn't say where.";
+        const pos = Client.positionFrom(args.array.items[1]) orelse return "This lens doesn't say where.";
+        const m = &(e.lsp.mirror orelse return "This file isn't open on its server yet.");
+        const at = doc.editor.buffer.follow(position.offset(m, pos, sv.client.caps.encoding), .right, e.lsp.sent);
+        _ = try s.askReferences(doc, at);
+        return null;
+    }
+    try sv.client.didChange(&e.lsp, &doc.editor.buffer);
+    _ = try sv.client.executeCommand(cmd) orelse return "This file's language server can't run commands now.";
+    return null;
+}
+
+/// Code lenses turned off: none asked, those shown dropped.
+pub fn dropLenses(s: *Servers) void {
+    for (s.servers.items) |sv| for (sv.docs.items) |*e| e.doc.editor.lenses.clear(sv.source);
+    s.lens_for = null;
+    s.resolving = @splat(null);
+}
+
 /// Inlay hints turned off: none asked, those shown dropped.
 pub fn dropInlayHints(s: *Servers) void {
     for (s.servers.items) |sv| for (sv.docs.items) |*e| e.doc.editor.decorations.clear(sv.inlay_source);
@@ -1259,6 +1362,8 @@ fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Cli
             },
         };
         _ = try doc.editor.finder.sync(&doc.editor.buffer);
+        // Outside the folder: left for you to look at, auto save too (#637 review).
+        if (!under(s.root, doc.target)) p.o.auto_hold = true;
         if (save and clean and !doc.isUntitled() and under(s.root, doc.target)) doc.save() catch |err| {
             log.warn("{s}: edited, not saved: {t}", .{ doc.path, err });
             unsaved += 1;
@@ -1614,6 +1719,11 @@ fn start(s: *Servers, sv: *Server) void {
     // zui's `Sources.spawn` (forinda/z-ui#633) is Linux only too.
     if (builtin.os.tag != .linux) {
         log.info("{s}: language servers run on Linux only for now", .{sv.language});
+        // #615: said once a run, not only logged.
+        if (!s.said_unsupported) {
+            s.said_unsupported = true;
+            s.notice = .{ .severity = .info, .text = "Language servers aren't " ++ not_here ++ " yet: files open without them." };
+        }
         sv.gave_up = true;
         return;
     }
@@ -1834,6 +1944,7 @@ fn mourn(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     for (sv.docs.items) |*e| {
         e.doc.editor.decorations.clear(sv.source);
         e.doc.editor.decorations.clear(sv.inlay_source);
+        e.doc.editor.lenses.clear(sv.source);
         e.lsp.deinit(s.gpa);
     }
     sv.progress_len = 0;
@@ -2250,6 +2361,42 @@ fn association(a: std.mem.Allocator, files: []const []const u8, url: []const u8)
 fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutOfMemory}!void {
     switch (h) {
         .ready => {},
+        .code_lens_refresh => s.lens_for = null,
+        .code_lens => |cl| {
+            const asked = s.lens orelse return;
+            if (asked.server != sv or asked.id != cl.id) return;
+            s.lens = null;
+            if (s.lens_for == null) return; // turned off meanwhile
+            const found = s.entryOf(asked.doc) orelse return;
+            if (found[0] != sv) return;
+            const m = &(found[1].lsp.mirror orelse return);
+            const b = &asked.doc.editor.buffer;
+            const since = found[1].lsp.sent;
+            const inputs = try f.arena.alloc(lenses_mod.Input, cl.lenses.len);
+            var n: usize = 0;
+            for (cl.lenses) |lens| {
+                const line_at = m.lineStart(lens.line) orelse continue; // past its text
+                inputs[n] = .{ .line_start = b.followLineStart(line_at, since), .title = lens.title, .command = lens.command, .raw = lens.raw };
+                n += 1;
+            }
+            for (&s.resolving) |*r| if (r.*) |x| if (x.doc == asked.doc) {
+                r.* = null; // for the set this replaces
+            };
+            asked.doc.editor.lenses.set(b, sv.source, inputs[0..n]) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooManySources => log.warn("{s}: code lenses not shown: too many sources", .{asked.doc.path}),
+            };
+        },
+        .code_lens_resolved => |cr| {
+            const slot = for (&s.resolving) |*r| {
+                if (r.*) |x| if (x.server == sv and x.id == cr.id) break r;
+            } else return;
+            const x = slot.*.?;
+            slot.* = null;
+            const lens = cr.lens orelse return;
+            if (lens.command.len == 0) return;
+            try x.doc.editor.lenses.resolve(sv.source, x.given, x.index, lens.title, lens.command);
+        },
         .diagnostics => |d| try diagnose(sv, f.arena, d.uri, d.version, d.items),
         .definition => |d| {
             const asked = s.definition orelse return;
@@ -3974,6 +4121,7 @@ test "an edit to a file outside the folder open: applied, left unsaved" {
     try testing.expect((try replyTo(&r, 5)).get("result").?.object.get("applied").?.bool);
     const o = r.s.files.find(rc).?;
     try testing.expect(o.doc.modified());
+    try testing.expect(o.auto_hold); // auto save leaves it for you too (#637 review)
     const disk = try out.dir.readFileAlloc(testing.io, "rc", testing.allocator, .limited(100));
     defer testing.allocator.free(disk);
     try testing.expectEqualStrings("safe\n", disk);
@@ -5255,4 +5403,135 @@ test "jsonSettings (#505 review): validate and format on unless turned off, thei
     try testing.expectEqual(1 + own_associations.len, list.len);
     try testing.expectEqualStrings("*.app.json", list[0].object.get("fileMatch").?.array.items[0].string);
     try testing.expectEqualStrings("swala://schemas/config.json", list[1].object.get("url").?.string);
+}
+
+/// #570's server: code lenses, resolved on request.
+const caps_570 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"codeLensProvider\":{\"resolveProvider\":true},\"referencesProvider\":true,\"executeCommandProvider\":{\"commands\":[\"zls.run\"]}}}";
+
+test "code lens (#570): asked once per text; the answer lands on its lines through edits made meanwhile; an edit or a refresh asks again; off drops them" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    const o = try r.open("b.zig", "fn a() {}\ntest \"b\" {}\n");
+    try r.frame(0);
+    try r.answerInit(caps_570);
+    try r.s.askCodeLens(&o.doc);
+    try r.s.askCodeLens(&o.doc); // the same text: not asked again
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("textDocument/codeLens"));
+    // A line typed above while it waits: the lens follows its line.
+    try o.doc.editor.run(0, .{ .select = .{ .tail = 0, .head = 0 } });
+    try o.doc.editor.run(0, .{ .insert = .{ .text = "// x\n" } });
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":1,\"character\":0}}}},\"command\":{{\"title\":\"Run test\",\"command\":\"zls.run\"}}}}]}}", .{try idOf(&r, "textDocument/codeLens")});
+    const got = o.doc.editor.lenses.of("lsp:zig");
+    try testing.expectEqual(1, got.len);
+    try testing.expectEqualStrings("Run test", got[0].title);
+    try testing.expectEqual(15, got[0].at); // "test" now on line 3
+    try r.s.askCodeLens(&o.doc); // the text moved since it was asked
+    try r.frame(0);
+    try testing.expectEqual(2, r.count("textDocument/codeLens"));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[]}}", .{try idOf(&r, "textDocument/codeLens")});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"workspace/codeLens/refresh\"}}", .{});
+    try r.s.askCodeLens(&o.doc); // no edit, but refreshed
+    try r.frame(0);
+    try testing.expectEqual(3, r.count("textDocument/codeLens"));
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}}}},\"command\":{{\"title\":\"x\",\"command\":\"y\"}}}}]}}", .{try idOf(&r, "textDocument/codeLens")});
+    try testing.expect(o.doc.editor.lenses.any());
+    r.s.dropLenses();
+    try testing.expect(!o.doc.editor.lenses.any());
+}
+
+test "code lens (#570): unresolved lenses in range resolved, at most max_resolving at once; a resolve for a set replaced since dropped" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    for (0..20) |_| try text.appendSlice(testing.allocator, "fn f() {}\n");
+    const o = try r.open("b.zig", text.items);
+    try r.frame(0);
+    try r.answerInit(caps_570);
+    try r.s.askCodeLens(&o.doc);
+    try r.frame(0);
+    var reply: std.ArrayList(u8) = .empty;
+    defer reply.deinit(testing.allocator);
+    for (0..20) |k| try reply.print(testing.allocator, "{s}{{\"range\":{{\"start\":{{\"line\":{d},\"character\":0}}}},\"data\":{d}}}", .{ if (k == 0) "" else ",", k, k });
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{s}]}}", .{ try idOf(&r, "textDocument/codeLens"), reply.items });
+    try r.s.resolveLenses(&o.doc, 0, 15 * 10); // lines 0..14
+    try r.frame(0);
+    try testing.expectEqual(max_resolving, r.count("codeLens/resolve"));
+    try r.s.resolveLenses(&o.doc, 0, 15 * 10); // the same in flight: none more
+    try r.frame(0);
+    try testing.expectEqual(max_resolving, r.count("codeLens/resolve"));
+    const first = try idOf(&r, "codeLens/resolve");
+    const data = (try r.last("codeLens/resolve")).object.get("params").?.object.get("data").?.integer;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"range\":{{\"start\":{{\"line\":{d}}}}},\"command\":{{\"title\":\"2 references\",\"command\":\"zls.refs\"}}}}}}", .{ first, data });
+    try testing.expectEqualStrings("2 references", o.doc.editor.lenses.of("lsp:zig")[@intCast(data)].title);
+    // A new set: the answers still out are for the old one.
+    try o.doc.editor.run(0, .{ .insert = .{ .text = "x" } });
+    try r.s.askCodeLens(&o.doc);
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0}}}},\"data\":0}}]}}", .{try idOf(&r, "textDocument/codeLens")});
+    const stale = for (r.log()) |m| {
+        const mm = m.object.get("method") orelse continue;
+        if (mm == .string and std.mem.eql(u8, mm.string, "codeLens/resolve") and m.object.get("params").?.object.get("data").?.integer == 0) break m.object.get("id").?.integer;
+    } else return error.NotSent;
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"range\":{{\"start\":{{\"line\":0}}}},\"command\":{{\"title\":\"old\",\"command\":\"o\"}}}}}}", .{stale});
+    try testing.expectEqualStrings("", o.doc.editor.lenses.of("lsp:zig")[0].title);
+}
+
+test "code lens (#570): runLens sends the command to the server; showReferences finds references there; unresolved says so; a refusal is said" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    const o = try r.open("b.zig", "const foo = 1;\nconst x = foo;\n");
+    try r.frame(0);
+    try r.answerInit(caps_570);
+    try r.s.askCodeLens(&o.doc);
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[" ++
+        "{{\"range\":{{\"start\":{{\"line\":0}}}},\"command\":{{\"title\":\"Run\",\"command\":\"zls.run\",\"arguments\":[\"a\",2]}}}}," ++
+        "{{\"range\":{{\"start\":{{\"line\":0}}}},\"command\":{{\"title\":\"1 reference\",\"command\":\"editor.action.showReferences\",\"arguments\":[\"file:///b.zig\",{{\"line\":0,\"character\":6}},[]]}}}}," ++
+        "{{\"range\":{{\"start\":{{\"line\":1}}}},\"data\":1}}]}}", .{try idOf(&r, "textDocument/codeLens")});
+    try testing.expectEqual(null, try r.s.runLens(&o.doc, "lsp:zig", 0));
+    try r.frame(0);
+    const run = (try r.last("workspace/executeCommand")).object.get("params").?.object;
+    try testing.expectEqualStrings("zls.run", run.get("command").?.string);
+    try testing.expectEqual(2, run.get("arguments").?.array.items[1].integer);
+    try testing.expectEqual(null, try r.s.runLens(&o.doc, "lsp:zig", 1));
+    try r.frame(0);
+    try testing.expectEqual(1, r.count("textDocument/references"));
+    try testing.expectEqual(1, r.count("workspace/executeCommand")); // not sent
+    try testing.expectEqualStrings("This lens isn't ready yet.", (try r.s.runLens(&o.doc, "lsp:zig", 2)).?);
+    try testing.expect((try r.s.runLens(&o.doc, "lsp:zig", 9)) != null);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":\"no such command\"}}}}", .{try idOf(&r, "workspace/executeCommand")});
+    try testing.expectEqualStrings("The command failed: no such command", r.s.notice.?.text);
+}
+
+test "code lens (#570): a server's death clears its lenses; a closed file's go with it" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    const o = try r.open("b.zig", "fn a() {}\n");
+    try r.frame(0);
+    try r.answerInit(caps_570);
+    try r.s.askCodeLens(&o.doc);
+    try r.frame(0);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"range\":{{\"start\":{{\"line\":0}}}},\"command\":{{\"title\":\"Run\",\"command\":\"r\"}}}}]}}", .{try idOf(&r, "textDocument/codeLens")});
+    try testing.expect(o.doc.editor.lenses.any());
+    r.f.closeOut();
+    try r.frame(0);
+    try testing.expect(!o.doc.editor.lenses.any());
+    try r.frame(1000);
+    try r.answerInit(caps_570);
+    try r.s.askCodeLens(&o.doc); // the new one asked
+    try r.frame(0);
+    try testing.expectEqual(2, r.count("textDocument/codeLens"));
 }

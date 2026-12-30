@@ -41,6 +41,15 @@ sets for now (formatters and linters come later):
         "configurations": [              // offered for the shown file's language
           { "name": "Debug the file", "request": "launch", "program": "${fileDirname}/${fileBasenameNoExtension}" } ] }
     ],
+    "runners": [
+      { "tag": "rust-main", "title": "Rust", "languages": ["rust"], // runs what runnables tag rust-main
+        "command": ["cargo", "run", "--", "${args}"],                // "${args}" alone: the arguments you gave, one each
+        "debug": { "type": "lldb-dap", "program": "${workspaceFolder}/target/debug/${workspaceFolderBasename}" } }, // optional: Debug
+      { "tag": "rust-test", "languages": ["rust"],           // a tag ending -test: Run Test, Debug Test
+        "command": ["cargo", "test", "--", "--exact", "${test}"], // ${test}: the test's name, quotes taken off
+        "all": ["cargo", "test"],                             // optional: Run All, the file's tests
+        "result_pattern": "^test (?<test>\\S+) \\.\\.\\. (?<status>ok|FAILED)" } // optional: each test's result
+    ],
     "composers": [
       { "name": "agent", "title": "Agent",   // an agent for composers
         "command": ["agent-acp"],        // on PATH, or "bin/<name>"; speaks the Agent Client Protocol on stdin/stdout
@@ -75,6 +84,7 @@ sets for now (formatters and linters come later):
         "symbol": "tree_sitter_rust",           // the default: tree_sitter_<name>, - as _
         "highlights": "queries/highlights.scm", // in the plugin's folder
         "injections": "queries/injections.scm", // optional
+        "runnables": "queries/runnables.scm",   // optional: entry points to run (Run and Debug)
         "later_wins": true,                     // nvim-treesitter's queries: the last pattern wins
         "lexer": { "line_comments": ["//"], "block_comments": ["/*", "*/"], "quotes": ["\"", "'"], "numbers": true } },
       { "name": "dotenv", "file_types": [".env"], "files": [".env", ".env.*"],  // a name and a *: a prefix
@@ -252,6 +262,24 @@ bring the same type. `runtime: "node"` runs its own copy with Node.js, as a lang
 (at most 8, each a one-line `name` and `request` launch or attach; its `type` the debugger's) are offered for files of
 its `languages` after the folder's own, and run in a folder not trusted too. One not installed says its
 `install_hint`; downloading one comes later.
+
+A runner (`runners`, at most 16) runs a file's entry point: the code lenses Run and Debug above each match of its
+grammar's `runnables` query whose pattern says `(#set! tag <the runner's tag>)` (`@run` the node, its line the lens's;
+`@symbol` its name, `${symbol}`; `(#set! parent <kind>)` keeps only those whose `@run` node's parent is of that
+kind, such as `source_file` for a top-level one). Patterns are looked for at most 4 levels below the root, in the
+lines shown and around them. Its `command` is a program on PATH or `bin/<name>`, its arguments filled as launch
+configurations' are (`${file}`, `${fileDirname}`, `${workspaceFolder}`, `${symbol}`…), and an argument that is
+`${args}` alone becomes the arguments you gave it, one each. It runs in a new terminal, without a shell, in the
+folder open, and only when the folder is trusted. `debug` is a launch configuration (its `type` a debugger's) for
+Debug: its `args`, `env` and `cwd` are what Run would be given; there is no build step before it yet. swala's own Zig
+grammar has a runnables query for `main` (tag `zig-main`) and for each `test` (tag `zig-test`).
+
+A runner whose tag ends `-test` runs tests: its lenses are Run Test and Debug Test, a string `@symbol` has its quotes
+taken off, and `${test}` (in `command` and in `debug`'s strings) is the test's name. Its output is kept; `all` (a
+command as `command` is) adds Run All above the file's first test, run with `${symbol}` empty, and `result_pattern`
+(a regex of at most 1024 bytes with `test` and `status` groups, over each line of the output) gives each test's own
+result: a status starting `pass`, `ok` or `success` passed, `fail`, `error`, `not ok` or `panic` failed (any case),
+others (skipped) left out. Without one the run's exit is the result of what it ran.
 
 A composer (`composers`, at most 8) is an agent: a program speaking the [Agent Client
 Protocol](https://agentclientprotocol.com/) on stdin and stdout, which reads, edits and runs code in your folder at

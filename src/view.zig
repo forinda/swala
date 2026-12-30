@@ -81,7 +81,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets, move_view, move_view_place };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets, move_view, move_view_place, tasks, line_history, file_history };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -574,6 +574,24 @@ pub const View = struct {
     /// A save of an untitled document was asked for (Ctrl+S, the
     /// palette, `swala --remote save`): the frame asks where.
     save_wanted: bool = false,
+    /// Save As asked for the file shown, whatever it is (#636):
+    /// `save_wanted`'s dialog for a file with a name too.
+    save_as_any: bool = false,
+    /// Save All's untitled files still to ask about, one dialog at a
+    /// time, by `Files.Open.serial` (#636; owned).
+    save_all_next: std.ArrayList(u64) = .empty,
+    /// Close Folder was asked for (#636): the frame closes it, through
+    /// Save Changes? when files have unsaved changes.
+    close_folder_wanted: bool = false,
+    /// The file whose editor had the keys last frame, by serial (#637:
+    /// `on_focus_change` saves it when that changes).
+    auto_focus: ?u64 = null,
+    /// Code lenses (#570): the rows at or above the top line last frame (the top
+    /// line kept in place when rows come and go above it), and the
+    /// menu of a line's lenses (its line start) while open.
+    lens_top: struct { editor: usize = 0, rows: usize = 0 } = .{},
+    lens_menu_open: bool = false,
+    lens_menu_at: usize = 0,
     /// The window was asked to close with changes unsaved: the "Save
     /// Changes?" dialog shows (#60).
     close_dialog: bool = false,
@@ -592,6 +610,16 @@ pub const View = struct {
     /// Debugging (#325): the session and the configurations offered,
     /// made on first use.
     debugging: ?*@import("view/debugging.zig").Debugging = null,
+    /// Run on entry points (#571): made on first use.
+    runs: ?*@import("view/runnables.zig").State = null,
+    /// The shown file's blame (#575), made on first use.
+    blame: ?*@import("view/blaming.zig").State = null,
+    /// Blame annotations in the gutter (#577), `toggle_blame_annotations`.
+    blame_annotations: bool = false,
+    /// `show_line_history`'s read and its palette (#577).
+    line_history: ?*@import("view/line_history.zig").State = null,
+    /// `show_file_history`'s read, the revision shown (#578).
+    file_history: ?*@import("view/file_history.zig").State = null,
     /// The Run and Debug view in the side bar (#326).
     debug_shown: bool = false,
     /// The view shown once this run, at the first session's start.
@@ -784,11 +812,30 @@ pub const View = struct {
         /// pixels after line `gap_after`, the lines below moved down.
         gap_after: ?usize = null,
         gap_h: f64 = 0,
+        /// The lines with a code lens row above them (#570), sorted:
+        /// each a line high, moving its line and those below down.
+        lens_lines: []const u32 = &.{},
 
-        /// Line `line`'s top below line 0's (pixels), past the gap.
+        /// Line `line`'s top below line 0's (pixels), past the gap and
+        /// the lens rows over it (its own too).
         pub fn below(g: Geometry, line: usize) f64 {
             const gap = if (g.gap_after) |a| (if (line > a) g.gap_h else 0) else 0;
-            return @as(f64, @floatFromInt(line)) * g.line_h + gap;
+            return @as(f64, @floatFromInt(line + g.lensRows(line))) * g.line_h + gap;
+        }
+
+        /// How many lens rows are at or above line `line` (#570).
+        pub fn lensRows(g: Geometry, line: usize) usize {
+            return std.sort.upperBound(u32, g.lens_lines, line, struct {
+                fn order(l: usize, x: u32) std.math.Order {
+                    return std.math.order(l, x);
+                }
+            }.order);
+        }
+
+        /// Whether line `line` has a lens row above it.
+        pub fn hasLens(g: Geometry, line: usize) bool {
+            const n = g.lensRows(line);
+            return n > 0 and g.lens_lines[n - 1] == line;
         }
 
         /// Line `line`'s top, scrolled (pixels).
@@ -800,6 +847,18 @@ pub const View = struct {
         /// above it), within `count` lines.
         pub fn lineAt(g: Geometry, dy: f64, count: usize) usize {
             if (count == 0 or !(g.line_h > 0)) return 0;
+            if (g.lens_lines.len > 0) {
+                // The last line whose row (its lens row on top) starts at
+                // or above `dy`: a binary search, rows not one height.
+                var lo: usize = 0;
+                var hi: usize = count - 1;
+                while (lo < hi) {
+                    const mid = lo + (hi - lo + 1) / 2;
+                    const top = g.below(mid) - (if (g.hasLens(mid)) g.line_h else 0);
+                    if (top <= dy) lo = mid else hi = mid - 1;
+                }
+                return lo;
+            }
             var d = dy;
             if (g.gap_after) |a| {
                 const gap_top = @as(f64, @floatFromInt(a + 1)) * g.line_h;
@@ -839,6 +898,9 @@ pub const View = struct {
     pub const endTabWalk = tabs.endTabWalk;
     pub const reopenClosedTab = tabs.reopenClosedTab;
     pub const saveAs = saving.saveAs;
+    pub const saveAsShown = saving.saveAsShown;
+    pub const saveAll = saving.saveAll;
+    pub const closeFolder = saving.closeFolder;
     pub const close = saving.close;
     pub const changedDocs = saving.changedDocs;
     const changedSentence = saving.changedSentence;
@@ -964,6 +1026,8 @@ pub const View = struct {
         const text = &editor.buffer.text;
         v.widest = if (text.len() <= measured) try lines.widest(editor.gpa, text) else 0;
         v.editor = editor;
+        // The old editor's lens rows may go with it (#570 review).
+        v.geometry.lens_lines = editor.lenses.rows.items;
         v.document = document;
         v.syntax = colors;
         v.lines = .init(text);
@@ -1731,6 +1795,22 @@ pub const View = struct {
         v.window_waits.deinit(v.editor.gpa);
         v.breakpoints.deinit();
         @import("view/debugging.zig").deinit(v);
+        if (v.runs) |s| {
+            s.deinit(v.editor.gpa);
+            v.editor.gpa.destroy(s);
+        }
+        if (v.blame) |s| {
+            s.deinit(v.editor.gpa);
+            v.editor.gpa.destroy(s);
+        }
+        if (v.line_history) |s| {
+            s.deinit();
+            v.editor.gpa.destroy(s);
+        }
+        if (v.file_history) |s| {
+            s.deinit(v.editor.gpa);
+            v.editor.gpa.destroy(s);
+        }
         @import("view/composer.zig").deinit(v);
         @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
@@ -1791,6 +1871,7 @@ pub const View = struct {
         v.closed.deinit(v.editor.gpa);
         if (v.project_root) |r| v.editor.gpa.free(r);
         if (v.closing_folder) |p| v.editor.gpa.free(p);
+        v.save_all_next.deinit(v.editor.gpa);
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }
@@ -1801,6 +1882,9 @@ pub const View = struct {
         v.syncPreview();
         try @import("view/breakpoints.zig").syncAll(v);
         try @import("view/debugging.zig").poll(v, f);
+        @import("view/runnables.zig").poll(v);
+        @import("view/test_runs.zig").poll(v);
+        try @import("view/tasks.zig").poll(v);
         try @import("view/composer.zig").poll(v, f);
         try @import("view/dropping.zig").pending(v, f);
         @import("view/fetching.zig").poll(v, f);
@@ -1948,12 +2032,17 @@ pub const View = struct {
             v.review.stale = true;
             v.diff_view.staged = null;
             v.git_marks.stale();
+            @import("view/blaming.zig").stale(v);
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
             // Files come or gone outside swala, told to the servers (#262).
             try @import("view/lsp_info.zig").focusBack(v);
         }
         // Open files changed on disk (#567).
         try @import("view/disk_watch.zig").frame(v, f, f.focused and !v.was_focused);
+        // The shown file's blame (#575).
+        try @import("view/blaming.zig").frame(v, f);
+        // Files saving by themselves (#637), before `was_focused` moves.
+        try @import("view/auto_save.zig").frame(v, f);
         // Away: the files as they are, for the focus back to compare.
         if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
@@ -2376,6 +2465,14 @@ test {
     _ = @import("view/tests/commands_test.zig");
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");
+    _ = @import("view/tests/auto_save_test.zig");
+    _ = @import("view/tests/code_lens_test.zig");
+    _ = @import("view/tests/runnables_test.zig");
+    _ = @import("view/tests/run_file_test.zig");
+    _ = @import("view/tests/test_runs_test.zig");
+    _ = @import("view/tests/tasks_test.zig");
+    _ = @import("view/tests/blame_test.zig");
+    _ = @import("view/tests/git_lens_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");

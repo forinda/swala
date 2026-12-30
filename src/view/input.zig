@@ -1138,10 +1138,15 @@ pub fn toggleSourceControl(v: *View) Editor.Error!void {
     v.scm.stale = true;
 }
 
-/// Whether the desktop has a file dialog to open files with (the
-/// FileChooser portal: on Linux, with a session bus).
+/// What a missing file dialog needs, said after "no file dialog": the
+/// portal on Linux; Windows always has one (#615).
+pub const portal_hint = if (@import("builtin").os.tag == .linux) " (xdg-desktop-portal)" else "";
+
+/// Whether the desktop has a file dialog to open files with (Linux: the
+/// FileChooser portal, with a session bus; Windows: its own, #615).
 fn canOpen(f: *const zui.Ui.Frame) bool {
-    return @import("builtin").os.tag == .linux and f.desktop != null;
+    const os = @import("builtin").os.tag;
+    return (os == .linux or os == .windows) and f.desktop != null;
 }
 
 /// File › New: an untitled file in a new tab (the `new_file` command).
@@ -1324,7 +1329,13 @@ fn typesAny(strokes: anytype) bool {
 pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutOfMemory}!void {
     const gpa = v.editor.gpa;
     const owned = try gpa.dupe(u8, path);
-    if (v.servers) |s| s.setRoot(sources, owned) catch |e| {
+    // No folder (Close Folder, #636): servers start in the working
+    // folder, as at a start with none.
+    // ponytail: the working folder, not the file's; per-file roots
+    // (the nearest build file) would be better.
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const server_root = if (path.len > 0) owned else if (v.files) |fs| (if (std.Io.Dir.cwd().realPathFile(fs.io, ".", &cwd_buf)) |n| cwd_buf[0..n] else |_| "/") else "/";
+    if (v.servers) |s| s.setRoot(sources, server_root) catch |e| {
         gpa.free(owned);
         return e;
     };
@@ -1335,6 +1346,8 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
         gpa.free(c);
         v.file_menu.clip = null;
     }
+    // Runs are the old folder's too (#571 review).
+    @import("runnables.zig").forget(v);
     // A session is the old folder's: ended, so another folder's
     // breakpoints never go to its program (#325 review).
     if (v.debugging) |d| {
@@ -1353,7 +1366,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     if (v.project_root) |r| gpa.free(r);
     v.project_root = owned;
     v.project.root = owned;
-    v.noteRecent(.folder, owned);
+    if (owned.len > 0) v.noteRecent(.folder, owned);
     // Its tree shown, read again (#164: a folder opened is plain to see).
     v.explorer.hide();
     v.scm.shown = false;
@@ -1368,6 +1381,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.composer_shown = false;
     v.plugins_shown = false;
     v.project.open = false;
+    if (owned.len == 0) return; // no tree to show (#636)
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
 }
@@ -1403,7 +1417,7 @@ pub fn openChosen(v: *View, f: *zui.Ui.Frame) !void {
     const id = (if (folder) f.chooseFile(.folder, .{ .title = if (kind == .folder_window) "Open Folder in New Window" else "Open Folder" }) else f.chooseFile(.open, .{ .title = "Open", .multiple = true })) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoPortal => {
-            v.say(.warning, "{s}: this desktop has no file dialog (xdg-desktop-portal). Pass {s} to swala on its command line instead.", .{ nothing(folder), if (folder) "the folder" else "files" });
+            v.say(.warning, "{s}: this desktop has no file dialog" ++ portal_hint ++ ". Pass {s} to swala on its command line instead.", .{ nothing(folder), if (folder) "the folder" else "files" });
             return;
         },
         error.InvalidOptions => {
@@ -1465,6 +1479,14 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("worktrees.zig").buildPalette(v, f);
             return false;
         },
+        .line_history => {
+            try @import("line_history.zig").buildPalette(v, f);
+            return false;
+        },
+        .file_history => {
+            try @import("file_history.zig").buildPalette(v, f);
+            return false;
+        },
         .snippets => {
             try @import("snippeting.zig").buildPalette(v, f);
             return false;
@@ -1486,6 +1508,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
         },
         .launch => {
             try @import("debugging.zig").buildPalette(v, f);
+            return false;
+        },
+        .tasks => {
+            try @import("tasks.zig").buildPalette(v, f);
             return false;
         },
         .move_view => {
@@ -1647,7 +1673,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try @import("layout_menu.zig").build(v, f);
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown, .keys = !(v.recording_keys and v.settings_shown) })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .has_folder = v.project.root.len > 0, .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown, .keys = !(v.recording_keys and v.settings_shown) })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1808,12 +1834,19 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     if (f.close_requested) {
         if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else v.close_dialog = true;
     }
+    // Close Folder (#636): through Save Changes? when needed.
+    if (v.close_folder_wanted) {
+        v.close_folder_wanted = false;
+        if (v.project.root.len == 0) v.say(.info, "No folder is open.", .{}) else try v.switchFolder(f, "");
+    }
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);
     try @import("file_menu.zig").frame(v, f);
     try @import("stashes.zig").dialogs(v, f);
     try @import("edit_breakpoint.zig").dialog(v, f);
+    try @import("runnables.zig").dialog(v, f);
     try @import("worktrees.zig").frame(v, f);
+    try @import("file_history.zig").frame(v, f);
     try @import("snippeting.zig").frame(v, f);
     try @import("branches.zig").build(v, f);
     try @import("remotes.zig").build(v, f);

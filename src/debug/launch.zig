@@ -151,6 +151,12 @@ pub const Vars = struct {
     /// The caret's line, from 1.
     line: u32 = 1,
     selected: []const u8 = "",
+    /// A runnable's symbol (`main`), for a runner's `${symbol}` (#571).
+    symbol: []const u8 = "",
+    /// Set when a file variable (`${file}`, `${relativeFile}`…) is read
+    /// (#574 review): what's run names the file, so its folder's trust
+    /// counts.
+    file_read: ?*bool = null,
 };
 
 /// A configuration made ready to start.
@@ -212,6 +218,27 @@ pub fn resolve(arena: std.mem.Allocator, c: Configuration, enabled: []const *con
     return .{ .debugger = found, .plugin = from, .port = c.port, .request = c.request, .arguments = arguments };
 }
 
+/// One string filled in as a configuration's are (strict: a variable
+/// swala doesn't fill `Unsupported`, a file variable with no file
+/// `NeedsFile`; why in words) (#571: a runner's arguments).
+pub fn fillArg(arena: std.mem.Allocator, s: []const u8, map: *const Map, vars: Vars, why: *[]const u8) ResolveError![]const u8 {
+    var f: Filler = .{ .vars = vars };
+    var unknown: []const u8 = "";
+    const extra: tool_path.Extra = .{ .ctx = &f, .get = Filler.get, .strict = true, .unknown = &unknown };
+    const out = tool_path.fillWith(arena, s, map, vars.root, extra) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Unknown => {
+            why.* = try std.fmt.allocPrint(arena, "${{{s}}} isn't a variable swala fills", .{cut(unknown)});
+            return error.Unsupported;
+        },
+    };
+    if (f.needs_file) {
+        why.* = "it needs a file shown: it uses ${file}";
+        return error.NeedsFile;
+    }
+    return out;
+}
+
 /// The debug variables, for `tool_path.fillWith`.
 const Filler = struct {
     vars: Vars,
@@ -227,9 +254,11 @@ const Filler = struct {
         if (std.mem.eql(u8, name, "lineNumber")) return std.fmt.bufPrint(&f.line_buf, "{d}", .{v.line}) catch unreachable;
         if (std.mem.eql(u8, name, "selectedText")) return v.selected;
         if (std.mem.eql(u8, name, "pathSeparator")) return "/";
+        if (std.mem.eql(u8, name, "symbol") or std.mem.eql(u8, name, "test")) return v.symbol;
         const file_vars = [_][]const u8{ "file", "fileBasename", "fileBasenameNoExtension", "fileDirname", "fileExtname", "relativeFile", "relativeFileDirname" };
         for (file_vars) |n| {
             if (!std.mem.eql(u8, name, n)) continue;
+            if (v.file_read) |p| p.* = true;
             const file = v.file orelse {
                 f.needs_file = true;
                 return "";
@@ -511,4 +540,19 @@ test "launch (#325): parse and resolve out of memory fail cleanly" {
             };
         }
     }.run, .{});
+}
+
+test "fillArg (#571): one argument filled as launch.json's strings are, ${symbol} the runnable's; strict" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var map: Map = .init(a);
+    try map.put("HOME", "/home/u");
+    var why: []const u8 = "";
+    const vars: Vars = .{ .root = "/w", .file = "/w/src/main.zig", .symbol = "main" };
+    try std.testing.expectEqualStrings("/w/src/main.zig:main", try fillArg(a, "${file}:${symbol}", &map, vars, &why));
+    try std.testing.expectEqualStrings("/w/src", try fillArg(a, "${fileDirname}", &map, vars, &why));
+    try std.testing.expectError(error.Unsupported, fillArg(a, "${input:x}", &map, vars, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why, "input:x") != null);
+    try std.testing.expectError(error.NeedsFile, fillArg(a, "${file}", &map, .{ .root = "/w" }, &why));
 }

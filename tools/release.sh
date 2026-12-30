@@ -225,8 +225,10 @@ CONTROL
 # licenses. ReleaseSafe
 # keeps safety checks and debug info, for stack traces in bug reports. Built in a worktree at that commit: the release
 # PR's merge, whatever this run checked out.
-# ponytail: Linux only until zui has Windows and macOS windows (zui v1.0);
-# each is one more target here.
+# #615: and swala-v<version>-x86_64-windows.zip: swala.exe (and its .pdb,
+# for stack traces) at the folder's top, share/ beside it (where it reads
+# its shipped settings), mingw-w64's runtime license with Zig's.
+# ponytail: macOS when zui has its window; aarch64 Windows when asked.
 build_dist() {
     git worktree add -q --detach "$scratch/tree" "$1"
     tree="$scratch/tree"
@@ -244,6 +246,15 @@ build_dist() {
         appimage "$out" "$arch" "$dist/swala-v$2-$arch.AppImage"
         deb "$out" "$arch" "$2" "$dist"
     done
+    name="swala-v$2-x86_64-windows"
+    out="$scratch/stage/$name"
+    (cd "$tree" && zig build -Doptimize=ReleaseSafe -Dtarget=x86_64-windows --prefix "$out")
+    mv "$out/bin/swala.exe" "$out/bin/swala.pdb" "$out/"
+    rmdir "$out/bin"
+    cp "$zig_lib/libc/mingw/COPYING" "$out/share/licenses/swala/mingw-w64.txt"
+    cp "$zig_lib/../LICENSE" "$out/share/licenses/swala/zig.txt"
+    cp "$tree/LICENSE" "$tree/README.md" "$out/"
+    (cd "$scratch/stage" && TZ=UTC zip -qrX "$dist/$name.zip" "$name")
     # The binary runs and is the version it says, before anything is
     # published, bare and from its AppImage (unpacked: no FUSE needed):
     # the one for the runner's architecture (x86_64 on GitHub's
@@ -257,7 +268,7 @@ build_dist() {
             exit 1
         fi
     done
-    (cd "$dist" && sha256sum -- *.tar.gz *.AppImage *.deb >SHA256SUMS)
+    (cd "$dist" && sha256sum -- *.tar.gz *.AppImage *.deb *.zip >SHA256SUMS)
     git worktree remove --force "$tree"
     tree=""
 }
@@ -292,7 +303,7 @@ publish() {
         run git push origin "$tag"
     fi
     if [ "${RELEASE_DRY_RUN:-}" = 1 ]; then
-        (cd "$scratch/dist" && ls -l && cat SHA256SUMS && for f in *.tar.gz; do tar -tzvf "$f"; done)
+        (cd "$scratch/dist" && ls -l && cat SHA256SUMS && for f in *.tar.gz; do tar -tzvf "$f"; done && for f in *.zip; do unzip -l "$f"; done)
     fi
     run gh release create "$tag" --verify-tag --title "swala $tag" --notes-file "$notes" "$scratch"/dist/*
     # The workflow's next step rebuilds the website for it (swala #493).

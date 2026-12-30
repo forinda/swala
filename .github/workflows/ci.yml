@@ -111,6 +111,34 @@ jobs:
             apt-get install -y -qq --no-install-recommends lintian >/dev/null
             lintian --info --display-info --fail-on error "$deb"
           '
+      # #615: the Windows zip, for the job that runs it on Windows.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: zig-out/release/*.zip
+
+  # #615: the release's Windows zip unpacked and run on Windows.
+  package-windows:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-zip
+      - name: swala.exe --version
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem swala-v*-x86_64-windows.zip | Select-Object -First 1
+          Expand-Archive $zip -DestinationPath unpacked
+          $dir = Get-ChildItem unpacked -Directory | Select-Object -First 1
+          $version = (Select-String -Path build.zig.zon -Pattern '\.version = "([^"]+)"').Matches[0].Groups[1].Value
+          foreach ($f in 'swala.exe', 'swala.pdb', 'LICENSE', 'README.md', 'share\swala\config.json', 'share\licenses\swala\mingw-w64.txt') {
+            if (-not (Test-Path (Join-Path $dir.FullName $f))) { throw "missing from the zip: $f" }
+          }
+          $got = (& (Join-Path $dir.FullName 'swala.exe') --version | Out-String).Trim()
+          if ($got -ne "swala $version") { throw "swala.exe says '$got', not 'swala $version'" }
+          $got
 
   bench:
     # swala's benchmarks held to their budgets (src/bench/budgets.zon;

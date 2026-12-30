@@ -82,6 +82,17 @@
   // keeps them. false asks to save them instead.
   "hot_exit": true,
 
+  // Files saving by themselves: "off", "after_delay" (once you stop
+  // typing for save.auto_delay_ms), "on_focus_change" (when the file's
+  // editor or the window loses the keys) or "on_window_change" (when the
+  // window loses the focus). Untitled files never; a file changed on disk
+  // since is said instead.
+  "save.auto": "off",
+
+  // How long after the last edit "after_delay" saves, in milliseconds
+  // (100 to 60000).
+  "save.auto_delay_ms": 1000,
+
   // Vim's modal editing (normal, insert, visual) over the keymap preset.
   "vim_mode": false,
 
@@ -94,6 +105,18 @@
   // Language servers' inlay hints (types, parameter names), muted after
   // their line.
   "inlay_hints": true,
+  // Language servers' code lenses ("Run", "3 references") as a row of
+  // labels above their line; a press runs one.
+  "code_lens": true,
+  // The commit that last changed the caret's line, muted at the line's
+  // end (hidden while typing) and in the status bar.
+  "inline_blame": true,
+  // Lenses above each symbol (a language server's): its latest change and
+  // how many people wrote its lines, from the file's blame; per language
+  // too ("languages").
+  "git_code_lens": false,
+  // Run File saves the file before it runs it.
+  "run.save_first": true,
   // The diff view's layout: "unified" (changes inline), "split" (the two
   // sides beside each other) or "guided" (beside each other, a band
   // joining each change); the layout switch writes it.
@@ -136,12 +159,32 @@
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } };
   // "line_height" too; "format_on_save": true formats a file before it
-  // is saved.
+  // is saved; "git_code_lens" over the setting above.
   "languages": {},
 
   // The formatter per language when plugins give several, by its name
   // or <plugin>:<name>: { "rust": "rustfmt" }.
   "formatters": {},
+
+  // Run File (Ctrl+Alt+N) and Run Selection per language, by name: a
+  // shell command with launch.json's variables (${file}, ${fileDirname},
+  // ${fileBasename}, ${fileBasenameNoExtension}, ${workspaceFolder}…)
+  // filled in and quoted, run in a terminal in the folder open; "repl"
+  // the program Run Selection sends lines to; false turns one off.
+  "runners": {
+    "python": { "run": "python3 -u ${file}", "repl": "python3 -q" },
+    "javascript": { "run": "node ${file}", "repl": "node" },
+    "typescript": { "run": "node ${file}" },
+    "zig": { "run": "zig run ${file}" },
+    "c": { "run": "cd ${fileDirname} && cc ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
+    "cpp": { "run": "cd ${fileDirname} && c++ ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
+    "rust": { "run": "cd ${fileDirname} && rustc ${fileBasename} && ./${fileBasenameNoExtension}" },
+    "go": { "run": "go run ${file}" },
+    "java": { "run": "java ${file}", "repl": "jshell" },
+    "ruby": { "run": "ruby ${file}", "repl": "irb" },
+    "php": { "run": "php ${file}", "repl": "php -a" },
+    "bash": { "run": "bash ${file}", "repl": "bash" }
+  },
 
   // Plugins' linters per language: false runs none, a list of names
   // (or <plugin>:<name>) only those: { "json": false }.

@@ -2,7 +2,8 @@
 
 Each [release](https://github.com/forinda/swala/releases) has Linux builds for x86_64 and aarch64 (glibc 2.31 or later,
 no other libraries: Ubuntu 20.04, Debian 11, Fedora 32 and since, with a Wayland or X11 desktop; not musl systems such as
-Alpine, where you [build it](building.md)), as an AppImage, a Debian package and an archive. The
+Alpine, where you [build it](building.md)), as an AppImage, a Debian package and an archive, and a [Windows](#windows)
+zip for x86_64. The
 examples are for x86_64 (for aarch64, write `aarch64` in its place, and `arm64` for `amd64`):
 
 ```sh
@@ -55,6 +56,26 @@ cp -r swala-v$v-x86_64-linux/bin swala-v$v-x86_64-linux/share ~/.local/
 update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor  # if the icon doesn't show; or log in again
 ```
+
+## Windows
+
+Each release has `swala-v$v-x86_64-windows.zip` for Windows 10 and 11 (x86_64). Check it against `SHA256SUMS`, unzip it
+anywhere and run `swala.exe` in its folder: it reads its shipped settings from the `share\` folder beside it, so keep the
+two together. `swala.exe --version` prints when its output goes to a pipe (`swala.exe --version | more`); in a console
+window flags print nothing.
+
+```powershell
+Get-FileHash swala-v$v-x86_64-windows.zip  # compare with its line in SHA256SUMS
+Expand-Archive swala-v$v-x86_64-windows.zip
+```
+
+swala.exe isn't signed: SmartScreen warns about it the first time ("Windows protected your PC"); More info, then Run
+anyway. Your settings are in `%APPDATA%\swala` (`config.json`, keymaps, themes, plugins), its state (sessions, recent
+folders, unsaved text) and caches in `%LOCALAPPDATA%\swala`.
+
+Not on Windows yet: language servers, formatters' and linters' plugins, the terminal, the debugger, agents, grammar
+plugins, `--remote` and `--wait`, screen readers (zui has no UI Automation yet), an installer. Each says so when you
+reach for it.
 
 swala comes with JSON, Markdown and Zig colors and no language servers or composers: those are plugins from the
 [index](plugins.md#language-plugins), offered when you open a file that needs one (with no network, none is

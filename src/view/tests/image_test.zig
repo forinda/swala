@@ -93,6 +93,28 @@ test "image viewer (#499 review): a damaged file and one too large said, then sh
     }
 }
 
+test "image viewer (zui v0.19): a WAV sound zui's media now reads isn't taken for an image: the binary page" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    // 8-bit mono PCM, four samples: RIFF, fmt, data.
+    const wav = "RIFF" ++ "\x28\x00\x00\x00" ++ "WAVE" ++ "fmt " ++ "\x10\x00\x00\x00" ++ "\x01\x00\x01\x00" ++
+        "\x40\x1f\x00\x00" ++ "\x40\x1f\x00\x00" ++ "\x01\x00\x08\x00" ++ "data" ++ "\x04\x00\x00\x00" ++ "\x80\x00\xff\x80";
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "beep.wav", .data = wav });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/beep.wav", .{h.view.project.root})));
+    try h.w.resize(800, 600, 1);
+    try shownDecoded(&h);
+    try std.testing.expect(iv.kindOf(h.view.document.?) == null);
+    try std.testing.expect(harness.nodeOf(&h.ui, .image, "") == null);
+    try std.testing.expect(nodeWith(&h.ui, .region, "binary file") != null);
+}
+
 test "image viewer (#499 review): a damaged SVG shows its text; an .svg changed since saved stays text" {
     var h: Harness = undefined;
     try h.init("");

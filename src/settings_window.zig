@@ -597,7 +597,7 @@ fn tenths(x: f64) f64 {
     return std.math.clamp(@round(x * 10) / 10, 1, config.Options.max_line_height);
 }
 const sections = [_]Section{
-    .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" }, .{ .title = "Show What's New after an update", .key = "release_notes.show_on_update" } } },
+    .{ .title = "Editor", .rows = &.{ .{ .title = "Font size", .key = "font_size" }, .{ .title = "Tab width", .key = "tab_width" }, .{ .title = "Line numbers", .key = "line_numbers" }, .{ .title = "Keymap", .key = "keymap_preset" }, .{ .title = "Show What's New after an update", .key = "release_notes.show_on_update" }, .{ .title = "Auto save", .key = "save.auto" } } },
     .{ .title = "Appearance", .rows = &([_]RowName{ .{ .title = "Theme", .key = "theme" }, .{ .title = "Style", .key = "theme" }, .{ .title = "High contrast theme", .key = "theme_high_contrast" }, .{ .title = "File icons", .key = "icon_set" }, .{ .title = "Interface font", .key = "ui_font" }, .{ .title = "Interface font size", .key = "ui_font_size" } } ++ chrome_rows) },
     .{ .title = "Font", .rows = &.{ .{ .title = "Editor font", .key = "font" }, .{ .title = "Show only monospaced fonts", .key = "font" }, .{ .title = "Fallback font", .key = "font" }, .{ .title = "Line height", .key = "line_height" } } },
     .{ .title = "Terminal", .rows = &.{ .{ .title = "Terminal font", .key = "terminal.font" }, .{ .title = "Terminal font size", .key = "terminal.font_size" }, .{ .title = "Terminal line height", .key = "terminal.line_height" }, .{ .title = "Default profile", .key = "terminal.default_profile" } } },
@@ -1244,6 +1244,16 @@ pub const Window = struct {
             var notes = c.options.release_notes_show_on_update;
             if (hit(q, "Show What's New after an update", "release_notes.show_on_update") and try ed.switchRow(@src(), "Show What's New after an update", &notes, .{ .subtitle = try keyed(a, ctx, "release_notes.show_on_update"), .disabled = locked }))
                 out.wrote = w.write(ctx, "release_notes.show_on_update", if (notes) "true" else "false") or out.wrote;
+            // Auto save (#637), its delay shown for after_delay.
+            const auto_names = [_][]const u8{ "Off", "After a delay", "When the editor loses focus", "When the window loses focus" };
+            var auto: usize = @backingInt(c.options.save_auto);
+            if (hit(q, "Auto save", "save.auto") and try ed.comboRow(@src(), "Auto save", &auto_names, &auto, .{ .subtitle = try keyed(a, ctx, "save.auto"), .disabled = locked }))
+                out.wrote = w.write(ctx, "save.auto", try std.fmt.allocPrint(a, "\"{t}\"", .{@as(config.AutoSave, @fromBackingInt(@intCast(auto)))})) or out.wrote;
+            var delay: f64 = @floatFromInt(c.options.save_auto_delay_ms);
+            if (c.options.save_auto == .after_delay and hit(q, "Auto save delay", "save.auto_delay_ms") and try ed.spinRow(@src(), "Auto save delay (ms)", &delay, .{ .min = config.Options.min_auto_delay_ms, .max = config.Options.max_auto_delay_ms }, .{ .subtitle = try keyed(a, ctx, "save.auto_delay_ms"), .disabled = locked }))
+                out.wrote = w.write(ctx, "save.auto_delay_ms", try std.fmt.allocPrint(a, "{d}", .{@as(u32, @intFromFloat(std.math.clamp(@round(delay), config.Options.min_auto_delay_ms, config.Options.max_auto_delay_ms)))})) or out.wrote;
+            if (c.from.save_auto == ctx.kind and !locked and hit(q, "Auto save", "save.auto") and try ed.buttonRow(@src(), "Reset auto save", .{}))
+                out.wrote = w.write(ctx, "save.auto", null) or out.wrote;
             y += try ed.end() + gap;
         }
 

@@ -77,6 +77,29 @@ test "File › New: Ctrl+N opens an untitled file in a tab of its own, the other
     try std.testing.expectEqual(2, untitled);
 }
 
+test "File › New (#615): from the Welcome tab with nothing open, the new file has a tab, selected, before anything is typed" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    // As swala starts with no file named: Welcome, no file open.
+    try h.view.showWelcome();
+    try h.w.resize(600, 300, 1);
+    try h.frame();
+    h.key(.n, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(h.view.document.?.isUntitled());
+    try std.testing.expect(!h.view.welcome_shown);
+    const tab = nodeOf(&h.ui, .tab, "Untitled") orelse return error.TestExpectedTab;
+    try std.testing.expect(tab.state.selected);
+    try std.testing.expect(!(nodeOf(&h.ui, .tab, "Welcome") orelse return error.TestExpectedTab).state.selected);
+}
+
 test "File › Open: Ctrl+O asks the open dialog; each file chosen opens in a tab, the last shown" {
     if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     var h: Harness = undefined;

@@ -27,7 +27,7 @@ const Action = struct {
     off: ?[]const u8 = null,
 };
 
-const max_actions = 6;
+const max_actions = 7;
 
 /// The shown file's actions, in the active group.
 fn actionsOf(v: *const View, buf: *[max_actions]Action) []const Action {
@@ -45,7 +45,13 @@ fn actionsOf(v: *const View, buf: *[max_actions]Action) []const Action {
     buf[n + 1] = .{ .icon = zui.icons.lucide.arrow_down, .label = "Next Change", .tip = "Next Change", .action = .next_change, .off = none };
     buf[n + 2] = .{ .icon = zui.icons.lucide.git_compare, .label = "Open Changes", .tip = "Open Changes", .action = .open_diff, .off = none };
     buf[n + 3] = .{ .icon = zui.icons.lucide.square_split_horizontal, .label = "Split Editor", .tip = "Split Editor", .action = .split_editor };
-    return buf[0 .. n + 4];
+    n += 4;
+    // Run File (#572), when the file's language has a command.
+    if (@import("run_file.zig").canRun(@constCast(v))) {
+        buf[n] = .{ .icon = zui.icons.lucide.play, .label = "Run File", .tip = "Run File", .action = .run_file };
+        n += 1;
+    }
+    return buf[0..n];
 }
 
 /// The width the actions take at the end of a strip `h` tall.

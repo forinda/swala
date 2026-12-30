@@ -51,6 +51,11 @@ const Props = struct {
     /// `injection.include-children`: the content's children are parsed
     /// with it, not left out.
     include_children: bool = false,
+    /// `tag`: a runnables pattern's runner (#571).
+    tag: ?[]const u8 = null,
+    /// `parent`: its `@run` node's parent's kind, for a runnable to count
+    /// (`source_file`: a top-level one), with no rooted pattern to walk.
+    parent: ?[]const u8 = null,
 };
 
 /// A query with its predicates compiled, for this file's evaluation.
@@ -136,7 +141,11 @@ const Compiled = struct {
                     if (std.mem.eql(u8, key, "injection.language") and args.len == 3 and q.step(args[2]) == .string)
                         props.language = q.step(args[2]).string
                     else if (std.mem.eql(u8, key, "injection.include-children"))
-                        props.include_children = true;
+                        props.include_children = true
+                    else if (std.mem.eql(u8, key, "tag") and args.len == 3 and q.step(args[2]) == .string)
+                        props.tag = q.step(args[2]).string
+                    else if (std.mem.eql(u8, key, "parent") and args.len == 3 and q.step(args[2]) == .string)
+                        props.parent = q.step(args[2]).string;
                 }
                 continue;
             }
@@ -369,6 +378,16 @@ const Injection = struct {
     ranges: []const ts.Range,
 };
 
+/// An entry point a runnables query found (#571).
+pub const Runnable = struct {
+    /// Where its `@run` node starts.
+    start: usize,
+    /// Its pattern's `(#set! tag …)`: the runner that runs it.
+    tag: []const u8,
+    /// Its `@symbol`'s text (`main`); empty when it has none.
+    symbol: []const u8,
+};
+
 /// A language's compiled queries.
 pub const Highlighter = struct {
     gpa: std.mem.Allocator,
@@ -377,13 +396,16 @@ pub const Highlighter = struct {
     styles: []?Style,
     theme: *const Theme,
     injections: ?Compiled = null,
+    /// Its runnables query (#571); null when it has none or it doesn't
+    /// compile (warned: highlighting stays).
+    runnables: ?Compiled = null,
     /// Where several patterns capture one node, the last written wins
     /// (nvim-treesitter's queries), else the first (tree-sitter's own).
     later_wins: bool = false,
     /// Patterns left out of the highlights query.
     disabled: usize = 0,
 
-    pub const Options = struct { injections: []const u8 = "", later_wins: bool = false, theme: *const Theme = &Theme.dark };
+    pub const Options = struct { injections: []const u8 = "", runnables: []const u8 = "", later_wins: bool = false, theme: *const Theme = &Theme.dark };
 
     /// Compiles `source` (a highlights.scm) for `language`. A pattern
     /// with a predicate it can't evaluate is left out, not the query.
@@ -394,7 +416,7 @@ pub const Highlighter = struct {
     /// A known language's queries, its captures styled by `theme`.
     /// `error.NoGrammar`: a plugin's that won't load (#215).
     pub fn of(gpa: std.mem.Allocator, l: *const languages.Language, theme: *const Theme) error{ OutOfMemory, InvalidQuery, TooBig, NoGrammar }!Highlighter {
-        return initWith(gpa, l.tsLanguage() orelse return error.NoGrammar, l.highlights, .{ .injections = l.injections, .later_wins = l.later_wins, .theme = theme });
+        return initWith(gpa, l.tsLanguage() orelse return error.NoGrammar, l.highlights, .{ .injections = l.injections, .runnables = l.runnables, .later_wins = l.later_wins, .theme = theme });
     }
 
     pub fn initWith(gpa: std.mem.Allocator, language: ts.Language, source: []const u8, options: Options) error{ OutOfMemory, InvalidQuery, TooBig }!Highlighter {
@@ -403,15 +425,76 @@ pub const Highlighter = struct {
         const styles = try gpa.alloc(?Style, highlights.query.captureCount());
         errdefer gpa.free(styles);
         for (styles, 0..) |*st, i| st.* = options.theme.resolve(highlights.query.captureName(@intCast(i)));
-        const injections: ?Compiled = if (options.injections.len > 0) try Compiled.init(gpa, language, options.injections) else null;
-        return .{ .gpa = gpa, .highlights = highlights, .styles = styles, .theme = options.theme, .injections = injections, .later_wins = options.later_wins, .disabled = highlights.disabled };
+        var injections: ?Compiled = if (options.injections.len > 0) try Compiled.init(gpa, language, options.injections) else null;
+        errdefer if (injections) |*q| q.deinit(gpa);
+        // A runnables query that doesn't compile costs Run, not colors.
+        const runnables: ?Compiled = if (options.runnables.len == 0) null else Compiled.init(gpa, language, options.runnables) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidQuery, error.TooBig => blk: {
+                log.warn("runnables query left out: {s}", .{@errorName(e)});
+                break :blk null;
+            },
+        };
+        return .{ .gpa = gpa, .highlights = highlights, .styles = styles, .theme = options.theme, .injections = injections, .runnables = runnables, .later_wins = options.later_wins, .disabled = highlights.disabled };
     }
 
     pub fn deinit(h: *Highlighter) void {
         h.highlights.deinit(h.gpa);
         if (h.injections) |*q| q.deinit(h.gpa);
+        if (h.runnables) |*q| q.deinit(h.gpa);
         h.gpa.free(h.styles);
     }
+
+    /// Appends to `out` the entry points `tree` holds overlapping bytes
+    /// `from..to` (its runnables query's `@run` captures with a tag), in
+    /// order, at most `max`; the strings in `a`.
+    pub fn runnablesIn(h: *const Highlighter, a: std.mem.Allocator, tree: *const ts.Tree, text: *const Rope, from: usize, to: usize, max: usize, out: *std.ArrayList(Runnable)) error{OutOfMemory}!void {
+        const q = &(h.runnables orelse return);
+        // Entry points sit near the root (a top-level main, a class's,
+        // a module's): matches starting deeper aren't looked for, so a
+        // big file's bodies aren't walked.
+        // ponytail: a runnable deeper than `max_depth` isn't found.
+        var cursor = ts.QueryCursor.init();
+        defer cursor.deinit();
+        cursor.setMaxStartDepth(max_depth);
+        cursor.setByteRange(from, @min(to, text.len()));
+        cursor.exec(&q.query, tree.root());
+        while (cursor.nextMatch()) |m| {
+            if (out.items.len >= max) return;
+            const tag = q.props[m.pattern].tag orelse continue;
+            const preds = q.predicates[m.pattern] orelse continue;
+            if (!try Compiled.holds(a, preds, m, text)) continue;
+            var start: ?usize = null;
+            var symbol: []const u8 = "";
+            for (0..m.captures.len) |i| {
+                const cap = m.capture(i);
+                const name = q.query.captureName(cap.index);
+                if (std.mem.eql(u8, name, "run")) {
+                    if (q.props[m.pattern].parent) |want| {
+                        const up = cap.node.parent() orelse continue;
+                        if (!std.mem.eql(u8, up.kind(), want)) continue;
+                    }
+                    start = cap.node.start();
+                } else if (std.mem.eql(u8, name, "symbol")) {
+                    const end = @min(cap.node.end(), text.len(), cap.node.start() + max_symbol);
+                    symbol = unquoted(try text.dupe(a, @min(cap.node.start(), end), end));
+                }
+            }
+            try out.append(a, .{ .start = start orelse continue, .tag = tag, .symbol = symbol });
+        }
+    }
+
+    /// A string literal's text without its quotes (#573: a test's name,
+    /// `"adds"` or `'adds'` or `` `adds` ``); else as it is.
+    fn unquoted(t: []const u8) []const u8 {
+        if (t.len >= 2 and (t[0] == '"' or t[0] == '\'' or t[0] == '`') and t[t.len - 1] == t[0]) return t[1 .. t.len - 1];
+        return t;
+    }
+
+    /// A runnable's `@symbol`, at most (a longer one cut).
+    pub const max_symbol = 256;
+    /// How far below the root a runnables pattern may start.
+    pub const max_depth = 4;
 
     /// Appends to `out` the spans of `text` (what `tree` was parsed from)
     /// within bytes `from..to`: sorted, not overlapping, cut to the
@@ -1115,6 +1198,30 @@ test "Markdown: inline text and fenced code are highlighted in their own languag
     , "#:punctuation Title:heading *:punctuation em:emphasis *:punctuation `:punctuation x:literal `:punctuation ```:punctuation json\n:literal \"a\":property 1:number ```:punctuation \n:literal");
 }
 
+test "Markdown (#615): mixed line endings, each line asked as the view asks, the inline injection parsed per line" {
+    const gpa = testing.allocator;
+    var set = Set.init(gpa, &Theme.dark);
+    defer set.deinit();
+    const text = "# demo\nhello\r\nchanged line\r\n";
+    var b = try Buffer.init(gpa, 1, text);
+    defer b.deinit();
+    var p = try ts.Parser.init(languages.markdown.tsLanguage().?);
+    defer p.deinit();
+    var rope = b.snapshot();
+    const tree = try p.parse(&rope, null);
+    var hl = Highlights.init(gpa, &set, &languages.markdown);
+    defer hl.deinit();
+    hl.show(tree, rope, b.log.items.len);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var start: usize = 0;
+    while (start < text.len) {
+        const end = if (std.mem.indexOfScalarPos(u8, text, start, '\n')) |n| n + 1 else text.len;
+        _ = try hl.line(arena.allocator(), &b, start, end);
+        start = end;
+    }
+}
+
 test "a theme's own capture names change what's drawn: precompiled per theme" {
     const blue: zui.Theme.TokenStyle = .{ .color = .hex(0x0000ff) };
     const mine: Theme = .{ .ui = .dark, .rules = &.{.{ .name = "string.special.key", .style = blue }} };
@@ -1488,4 +1595,107 @@ test "dropPlugins (#606 review): a plugin's crash answer isn't kept for the lang
     languages.plugins = &two;
     set.dropPlugins();
     try std.testing.expect(!set.isCrashed(&lua));
+}
+
+test "runnables (#571): each @run's start, its pattern's `#set! tag`, its @symbol's text, in order; a pattern without a tag left out; at most max" {
+    const gpa = testing.allocator;
+    var h = try Highlighter.initWith(gpa, .json(), ts.highlights_json, .{ .runnables =
+        \\((pair key: (string (string_content) @symbol) value: (object)) @run (#set! tag json-object))
+        \\((pair key: (string) value: (array)) @run)
+        \\((pair key: (string (string_content) @symbol) value: (number)) @run (#set! tag json-number))
+    });
+    defer h.deinit();
+    var t = try parse("{\"a\": {}, \"b\": [], \"c\": 1, \"d\": {}}");
+    defer t.tree.deinit();
+    defer t.rope.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var out: std.ArrayList(Runnable) = .empty;
+    try h.runnablesIn(arena.allocator(), &t.tree, &t.rope, 0, t.rope.len(), 10, &out);
+    try testing.expectEqual(3, out.items.len);
+    try testing.expectEqual(1, out.items[0].start);
+    try testing.expectEqualStrings("json-object", out.items[0].tag);
+    try testing.expectEqualStrings("a", out.items[0].symbol);
+    try testing.expectEqualStrings("json-number", out.items[1].tag);
+    try testing.expectEqualStrings("c", out.items[1].symbol);
+    try testing.expectEqualStrings("d", out.items[2].symbol);
+    out.clearRetainingCapacity();
+    try h.runnablesIn(arena.allocator(), &t.tree, &t.rope, 0, t.rope.len(), 2, &out);
+    try testing.expectEqual(2, out.items.len);
+    // Only those overlapping the range asked.
+    out.clearRetainingCapacity();
+    const c = std.mem.indexOf(u8, "{\"a\": {}, \"b\": [], \"c\": 1, \"d\": {}}", "\"c\"").?;
+    try h.runnablesIn(arena.allocator(), &t.tree, &t.rope, c, c + 1, 10, &out);
+    try testing.expectEqual(1, out.items.len);
+    try testing.expectEqualStrings("c", out.items[0].symbol);
+}
+
+test "runnables (#571): a runnables query that doesn't compile leaves the highlights working, warned" {
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err;
+    var h = try Highlighter.initWith(testing.allocator, .json(), "(number) @number", .{ .runnables = "(nonsense @run" });
+    defer h.deinit();
+    try testing.expectEqual(null, h.runnables);
+    try expectSpans(&h, "[1]", 0, 3, "1:number");
+}
+
+test "runnables (#571): Zig's own query finds a top-level `main`, pub or not, and nothing else named so" {
+    const gpa = testing.allocator;
+    var h = try Highlighter.of(gpa, &languages.zig, &Theme.dark);
+    defer h.deinit();
+    const text =
+        \\const std = @import("std");
+        \\pub fn main() void {}
+        \\fn mainly() void {}
+        \\const S = struct { main: u8, fn main() void {} };
+        \\
+    ;
+    var p = try ts.Parser.init(ts.Language.zig());
+    defer p.deinit();
+    var rope = try Rope.init(gpa, text);
+    defer rope.deinit();
+    var tree = try p.parse(&rope, null);
+    defer tree.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var out: std.ArrayList(Runnable) = .empty;
+    try h.runnablesIn(arena.allocator(), &tree, &rope, 0, rope.len(), 10, &out);
+    try testing.expectEqual(1, out.items.len);
+    try testing.expectEqual(std.mem.indexOf(u8, text, "pub fn main").?, out.items[0].start);
+    try testing.expectEqualStrings("zig-main", out.items[0].tag);
+    try testing.expectEqualStrings("main", out.items[0].symbol);
+}
+
+test "runnables (#573): Zig's own query finds each top-level test as zig-test, its name without quotes (a string or an identifier); a test inside a struct too, as zig runs those" {
+    const gpa = testing.allocator;
+    var h = try Highlighter.of(gpa, &languages.zig, &Theme.dark);
+    defer h.deinit();
+    const text =
+        \\pub fn main() void {}
+        \\test "adds two" {}
+        \\test main {}
+        \\test {}
+        \\const S = struct {
+        \\    test "inner" {}
+        \\};
+        \\
+    ;
+    var p = try ts.Parser.init(ts.Language.zig());
+    defer p.deinit();
+    var rope = try Rope.init(gpa, text);
+    defer rope.deinit();
+    var tree = try p.parse(&rope, null);
+    defer tree.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var out: std.ArrayList(Runnable) = .empty;
+    try h.runnablesIn(arena.allocator(), &tree, &rope, 0, rope.len(), 10, &out);
+    try testing.expectEqual(4, out.items.len);
+    try testing.expectEqualStrings("zig-main", out.items[0].tag);
+    try testing.expectEqualStrings("zig-test", out.items[1].tag);
+    try testing.expectEqualStrings("adds two", out.items[1].symbol);
+    try testing.expectEqual(std.mem.indexOf(u8, text, "test \"adds").?, out.items[1].start);
+    try testing.expectEqualStrings("main", out.items[2].symbol);
+    try testing.expectEqualStrings("inner", out.items[3].symbol);
 }
