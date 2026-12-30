@@ -228,8 +228,8 @@ plugin's, for ZLS, picks the build that matches the Zig on `PATH`:
 
 A catalog described wrong is left out, warned with what's wrong, and the server is found on `PATH` alone. When the
 `ask` program isn't there, the catalog has no build, or its answer doesn't read, the bar says so. Try Again after a
-signature that didn't hold, or didn't come, asks the catalog afresh. The old `"catalog": "zigtools"` is still read
-this release as the object above, warned as old; it's refused from the next.
+signature that didn't hold, or didn't come, asks the catalog afresh. A catalog given by name, as the old
+`"catalog": "zigtools"`, is refused the same way: write the object out.
 
 A linter runs when a file opens, when it's saved, or both. Each line of its output (stdout, then stderr) that its
 `pattern` matches is a problem, shown in the Problems panel, the gutter and as an underline like a language server's.
