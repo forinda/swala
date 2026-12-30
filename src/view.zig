@@ -81,7 +81,7 @@ pub const blink_timeout_ms = 10_000;
 pub const Metrics = struct { s: f32, size: f32, m: zui.text.LineMetrics, line_h: f32, digit: f32, pad: f32, lead: f32 = 0 };
 
 /// What the palette lists (#482: one switch in `input.buildPalette`).
-pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets, move_view, move_view_place };
+pub const PaletteMode = enum { commands, files, themes, fonts, symbols, workspace_symbols, profiles, worktrees, typescript, line, pipe, launch, help, panel_position, snippets, move_view, move_view_place, tasks };
 
 pub const View = struct {
     /// Fallback chain, primary first; line metrics come from the primary.
@@ -1864,6 +1864,7 @@ pub const View = struct {
         try @import("view/debugging.zig").poll(v, f);
         @import("view/runnables.zig").poll(v);
         @import("view/test_runs.zig").poll(v);
+        try @import("view/tasks.zig").poll(v);
         try @import("view/composer.zig").poll(v, f);
         try @import("view/dropping.zig").pending(v, f);
         @import("view/fetching.zig").poll(v, f);
@@ -2446,6 +2447,7 @@ test {
     _ = @import("view/tests/runnables_test.zig");
     _ = @import("view/tests/run_file_test.zig");
     _ = @import("view/tests/test_runs_test.zig");
+    _ = @import("view/tests/tasks_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");

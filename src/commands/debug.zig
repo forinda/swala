@@ -18,6 +18,7 @@ const debugging = @import("../view/debugging.zig");
 const runnables = @import("../view/runnables.zig");
 const run_file = @import("../view/run_file.zig");
 const test_runs = @import("../view/test_runs.zig");
+const tasks_view = @import("../view/tasks.zig");
 const run_debug = @import("../view/run_debug.zig");
 const Session = @import("../debug/Session.zig");
 
@@ -169,6 +170,41 @@ pub const commands = [_]Spec{
         .description = "Set the arguments, environment and working folder the caret's entry point (else the one run last) runs with, then run it. Kept for this run of swala: the last five.",
         .run = spec.simple(runnables.openEdit),
         .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_task",
+        .title = "Run Task…",
+        .description = "Pick a task to run in a terminal: the folder's .swala/tasks.json, its package.json scripts, Makefile targets, justfile recipes and build.zig steps.",
+        .run = spec.simple(tasks_view.openRunTask),
+        .who = .person,
+        .redraw = true,
+        .opens_palette = true,
+    },
+    .{
+        .name = "run_build_task",
+        .title = "Run Build Task",
+        .description = "Run the default build task (tasks.json's group build with isDefault), else the only one; else pick one.",
+        .run = spec.simple(tasks_view.runBuild),
+        .who = .person,
+        .keys = &.{"ctrl+shift+b"},
+        .redraw = true,
+    },
+    .{
+        .name = "rerun_last_task",
+        .title = "Rerun Last Task",
+        .description = "Run the task run last again, the same way.",
+        .run = spec.simple(tasks_view.rerunLast),
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "terminate_task",
+        .title = "Terminate Task",
+        .description = "Kill the program the task run last started.",
+        .run = spec.simple(tasks_view.terminate),
+        .who = .person,
+        .over_terminal = true,
         .redraw = true,
     },
     .{

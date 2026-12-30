@@ -132,6 +132,7 @@ rename_symbol	Rename Symbol
 reopen_closed_tab	Reopen Closed Tab
 replace_in_selections	Replace in Selections
 rerun_failed_tests	Rerun Failed Tests
+rerun_last_task	Rerun Last Task
 rerun_last_test	Rerun Last Test
 restart_debugging	Restart Debugging
 restrict_folder	Restrict Folder
@@ -143,9 +144,11 @@ revert_change	Revert Change
 revert_file	Roll Back File
 review_changes	Review Changes
 rotate_selections	Rotate Selections
+run_build_task	Run Build Task
 run_file	Run File
 run_last	Run Last
 run_selection	Run Selection in REPL
+run_task	Run Task…
 run_without_debugging	Run Without Debugging
 save	Save
 save_all	Save All
@@ -193,6 +196,7 @@ switch_tab	Switch to Last Used Tab
 switch_tab_back	Switch to Least Recently Used Tab
 switch_worktree	Switch Worktree…
 sync	Git: Sync
+terminate_task	Terminate Task
 title_case	Title Case
 toggle_activity_bar	Toggle Activity Bar
 toggle_block_comment	Toggle Block Comment

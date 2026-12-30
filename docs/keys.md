@@ -41,6 +41,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Shift+F5`, `Ctrl+Shift+F5` | Stop debugging (`stop_debugging`), restart it (`restart_debugging`) |
 | `Ctrl+F5` | Run the entry point run last again (`run_last`) |
 | `Ctrl+Alt+N`, `Ctrl+Alt+M` | Run the shown file (`run_file`), stop it (`stop_running`) |
+| `Ctrl+Shift+B` | Run the build task (`run_build_task`) |
 | `F10`, `F11`, `Shift+F11` | Step over, into, out (`step_over`, `step_into`, `step_out`); with nothing being debugged F10 is the menu bar's, and while debugging the menu bar's keys are off |
 | `Ctrl+Shift+D` | The Run and Debug view (`toggle_run_and_debug`) |
 | `Ctrl+Shift+Y` | The Debug Console (`toggle_debug_console`) |

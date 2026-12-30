@@ -140,6 +140,7 @@ rename_file	fields=true terminal=false edits=false
 rename_symbol	fields=false terminal=false edits=true
 reopen_closed_tab	fields=true terminal=false edits=false
 rerun_failed_tests	fields=false terminal=false edits=false
+rerun_last_task	fields=false terminal=false edits=false
 rerun_last_test	fields=false terminal=false edits=false
 restart_debugging	fields=false terminal=false edits=false
 restrict_folder	fields=true terminal=false edits=false
@@ -149,9 +150,11 @@ reveal_in_file_manager	fields=true terminal=false edits=false
 revert_change	fields=true terminal=false edits=false
 revert_file	fields=true terminal=false edits=false
 review_changes	fields=true terminal=false edits=false
+run_build_task	fields=false terminal=false edits=false
 run_file	fields=false terminal=false edits=false
 run_last	fields=false terminal=false edits=false
 run_selection	fields=false terminal=false edits=false
+run_task	fields=false terminal=false edits=false
 run_without_debugging	fields=false terminal=false edits=false
 save	fields=true terminal=false edits=false
 save_all	fields=true terminal=false edits=false
@@ -192,6 +195,7 @@ switch_tab	fields=true terminal=true edits=false
 switch_tab_back	fields=true terminal=true edits=false
 switch_worktree	fields=true terminal=false edits=false
 sync	fields=true terminal=false edits=false
+terminate_task	fields=false terminal=true edits=false
 toggle_activity_bar	fields=true terminal=true edits=false
 toggle_breakpoint	fields=false terminal=false edits=true
 toggle_composer	fields=true terminal=false edits=false

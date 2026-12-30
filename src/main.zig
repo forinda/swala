@@ -3042,8 +3042,8 @@ test "commands' who (#482): each gated command refused for a remote client namin
     // which may show a terminal (#497); Save As and Close Folder, which
     // ask the person (#636); running a code lens, which runs code, and
     // its menu, which takes the keys (#570); running entry points (#571);
-    // Run File, Run Selection, Stop Running (#572); test reruns (#573).
-    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2 + 2 + 2 + 3 + 3 + 2, gated);
+    // Run File, Run Selection, Stop Running (#572); test reruns (#573); tasks (#574).
+    try std.testing.expectEqual(5 + 9 + 8 + 1 + 2 + 4 + 3 + 6 + 6 + 1 + 2 + 9 + 3 + 1 + 2 + 2 + 2 + 3 + 3 + 2 + 4, gated);
 }
 
 test "a remote client naming the local author can't pipe selections under pipe \"user\" (#53 review)" {
@@ -3512,6 +3512,7 @@ test {
     _ = @import("decorations.zig");
     _ = @import("lenses.zig");
     _ = @import("runs.zig");
+    _ = @import("tasks.zig");
     _ = @import("breakpoints.zig");
     _ = @import("debug/launch.zig");
     _ = @import("debug/Session.zig");

@@ -264,6 +264,26 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   Each test's own result comes from the run's output when the runner says how to read it, else the run's exit stands
   for what it ran. **Rerun Last Test** and **Rerun Failed Tests** (the Run menu, the palette) run them again: one
   failed, that test; several, the file's tests (Run All) or, when the runner can't, the first of them.
+- <a id="tasks"></a>**Tasks**: Run Task… (the Run menu, the palette) lists the folder's `.swala/tasks.json` tasks, then
+  what its package.json (`npm: <script>`), Makefile (`make: <target>`), justfile (`just: <recipe>`) and build.zig
+  (`zig: <step>`) hold, and runs the one you pick in a terminal tab of its own. **Run Build Task** (`Ctrl+Shift+B`) runs
+  the default build task, or the only one, else asks. **Rerun Last Task** and **Terminate Task** follow the last one.
+  A package.json, Makefile, justfile or build.zig shown has **Run script** / **Run** lenses above each, run in that
+  file's folder. tasks.json is VS Code's subset:
+
+  ```jsonc
+  { "version": "2.0.0", "tasks": [
+    { "label": "build", "type": "shell",            // shell: through /bin/sh -c; process: the program itself
+      "command": "zig build", "args": [],           // ${workspaceFolder}, ${file}… filled
+      "options": { "cwd": "${workspaceFolder}", "env": { "A": "1" } },
+      "group": { "kind": "build", "isDefault": true }, // or "build", "test"
+      "problemMatcher": "^(?<file>[^:]+):(?<line>\\d+):(?<column>\\d+): (?<severity>\\w+): (?<message>.*)$" } ] }
+  ```
+
+  A `problemMatcher` is a regex with `file` and `line` groups (and `column`, `end_line`, `end_column`, `severity`,
+  `message`, `code`, as a plugin linter's): once the task ends, each line it matches is a problem in that file when the
+  file is open, listed in the Problems panel; named matchers (`$tsc`) aren't read yet. Tasks run only in a trusted
+  folder.
 - **Format Document** (Ctrl+Shift+I) runs the language's formatter: a plugin's (see [plugins](plugins.md)), else the
   language server's. Format Selection (Ctrl+K Ctrl+F) formats the selection through the server. The result goes in
   as one undo step, changing only what differs, so carets elsewhere stay. If the text changed while it worked, or the

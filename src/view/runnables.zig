@@ -25,6 +25,7 @@ const Buffer = @import("../Buffer.zig");
 const lenses = @import("../lenses.zig");
 const run_file = @import("run_file.zig");
 const test_runs = @import("test_runs.zig");
+const tasks_view = @import("tasks.zig");
 const runs = @import("../runs.zig");
 const launch = @import("../debug/launch.zig");
 const highlight = @import("../syntax/highlight.zig");
@@ -68,8 +69,16 @@ pub const State = struct {
     /// whenever they change, for the lenses.
     last_test: ?test_runs.Last = null,
     results_gen: u64 = 0,
+    /// Tasks (#574, `tasks.zig`): the one run last, Run Task's list, the
+    /// editor and ops the task lenses were made for.
+    task: ?tasks_view.Last = null,
+    task_rows: ?std.heap.ArenaAllocator = null,
+    task_list: []const @import("../tasks.zig").Task = &.{},
+    task_key: [2]u64 = .{ 0, 0 },
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+        if (s.task) |*l| l.deinit();
+        if (s.task_rows) |*r| r.deinit();
         if (s.last_test) |*l| l.deinit();
         if (s.pending) |*p| p.text.deinit(gpa);
         s.file_runs.deinit(gpa);
@@ -296,6 +305,7 @@ pub fn poll(v: *View) void {
     const r = v.terminals.takeRun(.runner) orelse return;
     if (v.runs) |s| if (s.pending) |p| if (p.token == r.token) return run_file.started(v, s, r);
     if (v.runs) |s| if (s.last_test) |l| if (l.token == r.token) return test_runs.ran(v, s, r);
+    if (v.runs) |s| if (s.task) |l| if (l.token == r.token) return tasks_view.ran(v, s, r);
     if (r.pid == null and r.why.len > 0) v.say(.warning, "The program didn't start: {s}", .{r.why});
 }
 
