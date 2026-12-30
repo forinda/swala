@@ -574,6 +574,15 @@ pub const View = struct {
     /// A save of an untitled document was asked for (Ctrl+S, the
     /// palette, `swala --remote save`): the frame asks where.
     save_wanted: bool = false,
+    /// Save As asked for the file shown, whatever it is (#636):
+    /// `save_wanted`'s dialog for a file with a name too.
+    save_as_any: bool = false,
+    /// Save All's untitled files still to ask about, one dialog at a
+    /// time, by `Files.Open.serial` (#636; owned).
+    save_all_next: std.ArrayList(u64) = .empty,
+    /// Close Folder was asked for (#636): the frame closes it, through
+    /// Save Changes? when files have unsaved changes.
+    close_folder_wanted: bool = false,
     /// The window was asked to close with changes unsaved: the "Save
     /// Changes?" dialog shows (#60).
     close_dialog: bool = false,
@@ -839,6 +848,9 @@ pub const View = struct {
     pub const endTabWalk = tabs.endTabWalk;
     pub const reopenClosedTab = tabs.reopenClosedTab;
     pub const saveAs = saving.saveAs;
+    pub const saveAsShown = saving.saveAsShown;
+    pub const saveAll = saving.saveAll;
+    pub const closeFolder = saving.closeFolder;
     pub const close = saving.close;
     pub const changedDocs = saving.changedDocs;
     const changedSentence = saving.changedSentence;
@@ -1791,6 +1803,7 @@ pub const View = struct {
         v.closed.deinit(v.editor.gpa);
         if (v.project_root) |r| v.editor.gpa.free(r);
         if (v.closing_folder) |p| v.editor.gpa.free(p);
+        v.save_all_next.deinit(v.editor.gpa);
         v.project.deinit(v.editor.gpa);
         v.prompt.deinit(v.editor.gpa);
     }

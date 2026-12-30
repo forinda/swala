@@ -4,6 +4,7 @@ cancel_composer	fields=false terminal=false edits=false
 cancel_server_download	fields=true terminal=false edits=false
 clear_debug_console	fields=false terminal=false edits=false
 close_all_tabs	fields=true terminal=false edits=false
+close_folder	fields=true terminal=false edits=false
 close_other_tabs	fields=true terminal=false edits=false
 close_saved_tabs	fields=true terminal=false edits=false
 close_tab	fields=true terminal=false edits=false
@@ -146,6 +147,8 @@ revert_change	fields=true terminal=false edits=false
 revert_file	fields=true terminal=false edits=false
 review_changes	fields=true terminal=false edits=false
 save	fields=true terminal=false edits=false
+save_all	fields=true terminal=false edits=false
+save_as	fields=true terminal=false edits=false
 select_font	fields=true terminal=false edits=false
 select_theme	fields=true terminal=true edits=false
 select_typescript_version	fields=true terminal=false edits=false

@@ -4,6 +4,7 @@ cancel_composer
 cancel_server_download
 clear_debug_console
 close_all_tabs
+close_folder
 close_other_tabs
 close_saved_tabs
 close_tab
@@ -107,6 +108,8 @@ revert_change
 revert_file
 review_changes
 save
+save_all
+save_as
 select_font
 select_theme
 select_typescript_version

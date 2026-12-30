@@ -49,7 +49,11 @@ pub const menus = [_]Menu{
         act("Open Folder in New Window…", .open_folder_in_new_window),
         sep,
         act("Save", .save),
+        act("Save As…", .save_as),
+        act("Save All", .save_all),
+        sep,
         act("Close Tab", .close_tab),
+        act("Close Folder", .close_folder),
         sep,
         act("Settings", .open_settings),
         sep,
@@ -183,6 +187,8 @@ pub const State = struct {
     can_open: bool = true,
     /// New windows can start (#552: Linux, a launcher set).
     can_windows: bool = true,
+    /// A folder is open: Close Folder can act (#636).
+    has_folder: bool = true,
     /// The text has the keys (Edit's text items act on it; else on the
     /// field with them, `editOp`).
     text_keys: bool = true,
@@ -308,6 +314,8 @@ pub fn build(f: *zui.Ui.Frame, rect: zui.DrawList.Rect, km: *const keymap.Keymap
                 if (e.action == .toggle_secondary_side_bar) out.checked = state.secondary_shown;
                 if (e.action == .open_file or e.action == .open_folder) out.disabled = !state.can_open;
                 if (e.action == .new_window) out.disabled = !state.can_windows;
+                if (e.action == .save_as) out.disabled = !state.can_open;
+                if (e.action == .close_folder) out.disabled = !state.has_folder;
                 if (e.action == .open_folder_in_new_window) out.disabled = !(state.can_open and state.can_windows);
                 switch (e.action) {
                     .find_references => out.disabled = !state.references,

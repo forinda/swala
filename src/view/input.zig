@@ -1329,7 +1329,13 @@ fn typesAny(strokes: anytype) bool {
 pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutOfMemory}!void {
     const gpa = v.editor.gpa;
     const owned = try gpa.dupe(u8, path);
-    if (v.servers) |s| s.setRoot(sources, owned) catch |e| {
+    // No folder (Close Folder, #636): servers start in the working
+    // folder, as at a start with none.
+    // ponytail: the working folder, not the file's; per-file roots
+    // (the nearest build file) would be better.
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const server_root = if (path.len > 0) owned else if (v.files) |fs| (if (std.Io.Dir.cwd().realPathFile(fs.io, ".", &cwd_buf)) |n| cwd_buf[0..n] else |_| "/") else "/";
+    if (v.servers) |s| s.setRoot(sources, server_root) catch |e| {
         gpa.free(owned);
         return e;
     };
@@ -1358,7 +1364,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     if (v.project_root) |r| gpa.free(r);
     v.project_root = owned;
     v.project.root = owned;
-    v.noteRecent(.folder, owned);
+    if (owned.len > 0) v.noteRecent(.folder, owned);
     // Its tree shown, read again (#164: a folder opened is plain to see).
     v.explorer.hide();
     v.scm.shown = false;
@@ -1373,6 +1379,7 @@ pub fn setProject(v: *View, sources: ?*zui.Sources, path: []const u8) error{OutO
     v.composer_shown = false;
     v.plugins_shown = false;
     v.project.open = false;
+    if (owned.len == 0) return; // no tree to show (#636)
     const io = if (v.project.background) |bg| bg.io else null;
     try v.explorer.toggle(gpa, io, owned);
 }
@@ -1652,7 +1659,7 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     try @import("layout_menu.zig").build(v, f);
     // The shown file's server's: Go's language items follow it.
     const caps: @import("../lsp/Client.zig").Capabilities = if (v.servers) |sv| (if (v.document) |d| sv.capsOf(d) orelse .{} else .{}) else .{};
-    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown, .keys = !(v.recording_keys and v.settings_shown) })) |entry| switch (entry) {
+    if (try @import("title_row.zig").build(v, f, menu_rect, .{ .problems_open = v.problems.open and v.problems.tab == .problems, .output_shown = v.problems.open and v.problems.tab == .output, .console_shown = v.problems.open and v.problems.tab == .debug_console, .explorer_shown = v.explorer.shown, .terminal_shown = v.terminals.shown, .panel_shown = v.dock.open, .secondary_shown = v.secondary.shown, .can_open = canOpen(f), .can_windows = canStartWindows(v), .has_folder = v.project.root.len > 0, .text_keys = v.text_keys, .references = caps.references, .rename = caps.rename, .code_actions = caps.code_action, .symbols = caps.document_symbol, .workspace_symbols = caps.workspace_symbol, .formatting = caps.formatting or formatting.hasFormatter(v), .outline_shown = v.outline_shown, .debug = debugState(v), .debug_shown = v.debug_shown, .composer = @import("composer.zig").available(v), .composer_shown = v.composer_shown, .keys = !(v.recording_keys and v.settings_shown) })) |entry| switch (entry) {
         .action => |a| if (!v.text_keys and menu_bar.editOp(entry) != null) {
             // Edit's Cut, Paste… for the field with the keys.
             f.edit(menu_bar.editOp(entry).?);
@@ -1812,6 +1819,11 @@ pub fn buildChrome(v: *View, f: *zui.Ui.Frame, menu_rect: zui.DrawList.Rect, are
     // `Ui.confirm_close`).
     if (f.close_requested) {
         if ((try v.changedDocs(f.arena)).len == 0 or try hot_exit.keep(v, f.arena)) v.close(f) else v.close_dialog = true;
+    }
+    // Close Folder (#636): through Save Changes? when needed.
+    if (v.close_folder_wanted) {
+        v.close_folder_wanted = false;
+        if (v.project.root.len == 0) v.say(.info, "No folder is open.", .{}) else try v.switchFolder(f, "");
     }
     try v.saveChangesDialog(f);
     try @import("scm_actions.zig").dialog(v, f);

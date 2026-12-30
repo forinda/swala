@@ -54,6 +54,7 @@ Ctrl+K Ctrl+S	open_keyboard_shortcuts
 Ctrl+K Ctrl+T	select_theme
 Ctrl+K Ctrl+W	close_all_tabs
 Ctrl+K Enter	keep_open
+Ctrl+K F	close_folder
 Ctrl+K I	{"accept_incoming":{}}
 Ctrl+K K	{"keep_matching":{"pattern":""}}
 Ctrl+K L	{"lower_case":{}}
@@ -102,6 +103,7 @@ Ctrl+Shift+M	focus_problems
 Ctrl+Shift+Minus	window_zoom_out
 Ctrl+Shift+N	quick_open
 Ctrl+Shift+Right	{"move":{"motion":"word_right","extend":true}}
+Ctrl+Shift+S	save_as
 Ctrl+Shift+Slash	{"toggle_block_comment":{}}
 Ctrl+Shift+T	reopen_closed_tab
 Ctrl+Shift+Tab	switch_tab_back
@@ -157,6 +159,7 @@ shortcut accept_incoming	Ctrl+K I
 shortcut add_cursor	Ctrl+Alt+Down
 shortcut add_next_match	Ctrl+D
 shortcut close_all_tabs	Ctrl+K Ctrl+W
+shortcut close_folder	Ctrl+K F
 shortcut close_tab	Ctrl+F4
 shortcut code_actions	Alt+Enter
 shortcut collapse	Escape
@@ -219,6 +222,7 @@ shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
+shortcut save_as	Ctrl+Shift+S
 shortcut select_all	Ctrl+A
 shortcut select_all_matches	Ctrl+Shift+L
 shortcut select_matches	Ctrl+K S

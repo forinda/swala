@@ -148,6 +148,32 @@ pub const commands = [_]Spec{
         .keys = &.{"ctrl+s"},
     },
     .{
+        .name = "save_as",
+        .title = "Save As…",
+        .description = "Save the file shown under another name or place, through the window's save dialog (starting at its folder and name); the tab is that file from then on. Only from swala's own window: refused for agents and `--remote`.",
+        .run = saveAs,
+        .who = .person,
+        .in_fields = true,
+        .keys = &.{"ctrl+shift+s"},
+    },
+    .{
+        .name = "save_all",
+        .title = "Save All",
+        .description = "Save every file with unsaved changes; a file refused (changed on disk since, no room) is said and the rest still saved. Untitled files are asked about one save dialog at a time, for the person; an agent's are left. Answers the files saved, those not saved and why, and the untitled ones (saved, not_saved, untitled).",
+        .run = saveAll,
+        .in_fields = true,
+        .keys = &.{"ctrl+alt+s"},
+    },
+    .{
+        .name = "close_folder",
+        .title = "Close Folder",
+        .description = "Close the folder open: its tabs close (Save Changes? asks about unsaved ones; Cancel keeps all), the Welcome tab shows, and swala started with no arguments opens no folder until one is opened again. Only from swala's own window: refused for agents and `--remote`.",
+        .run = closeFolder,
+        .who = .person,
+        .in_fields = true,
+        .keys = &.{"ctrl+k f"},
+    },
+    .{
         .name = "new_file",
         .title = "New File",
         .description = "Open an untitled file in a new tab; saving it asks where.",
@@ -304,6 +330,24 @@ fn svgShown(v: *const View) bool {
 fn save(v: *View, c: Call) Error!?[]const u8 {
     if (c.args.count() != 0) return error.BadArguments;
     if (!v.saveNow()) return if (v.document != null and v.document.?.isUntitled()) error.Untitled else error.NotSaved;
+    return null;
+}
+
+fn saveAs(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    v.saveAsShown();
+    return null;
+}
+
+fn saveAll(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    const done = try v.saveAll(c.arena, c.author == Buffer.local);
+    return try std.json.Stringify.valueAlloc(c.arena, done, .{});
+}
+
+fn closeFolder(v: *View, c: Call) Error!?[]const u8 {
+    if (c.args.count() != 0) return error.BadArguments;
+    v.closeFolder();
     return null;
 }
 
