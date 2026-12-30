@@ -129,6 +129,8 @@ fn indent(v: *View, start: usize) usize {
 pub fn runRef(v: *View, ref: lenses.Ref) !?[]const u8 {
     // Run and Debug on entry points (#571): swala's own, not a server's.
     if (std.mem.eql(u8, v.editor.lenses.sourceOf(ref), @import("runnables.zig").source)) return @import("runnables.zig").press(v, v.editor.lenses.get(ref));
+    // Tasks' (#574): swala's own too.
+    if (std.mem.eql(u8, v.editor.lenses.sourceOf(ref), @import("tasks.zig").source)) return @import("tasks.zig").press(v, v.editor.lenses.get(ref));
     const sv = v.servers orelse return "No language server runs this file's lenses.";
     const doc = v.document orelse return "No file shown.";
     return sv.runLens(doc, v.editor.lenses.sourceOf(ref), ref.index);
@@ -188,7 +190,8 @@ pub fn runAt(v: *View, line: usize, index: usize, author: @import("../Buffer.zig
     defer refs.deinit(v.editor.gpa);
     try v.editor.lenses.onLine(start, &refs, v.editor.gpa);
     if (index >= refs.items.len) return "No such code lens.";
-    if (author != @import("../Buffer.zig").local and std.mem.eql(u8, v.editor.lenses.sourceOf(refs.items[index]), @import("runnables.zig").source))
+    const src = v.editor.lenses.sourceOf(refs.items[index]);
+    if (author != @import("../Buffer.zig").local and (std.mem.eql(u8, src, @import("runnables.zig").source) or std.mem.eql(u8, src, @import("tasks.zig").source)))
         return "Run and Debug lenses run the project's code: only you can run them.";
     return runRef(v, refs.items[index]);
 }

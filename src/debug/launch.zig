@@ -153,6 +153,10 @@ pub const Vars = struct {
     selected: []const u8 = "",
     /// A runnable's symbol (`main`), for a runner's `${symbol}` (#571).
     symbol: []const u8 = "",
+    /// Set when a file variable (`${file}`, `${relativeFile}`…) is read
+    /// (#574 review): what's run names the file, so its folder's trust
+    /// counts.
+    file_read: ?*bool = null,
 };
 
 /// A configuration made ready to start.
@@ -254,6 +258,7 @@ const Filler = struct {
         const file_vars = [_][]const u8{ "file", "fileBasename", "fileBasenameNoExtension", "fileDirname", "fileExtname", "relativeFile", "relativeFileDirname" };
         for (file_vars) |n| {
             if (!std.mem.eql(u8, name, n)) continue;
+            if (v.file_read) |p| p.* = true;
             const file = v.file orelse {
                 f.needs_file = true;
                 return "";

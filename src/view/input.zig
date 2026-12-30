@@ -1502,6 +1502,10 @@ pub fn buildPalette(v: *View, f: *zui.Ui.Frame) !bool {
             try @import("debugging.zig").buildPalette(v, f);
             return false;
         },
+        .tasks => {
+            try @import("tasks.zig").buildPalette(v, f);
+            return false;
+        },
         .move_view => {
             const places = @import("places.zig");
             var items: [places.order.len]zui.widgets.PaletteItem = undefined;

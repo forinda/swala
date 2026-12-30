@@ -92,6 +92,7 @@ Ctrl+Shift+A	open_palette
 Ctrl+Shift+Alt+A	unstage_change
 Ctrl+Shift+Alt+C	copy_relative_path
 Ctrl+Shift+Alt+N	go_to_workspace_symbol
+Ctrl+Shift+B	run_build_task
 Ctrl+Shift+E	focus_explorer
 Ctrl+Shift+End	{"move":{"motion":"doc_end","extend":true}}
 Ctrl+Shift+Equal	window_zoom_in
@@ -222,6 +223,7 @@ shortcut replace_in_selections	Ctrl+K R
 shortcut restart_debugging	Ctrl+F5
 shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
+shortcut run_build_task	Ctrl+Shift+B
 shortcut run_file	Ctrl+Alt+N
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
