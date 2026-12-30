@@ -115,6 +115,20 @@ test "image viewer (zui v0.19): a WAV sound zui's media now reads isn't taken fo
     try std.testing.expect(nodeWith(&h.ui, .region, "binary file") != null);
 }
 
+test "image viewer (zui v0.20): a video zui's media now reads (a WebM) isn't taken for an image: the binary page" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "clip.webm");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try std.testing.expect(iv.kindOf(h.view.document.?) == null);
+    try std.testing.expect(harness.nodeOf(&h.ui, .image, "") == null);
+    try std.testing.expect(nodeWith(&h.ui, .region, "binary file") != null);
+}
+
 test "image viewer (#499 review): a damaged SVG shows its text; an .svg changed since saved stays text" {
     var h: Harness = undefined;
     try h.init("");
