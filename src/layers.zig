@@ -84,7 +84,7 @@ fn pathsAndKinds(buf: []u8, places: Places, out: *[max_layers][]const u8, kinds:
     if (n == 1) kinds[0] = .user;
     for ([_]struct { []const u8, Kind }{
         .{ nonEmpty(places.xdg_config_dirs) orelse "/etc/xdg", .machine },
-        .{ nonEmpty(places.xdg_data_dirs) orelse "/usr/local/share:/usr/share", .shipped },
+        .{ nonEmpty(places.xdg_data_dirs) orelse "/usr/local/share" ++ [_]u8{std.fs.path.delimiter} ++ "/usr/share", .shipped },
     }) |list| {
         // The first listed is the most important.
         // `;` on Windows (#615), where `C:\` holds a colon.
@@ -127,6 +127,18 @@ pub fn windowsPlaces(env: *std.process.Environ.Map, exe_dir: []const u8) error{O
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const share = std.fmt.bufPrint(&buf, "{s}\\share", .{std.mem.trimEnd(u8, exe_dir, "\\/")}) catch return;
         try env.put("XDG_DATA_DIRS", share);
+    }
+}
+
+/// A test's path list written with `:`, in this system's delimiter.
+inline fn delimited(comptime s: []const u8) []const u8 {
+    comptime {
+        var out: [s.len]u8 = s[0..s.len].*;
+        for (&out) |*c| if (c.* == ':') {
+            c.* = std.fs.path.delimiter;
+        };
+        const final = out;
+        return &final;
     }
 }
 
@@ -224,8 +236,8 @@ test "paths: shipped, then the machine's, then the user's; each list from its en
     try expectPaths(&.{ "/b/swala", "/a/swala", "/m2/swala", "/m1/swala", "/c/swala" }, .{
         .home = "/home/u",
         .xdg_config_home = "/c/",
-        .xdg_data_dirs = "/a:/b",
-        .xdg_config_dirs = "/m1:/m2",
+        .xdg_data_dirs = delimited("/a:/b"),
+        .xdg_config_dirs = delimited("/m1:/m2"),
     });
 }
 
@@ -272,7 +284,7 @@ test "paths: relative entries ignored, empty lists the defaults, no home no user
     try expectPaths(&.{ "/a/swala", "/etc/xdg/swala", "/home/u/.config/swala" }, .{
         .home = "/home/u",
         .xdg_config_home = "rel",
-        .xdg_data_dirs = "rel:/a:",
+        .xdg_data_dirs = delimited("rel:/a:"),
         .xdg_config_dirs = "",
     });
     try expectPaths(&.{ "/usr/share/swala", "/usr/local/share/swala", "/etc/xdg/swala" }, .{});
@@ -281,7 +293,7 @@ test "paths: relative entries ignored, empty lists the defaults, no home no user
 test "paths: past max_layers the least specific are left out; the user's and the machine's stay" {
     var list: [40 * 3]u8 = undefined;
     var w: std.Io.Writer = .fixed(&list);
-    for (0..40) |_| try w.writeAll("/a:");
+    for (0..40) |_| try w.writeAll(delimited("/a:"));
     var buf: [max_layers * 256]u8 = undefined;
     var out: [max_layers][]const u8 = undefined;
     const got = paths(&buf, .{ .xdg_data_dirs = w.buffered(), .xdg_config_dirs = "/m", .home = "/h" }, &out);

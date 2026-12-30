@@ -4642,9 +4642,15 @@ test "the font pickers (#366): the installed families listed though startup read
     try env.put("HOME", root);
     inline for (.{ .{ "XDG_CONFIG_HOME", "config" }, .{ "XDG_DATA_HOME", "data" }, .{ "XDG_CACHE_HOME", "cache" }, .{ "XDG_STATE_HOME", "state" }, .{ "XDG_DATA_DIRS", "system" }, .{ "XDG_CONFIG_DIRS", "machine" } }) |v|
         try env.put(v[0], try std.fmt.bufPrint(&p, "{s}/{s}", .{ root, v[1] }));
-    // One installed font: Inter, in the user's fonts folder.
-    try tmp.dir.createDirPath(io, "data/fonts");
-    try tmp.dir.writeFile(io, .{ .sub_path = "data/fonts/Inter.ttf", .data = zui.fonts.sans });
+    // One installed font: Inter, in the user's fonts folder (Windows':
+    // `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, #615).
+    const fonts = if (builtin.os.tag == .windows) "local/Microsoft/Windows/Fonts" else "data/fonts";
+    if (builtin.os.tag == .windows) {
+        try env.put("LOCALAPPDATA", try std.fmt.bufPrint(&p, "{s}\\local", .{root}));
+        try env.put("WINDIR", try std.fmt.bufPrint(&p, "{s}\\windows", .{root}));
+    }
+    try tmp.dir.createDirPath(io, fonts);
+    try tmp.dir.writeFile(io, .{ .sub_path = fonts ++ "/Inter.ttf", .data = zui.fonts.sans });
     var ui = zui.Ui.init(gpa);
     defer ui.deinit();
     var s: Startup = undefined;
