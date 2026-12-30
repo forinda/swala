@@ -93,7 +93,13 @@ pub const Limits = struct {
 
 /// A language server's package (an npm tarball, #359): a download as
 /// large as a manifest may pin, pyright's 5,400 files with room over.
-pub const server_limits: Limits = .{ .archive = 512 << 20, .unpacked = 1 << 30, .entries = 1 << 16, .flat = true };
+/// #633: 2 GiB unpacked: a tar.gz is unpacked as it's read
+/// (`unpackTarGz`), so its size isn't held in memory; kotlin-server's is
+/// 1.15 GiB.
+pub const server_limits: Limits = .{ .archive = 512 << 20, .unpacked = 2 << 30, .entries = 1 << 16, .flat = true };
+
+/// A zip's files unpacked, at most: a zip is read whole in memory.
+pub const max_zip_unpacked = 1 << 30;
 
 /// The archive in `gz`, read and checked; nothing is written.
 pub fn read(gpa: std.mem.Allocator, gz: []const u8) Error!Archive {
@@ -987,4 +993,194 @@ pub fn readZip(gpa: std.mem.Allocator, zip: []const u8, limits: Limits) Error!Ar
     const tar = try gpa.alloc(u8, 0);
     errdefer gpa.free(tar);
     return .{ .tar = tar, .top = top orelse "", .entries = entries, .names = try owned.toOwnedSlice(gpa) };
+}
+
+/// A server's `tar.gz` package unpacked into `dir` as it's read from
+/// `in` (#633): entry by entry, each file's bytes streamed to disk, so
+/// memory stays small however large the package. Paths, kinds and
+/// limits as `readWith` checks them. Returns the one folder every entry
+/// is under (its name in `top_buf`), whose contents are the package,
+/// or null when there's none (`limits.flat`; else `Outside`).
+pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: std.Io.Dir, limits: Limits, o: UnpackOptions, top_buf: []u8) !?[]const u8 {
+    var window: [std.compress.flate.max_window_len]u8 = undefined;
+    var dec: std.compress.flate.Decompress = .init(in, .gzip, &window);
+    const r = &dec.reader;
+    var names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (names.items) |n| gpa.free(n);
+        names.deinit(gpa);
+    }
+    var long_buf: [max_path + 1]u8 = undefined;
+    var long: ?[]const u8 = null;
+    var count: usize = 0;
+    var total: u64 = 0;
+    // The one folder every entry is under, worked out as they come.
+    var first_len: usize = 0;
+    var common = true;
+    var write_buf: [64 << 10]u8 = undefined;
+    while (true) {
+        var h: [512]u8 = undefined;
+        r.readSliceAll(&h) catch |e| return streamError(e, &dec);
+        if (std.mem.allEqual(u8, &h, 0)) break;
+        if (!checksumOk(&h)) return error.Malformed;
+        const size = try octal(h[124..136]);
+        if (size > limits.unpacked) return error.TooLarge;
+        const pad = std.mem.alignForward(u64, size, 512) - size;
+        const kind = h[156];
+        if (kind == 'L') { // GNU long name: the next entry's
+            if (long != null or size > max_path + 1) return error.Malformed;
+            r.readSliceAll(long_buf[0..@intCast(size)]) catch |e| return streamError(e, &dec);
+            r.discardAll64(pad) catch |e| return streamError(e, &dec);
+            long = std.mem.sliceTo(long_buf[0..@intCast(size)], 0);
+            continue;
+        }
+        const name = long orelse try headerName(gpa, &h, &names);
+        long = null;
+        const entry_kind: enum { file, dir } = switch (kind) {
+            '0', 0 => .file,
+            '5' => .dir,
+            '1', '2' => if (limits.skip_links) {
+                r.discardAll64(size + pad) catch |e| return streamError(e, &dec);
+                continue;
+            } else return error.Unsupported,
+            else => return error.Unsupported,
+        };
+        if (count == limits.entries) return error.TooLarge;
+        count += 1;
+        total += size;
+        if (total > limits.unpacked) return error.TooLarge;
+        const path = try checked(name);
+        // Its first part against the first entry's.
+        const part = path[0 .. std.mem.indexOfScalar(u8, path, '/') orelse path.len];
+        if (count == 1) {
+            if (part.len > top_buf.len) return error.TooLarge;
+            @memcpy(top_buf[0..part.len], part);
+            first_len = part.len;
+        }
+        if (common) {
+            const first = top_buf[0..first_len];
+            if (std.mem.eql(u8, path, first)) {
+                if (entry_kind != .dir) common = false;
+            } else if (!(std.mem.eql(u8, part, first) and path.len > first.len)) common = false;
+        }
+        switch (entry_kind) {
+            .dir => try dir.createDirPath(io, path),
+            .file => {
+                if (std.fs.path.dirname(path)) |parent| try dir.createDirPath(io, parent);
+                const mode = try octal(h[100..108]);
+                const exec = (mode & 0o111 != 0 and (o.executables == .anywhere or std.mem.startsWith(u8, path, "bin/"))) or
+                    (o.program.len > 0 and std.mem.eql(u8, path, o.program));
+                var f = try dir.createFile(io, path, .{ .exclusive = true, .permissions = if (exec) .executable_file else .default_file });
+                defer f.close(io);
+                var fw = f.writer(io, &write_buf);
+                r.streamExact64(&fw.interface, size) catch |e| switch (e) {
+                    error.WriteFailed => return fw.err.?,
+                    error.ReadFailed, error.EndOfStream => return streamError(if (e == error.ReadFailed) error.ReadFailed else error.EndOfStream, &dec),
+                };
+                fw.interface.flush() catch return fw.err.?;
+            },
+        }
+        r.discardAll64(pad) catch |e| return streamError(e, &dec);
+    }
+    if (long != null) return error.Malformed;
+    if (count == 0) return error.Malformed;
+    // The gzip stream read to its end: one cut short isn't taken. What
+    // tar pads after its end (a record's zeros) is passed over, within
+    // reason.
+    const after = r.discardRemaining() catch |e| return streamError(e, &dec);
+    if (after > 1 << 20) return error.Malformed;
+    if (common) return top_buf[0..first_len];
+    if (!limits.flat) return error.Outside;
+    return null;
+}
+
+/// A read of a gzip stream that failed, in `Error`'s words.
+fn streamError(e: anyerror, dec: *std.compress.flate.Decompress) Error {
+    return switch (e) {
+        error.EndOfStream => error.Truncated,
+        error.ReadFailed => if (dec.err) |d| switch (d) {
+            error.EndOfStream => error.Truncated,
+            else => error.Malformed,
+        } else error.Malformed,
+        else => error.Malformed,
+    };
+}
+
+test "stream (#633): a tar.gz unpacked as it's read, its one top folder named; flat kept; paths, links and limits checked; memory stays small" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const big = try gpa.alloc(u8, 3 << 20);
+    defer gpa.free(big);
+    for (big, 0..) |*b, i| b.* = @truncate(i *% 31);
+    const gz = try testArchive(gpa, &.{
+        .{ .name = "kotlin-server/", .kind = '5', .mode = 0o755 },
+        .{ .name = "kotlin-server/kotlin-lsp.sh", .data = "#!/bin/sh", .mode = 0o755 },
+        .{ .name = "kotlin-server/lib/big.jar", .data = big },
+        .{ .name = "kotlin-server/jbr/legal/LICENSE", .kind = '2' },
+    });
+    defer gpa.free(gz);
+    var counting: @import("bench/stats.zig").Counting = .{ .child = gpa };
+    var top_buf: [256]u8 = undefined;
+    {
+        try tmp.dir.createDir(io, "a", .default_dir);
+        var d = try tmp.dir.openDir(io, "a", .{});
+        defer d.close(io);
+        var r: std.Io.Reader = .fixed(gz);
+        var limits = server_limits;
+        limits.skip_links = true;
+        const top = try unpackTarGz(counting.allocator(), io, &r, d, limits, .{ .executables = .anywhere }, &top_buf);
+        try testing.expectEqualStrings("kotlin-server", top.?);
+    }
+    // The file's bytes never all held at once.
+    try testing.expect(counting.peak < 1 << 20);
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("#!/bin/sh", try tmp.dir.readFile(io, "a/kotlin-server/kotlin-lsp.sh", &buf));
+    try testing.expect((try tmp.dir.statFile(io, "a/kotlin-server/kotlin-lsp.sh", .{})).permissions.toMode() & 0o111 != 0);
+    const got = try tmp.dir.readFileAlloc(io, "a/kotlin-server/lib/big.jar", gpa, .unlimited);
+    defer gpa.free(got);
+    try testing.expectEqualSlices(u8, big, got);
+    try testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "a/kotlin-server/jbr/legal/LICENSE", .{}));
+
+    // Flat: kept as it is, no top.
+    const flat = try testArchive(gpa, &.{ .{ .name = "plugins/x.jar", .data = "j" }, .{ .name = "config_linux/c", .data = "c" } });
+    defer gpa.free(flat);
+    const cases = [_]struct { []const u8, Limits, ?anyerror }{
+        .{ flat, server_limits, null },
+        // A link refused unless passed over.
+        .{ gz, server_limits, error.Unsupported },
+        .{ try testArchive(gpa, &.{ .{ .name = "a/x", .data = "1" }, .{ .name = "../b", .data = "2" } }), server_limits, error.Outside },
+        .{ try testArchive(gpa, &.{.{ .name = "/etc/x", .data = "1" }}), server_limits, error.Outside },
+        .{ flat, .{ .entries = 1, .flat = true }, error.TooLarge },
+        .{ flat, .{ .unpacked = 1, .flat = true }, error.TooLarge },
+        // A plugin's needs its folder.
+        .{ flat, .{}, error.Outside },
+    };
+    defer for (cases[2..4]) |c| gpa.free(c[0]);
+    for (cases, 0..) |c, i| {
+        var name_buf: [8]u8 = undefined;
+        const sub = try std.fmt.bufPrint(&name_buf, "c{d}", .{i});
+        try tmp.dir.createDir(io, sub, .default_dir);
+        var d = try tmp.dir.openDir(io, sub, .{});
+        defer d.close(io);
+        var r: std.Io.Reader = .fixed(c[0]);
+        if (c[2]) |want| {
+            try testing.expectError(want, unpackTarGz(gpa, io, &r, d, c[1], .{}, &top_buf));
+        } else {
+            try testing.expect(try unpackTarGz(gpa, io, &r, d, c[1], .{}, &top_buf) == null);
+            try testing.expectEqualStrings("c", try d.readFile(io, "config_linux/c", &buf));
+        }
+    }
+    // Every prefix of the stream refused, never a panic.
+    for (0..flat.len) |n| {
+        var d = try tmp.dir.createDirPathOpen(io, "p", .{});
+        defer {
+            d.close(io);
+            tmp.dir.deleteTree(io, "p") catch {};
+        }
+        var r: std.Io.Reader = .fixed(flat[0..n]);
+        if (unpackTarGz(gpa, io, &r, d, server_limits, .{}, &top_buf)) |_| return error.TestUnexpectedResult else |_| {}
+    }
 }

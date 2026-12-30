@@ -54,9 +54,6 @@ pub const Download = struct {
     /// out), `bin/<name>` a link to `program` in it: a Node server
     /// whose script imports the files beside it. `tar.gz` only.
     whole: bool = false,
-    /// A whole package's links passed over, never written (#604: a JRE's
-    /// `legal/` copies of its licenses); refused otherwise.
-    skip_links: bool = false,
     /// Packages the server needs beside its own (`with`, #359), each
     /// unpacked whole into `bin/<name>.with/<package>/` before the
     /// program is put in place, so a program there means they are too.
@@ -252,6 +249,7 @@ fn unxz(gpa: std.mem.Allocator, bytes: []const u8) Error![]u8 {
 /// Takes the program out of `bin/.<name>.download` and puts it in place as
 /// `bin/<name>`, executable; the download is deleted either way.
 pub fn install(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download) !void {
+    if (dl.whole and dl.format == .tar_gz) return installStreamed(gpa, io, bin, name, dl);
     const bytes = try readDownload(gpa, io, bin, name);
     defer gpa.free(bytes);
     return installFrom(gpa, io, bin, name, dl, bytes);
@@ -295,10 +293,38 @@ pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
 /// `"unpack": "all"`: the package in `bin/<name>.pkg/`, then `bin/<name>`
 /// a link to its program there (relative, so the folder can move).
 fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download, bytes: []const u8) !void {
-    const program = dl.program;
     var pkg_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
     const pkg = try std.fmt.bufPrint(&pkg_buf, "{s}.pkg", .{name});
-    try putTree(gpa, io, bin, pkg, bytes, dl.format, program, dl.skip_links);
+    try putTree(gpa, io, bin, pkg, bytes, dl.format, dl.program);
+    return linkProgram(io, bin, name, pkg, dl.program);
+}
+
+/// A whole `tar.gz` installed from `bin/.<name>.download` as it's read
+/// (#633): nothing of it held in memory, its SHA-256 worked out on the
+/// same read and checked before the package is put in place (the file
+/// may have changed since the download was checked). The download is
+/// deleted either way.
+fn installStreamed(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download) !void {
+    var dl_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
+    const got = try std.fmt.bufPrint(&dl_buf, ".{s}.download", .{name});
+    defer bin.deleteFile(io, got) catch {};
+    var f = try bin.openFile(io, got, .{});
+    defer f.close(io);
+    // Its size a limit, as the download was held to.
+    if ((try f.stat(io)).size > @min(dl.size, max_size)) return error.TooLarge;
+    var read_buf: [64 << 10]u8 = undefined;
+    var fr = f.reader(io, &read_buf);
+    var hash_buf: [64 << 10]u8 = undefined;
+    var hashed = fr.interface.hashed(std.crypto.hash.sha2.Sha256.init(.{}), &hash_buf);
+    var pkg_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const pkg = try std.fmt.bufPrint(&pkg_buf, "{s}.pkg", .{name});
+    try putTreeFrom(gpa, io, bin, pkg, &hashed.reader, dl.program, .{ .hashed = &hashed, .want = dl.sha256 });
+    return linkProgram(io, bin, name, pkg, dl.program);
+}
+
+/// `bin/<name>` a link to `program` in `bin/<pkg>` (relative, so the
+/// folder can move).
+fn linkProgram(io: std.Io, bin: std.Io.Dir, name: []const u8, pkg: []const u8, program: []const u8) !void {
     var target_buf: [std.fs.max_path_bytes]u8 = undefined;
     const target = try std.fmt.bufPrint(&target_buf, "{s}/{s}", .{ pkg, program });
     var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
@@ -309,15 +335,92 @@ fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []con
     try bin.rename(new, bin, name, io);
 }
 
+/// A streamed install's check: the SHA-256 of what `hashed` read.
+const Verify = struct {
+    hashed: *std.Io.Reader.Hashed(std.crypto.hash.sha2.Sha256),
+    want: [32]u8,
+
+    /// The rest read and the sum compared.
+    fn holds(v: Verify) bool {
+        _ = v.hashed.reader.discardRemaining() catch return false;
+        var sum: [32]u8 = undefined;
+        v.hashed.hasher.final(&sum);
+        return std.mem.eql(u8, &sum, &v.want);
+    }
+};
+
+/// A `tar.gz` read from `in`, unpacked as it comes into `.<sub>.raw`,
+/// then its package (the folder at its top, else all of it) renamed to
+/// `.<sub>.new` and swapped in as `putTree` does. With `verify`, nothing
+/// is put in place unless the bytes read are the ones pinned: a failure
+/// on bytes that aren't is `Checksum`.
+fn putTreeFrom(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, in: *std.Io.Reader, program: []const u8, verify: ?Verify) !void {
+    // #633: a package's links passed over, never written (a JRE's
+    // `legal/` copies of its licenses, kotlin-server's).
+    var limits = archive.server_limits;
+    limits.skip_links = true;
+    var raw_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const raw = try std.fmt.bufPrint(&raw_buf, ".{s}.raw", .{sub});
+    var tmp_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const tmp = try std.fmt.bufPrint(&tmp_buf, ".{s}.new", .{sub});
+    var old_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
+    const old = try std.fmt.bufPrint(&old_buf, ".{s}.old", .{sub});
+    dir.deleteTree(io, raw) catch {};
+    dir.deleteTree(io, tmp) catch {};
+    try dir.createDir(io, raw, .default_dir);
+    defer dir.deleteTree(io, raw) catch {};
+    var top_buf: [std.fs.max_name_bytes]u8 = undefined;
+    const top = top: {
+        var d = try dir.openDir(io, raw, .{});
+        defer d.close(io);
+        break :top archive.unpackTarGz(gpa, io, in, d, limits, .{ .executables = .anywhere }, &top_buf) catch |e| {
+            if (verify) |v| if (!v.holds()) return error.Checksum;
+            return e;
+        };
+    };
+    if (verify) |v| if (!v.holds()) return error.Checksum;
+    if (top) |t| {
+        var d = try dir.openDir(io, raw, .{});
+        defer d.close(io);
+        try d.rename(t, dir, tmp, io);
+    } else try dir.rename(raw, dir, tmp, io);
+    errdefer dir.deleteTree(io, tmp) catch {};
+    {
+        var d = try dir.openDir(io, tmp, .{});
+        defer d.close(io);
+        if (program.len > 0) {
+            var f = d.openFile(io, program, .{}) catch return error.NotInArchive;
+            defer f.close(io);
+            if ((try f.stat(io)).kind != .file) return error.NotInArchive;
+            try f.setPermissions(io, .executable_file);
+        }
+    }
+    dir.deleteTree(io, old) catch {};
+    dir.rename(sub, dir, old, io) catch |e| switch (e) {
+        error.FileNotFound => {},
+        else => return e,
+    };
+    try dir.rename(tmp, dir, sub, io);
+    dir.deleteTree(io, old) catch {};
+}
+
 /// `gz`'s package unpacked whole as `dir/<sub>`: written beside it as
 /// `.<sub>.new`, then renamed over the one there (moved aside first, and
 /// deleted). `program`, when given, must be a file in it, and is made
 /// executable. Paths and sizes as `plugin_archive.server_limits` allow.
-fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, bytes: []const u8, format: Format, program: []const u8, skip_links: bool) !void {
+fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, bytes: []const u8, format: Format, program: []const u8) !void {
+    // #633: a tar.gz unpacked as it's read, from memory too: what it
+    // unpacks to is never held whole.
+    if (format != .zip) {
+        var r: std.Io.Reader = .fixed(bytes);
+        return putTreeFrom(gpa, io, dir, sub, &r, program, null);
+    }
     var limits = archive.server_limits;
-    limits.skip_links = skip_links;
-    // #633: a zip read whole too (kotlin-lsp's).
-    var a = if (format == .zip) try archive.readZip(gpa, bytes, limits) else try archive.readWith(gpa, bytes, limits);
+    limits.skip_links = true;
+    // A zip is read whole (its directory is at its end), so it keeps the
+    // in-memory bound.
+    limits.unpacked = @min(limits.unpacked, archive.max_zip_unpacked);
+    var a = try archive.readZip(gpa, bytes, limits);
     defer a.deinit(gpa);
     if (program.len > 0) for (a.entries) |e| {
         if (e.kind == .file and std.mem.eql(u8, e.path, program)) break;
@@ -360,7 +463,7 @@ pub fn installPackage(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, serve
     try bin.createDirPath(io, with);
     var d = try bin.openDir(io, with, .{});
     defer d.close(io);
-    try putTree(gpa, io, d, pkg.name, bytes, .tar_gz, "", false);
+    try putTree(gpa, io, d, pkg.name, bytes, .tar_gz, "");
 }
 
 /// `${download:<name>}` in `v`'s strings (a server's settings) made the
@@ -749,4 +852,56 @@ test "download (#633): unpacked whole from a zip, and from a tar with no folder 
     try install(gpa, io, tmp.dir, "jdtls", testDownload(tgz, "bin/jdtls"));
     try std.testing.expectEqualStrings("launcher", try tmp.dir.readFile(io, "jdtls.pkg/plugins/org.eclipse.equinox.launcher_1.6.jar", &buf));
     try std.testing.expectEqualStrings("c", try tmp.dir.readFile(io, "jdtls.pkg/config_linux/config.ini", &buf));
+}
+
+test "download (#633): a whole tar.gz installed from its file as it's read, memory small; one that isn't the file pinned puts nothing in place" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const big = try gpa.alloc(u8, 3 << 20);
+    defer gpa.free(big);
+    for (big, 0..) |*b, i| b.* = @truncate(i *% 7);
+    const tgz = try archive.testArchive(gpa, &.{
+        .{ .name = "kotlin-server/kotlin-lsp.sh", .data = "#!/bin/sh", .mode = 0o755 },
+        .{ .name = "kotlin-server/lib/big.jar", .data = big },
+    });
+    defer gpa.free(tgz);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".kt.download", .data = tgz });
+    var counting: @import("../bench/stats.zig").Counting = .{ .child = gpa };
+    try install(counting.allocator(), io, tmp.dir, "kt", testDownload(tgz, "kotlin-lsp.sh"));
+    try std.testing.expect(counting.peak < 1 << 20);
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("#!/bin/sh", try tmp.dir.readFile(io, "kt", &buf));
+    try std.testing.expectEqual(3 << 20, (try tmp.dir.statFile(io, "kt.pkg/lib/big.jar", .{})).size);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, ".kt.download", .{}));
+    // Another file under its name: refused, nothing put in place.
+    var tmp2 = std.testing.tmpDir(.{});
+    defer tmp2.cleanup();
+    var wrong = try gpa.dupe(u8, tgz);
+    defer gpa.free(wrong);
+    try tmp2.dir.writeFile(io, .{ .sub_path = ".kt.download", .data = tgz });
+    wrong[wrong.len - 1] ^= 1;
+    try std.testing.expectError(error.Checksum, install(gpa, io, tmp2.dir, "kt", testDownload(wrong, "kotlin-lsp.sh")));
+    try std.testing.expectError(error.FileNotFound, tmp2.dir.statFile(io, "kt", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp2.dir.statFile(io, "kt.pkg", .{}));
+}
+
+test "download (#633): a server's package unpacked whole passes over its links, never writing them (kotlin-server's jbr/legal/)" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tgz = try archive.testArchive(gpa, &.{
+        .{ .name = "kotlin-server/kotlin-lsp.sh", .data = "#!/bin/sh", .mode = 0o755 },
+        .{ .name = "kotlin-server/jbr/legal/java.logging/LICENSE", .kind = '2' },
+    });
+    defer gpa.free(tgz);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".kt.download", .data = tgz });
+    try install(gpa, io, tmp.dir, "kt", testDownload(tgz, "kotlin-lsp.sh"));
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("#!/bin/sh", try tmp.dir.readFile(io, "kt", &buf));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "kt.pkg/jbr/legal/java.logging/LICENSE", .{}));
 }

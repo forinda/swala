@@ -138,8 +138,10 @@ A Node.js server published on npm whose script needs the files beside it says `"
 or a `zip`: the whole package is unpacked into the version's `<name>.pkg/`, without its top folder when every entry is
 under one (npm's `package/`; an archive with several at its root, as Eclipse JDT LS's, is unpacked as it is), and
 `<name>` is a link to `program` in it (`"program": "langserver.index.js"`). A package installed again replaces the old one whole.
-A zip's links are refused and its execute bits kept, as a tar's.
-An archive of up to 512 MiB, 1 GiB unpacked and 65,536 entries is taken; paths that leave the folder are refused.
+Links in a package, a tar's or a zip's, are passed over and never written (a bundled Java's `legal/` copies of its
+licenses); execute bits are kept.
+An archive of up to 512 MiB and 65,536 entries is taken, unpacked to at most 2 GiB for a `tar.gz` (unpacked as it's
+read, so none of it is held in memory) or 1 GiB for a `zip` (read whole); paths that leave the folder are refused.
 
 A server that needs other packages beside it lists them in `with` (at most 4), each a gzipped tar with its own
 `name`, `url`, `sha256` and `size`:
