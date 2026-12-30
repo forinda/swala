@@ -74,12 +74,12 @@ fn set(v: *View, s: *blaming.State, symbols: []const Servers.Symbol) error{OutOf
         if (std.mem.indexOfScalar(u8, &kinds, sym.kind) == null) continue;
         const range = sym.range orelse sym.place.range;
         const from = range.start.line;
-        const to = @max(from, range.end.line);
+        // A server's range cut to the text (#576 review).
+        const to = cut(s, from, range.end.line) orelse continue;
         var latest: ?*const blame.Commit = null;
         var uncommitted = false;
         names.clearRetainingCapacity();
-        var line = from;
-        while (line <= to) : (line += 1) {
+        for (from..@as(usize, to) + 1) |line| {
             switch (try blaming.commitAt(v, line) orelse continue) {
                 .uncommitted => {
                     uncommitted = true;
@@ -136,6 +136,14 @@ pub fn press(v: *View, lens: lenses.Lens) error{OutOfMemory}!?[]const u8 {
     return null;
 }
 
+/// `from`..`to`'s last line within the blamed text; null when `from`
+/// is past it.
+fn cut(s: *const blaming.State, from: u32, to: u32) ?u32 {
+    const n = s.map.items.len;
+    if (from >= n) return null;
+    return @intCast(@min(@max(from, to), n - 1));
+}
+
 pub const Share = struct { name: []const u8, lines: u32, percent: u32 };
 
 /// The authors of lines `from`..`to` (0-based, both in), most lines
@@ -143,8 +151,9 @@ pub const Share = struct { name: []const u8, lines: u32, percent: u32 };
 pub fn authorsOf(v: *View, a: std.mem.Allocator, from: u32, to: u32) error{OutOfMemory}![]Share {
     var counts: std.StringArrayHashMapUnmanaged(u32) = .empty;
     var total: u32 = 0;
-    var line = from;
-    while (line <= to) : (line += 1) {
+    const s = v.blame orelse return &.{};
+    const last = cut(s, from, to) orelse return &.{};
+    for (from..@as(usize, last) + 1) |line| {
         const name = switch (try blaming.commitAt(v, line) orelse continue) {
             .uncommitted => "You",
             .commit => |c| c.author,

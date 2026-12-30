@@ -141,3 +141,18 @@ test "git lens (#576): git_code_lens off for the file's language, none" {
     try r.frame();
     try testing.expectEqualStrings("", try titles(&r, 0));
 }
+
+test "git lens (#576 review): a symbol's range past the text (to line 4294967295) is cut to the text; nothing overflows or loops long" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var r: LspRig = undefined;
+    try setUp(&r);
+    defer r.deinit();
+    try r.answer("textDocument/documentSymbol",
+        \\[{"name":"S","kind":23,"range":{"start":{"line":0,"character":0},"end":{"line":4294967295,"character":0}},"selectionRange":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}}},
+        \\ {"name":"T","kind":23,"range":{"start":{"line":4294967290,"character":0},"end":{"line":4294967295,"character":0}},"selectionRange":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}}}]
+    );
+    try r.frame();
+    try testing.expectEqualStrings("Bob, 1 day ago | 2 authors", try titles(&r, 0));
+    const shares = try @import("../git_lens.zig").authorsOf(&r.view, r.arena.allocator(), 0, std.math.maxInt(u32));
+    try testing.expectEqual(2, shares.len);
+}
