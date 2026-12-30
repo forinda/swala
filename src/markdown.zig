@@ -301,7 +301,11 @@ fn entity(s: []const u8) ?struct { cp: u21, len: usize } {
     const digits = name[if (hex) 2 else 1..];
     if (digits.len == 0 or digits.len > (if (hex) @as(usize, 6) else 7)) return null;
     const v = std.fmt.parseInt(u32, digits, if (hex) 16 else 10) catch return null;
-    const ok = v != 0 and v <= 0x10FFFF and !(v >= 0xD800 and v <= 0xDFFF);
+    // Never what a hover's text is cleaned of (#631 review): controls,
+    // C1, bidi embeddings, overrides, isolates and marks.
+    const control = v < 0x20 or (v >= 0x7F and v < 0xA0);
+    const bidi = (v >= 0x202A and v <= 0x202E) or (v >= 0x2066 and v <= 0x2069) or v == 0x061C or v == 0x200E or v == 0x200F;
+    const ok = !control and !bidi and v <= 0x10FFFF and !(v >= 0xD800 and v <= 0xDFFF);
     return .{ .cp = if (ok) @intCast(v) else 0xFFFD, .len = end + 1 };
 }
 
@@ -876,4 +880,8 @@ test "hard line breaks and entities (#631): two spaces or a backslash end a line
     const doc = try parse(arena.allocator(), "*@param* x  \nthe value\\\nnext\nsame line  \n\n&nbsp;&nbsp;a &lt;T&gt; &amp; &quot;q&quot; it&#39;s &#x1F600; &#0; &bogus; & `&lt;`");
     try testing.expectEqualStrings("@param x\nthe value\nnext same line", doc[0].body.text);
     try testing.expectEqualStrings("\u{a0}\u{a0}a <T> & \"q\" it's \u{1F600} \u{FFFD} &bogus; & &lt;", doc[1].body.text);
+    // What a hover's text is cleaned of can't come back as an entity:
+    // controls, C1, bidi overrides and isolates.
+    const hostile = try parse(arena.allocator(), "a&#27;b&#x9B;c&#x202E;d&#x2066;e&#x200F;f&#10;g&#x7F;h");
+    try testing.expectEqualStrings("a\u{FFFD}b\u{FFFD}c\u{FFFD}d\u{FFFD}e\u{FFFD}f\u{FFFD}g\u{FFFD}h", hostile[0].body.text);
 }

@@ -459,35 +459,54 @@ pub fn unglue(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const
     var lines: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |l| try lines.append(a, std.mem.trimEnd(u8, l, "\r"));
+    // The longest closing fence of ` and of ~ at or after each line, one
+    // pass back (#631 review: a search per glued line was quadratic).
+    var closers: [2][]usize = undefined;
+    for (&closers, [_]u8{ '`', '~' }) |*best, c| {
+        best.* = try a.alloc(usize, lines.items.len + 1);
+        best.*[lines.items.len] = 0;
+        var k = lines.items.len;
+        while (k > 0) {
+            k -= 1;
+            const lt = std.mem.trim(u8, lines.items[k], " \t");
+            const n = runOf(lt, c);
+            best.*[k] = @max(best.*[k + 1], if (n >= 3 and n == lt.len) n else 0);
+        }
+    }
     var out: std.ArrayList(u8) = .empty;
     var fence: ?struct { char: u8, len: usize, glued: bool, fresh: bool } = null;
     var changed = false;
     var started = false;
+    // A put-right fence's lines, written once it closes (`flushHeld`).
+    var held: std.ArrayList([]const u8) = .empty;
     var i: usize = 0;
     while (i < lines.items.len) : (i += 1) {
         const line = lines.items[i];
         const t = std.mem.trim(u8, line, " \t");
         if (fence) |*fc| {
             if (closes(t, fc.char, fc.len)) {
+                if (fc.glued) try flushHeld(a, &out, &started, held.items);
+                held.clearRetainingCapacity();
                 fence = null;
             } else if (fc.glued) {
                 if (t.len == 0 and fc.fresh) continue;
                 fc.fresh = false;
                 if (tagLine(t)) |tag| {
-                    try newline(a, &out, &started);
-                    try out.print(a, "@{s}", .{tag.name});
+                    var l: std.ArrayList(u8) = .empty;
+                    try l.print(a, "@{s}", .{tag.name});
                     if (tag.rest.len > 0) {
-                        try out.print(a, " {s}", .{tag.rest});
+                        try l.print(a, " {s}", .{tag.rest});
                     } else if (i + 1 < lines.items.len and std.mem.startsWith(u8, std.mem.trimStart(u8, lines.items[i + 1], " \t"), "(")) {
                         i += 1;
-                        try out.appendSlice(a, std.mem.trim(u8, lines.items[i], " \t"));
+                        try l.appendSlice(a, std.mem.trim(u8, lines.items[i], " \t"));
                     }
-                    continue;
-                }
+                    try held.append(a, l.items);
+                } else try held.append(a, line);
+                continue;
             }
         } else if (t.len >= 3 and (t[0] == '`' or t[0] == '~') and runOf(t, t[0]) >= 3) {
             fence = .{ .char = t[0], .len = runOf(t, t[0]), .glued = false, .fresh = false };
-        } else if (gluedAt(t)) |g| if (closedAfter(lines.items[i + 1 ..], g.char, g.len)) {
+        } else if (gluedAt(t)) |g| if (closers[@intFromBool(g.char == '~')][i + 1] >= g.len) {
             var head = std.mem.trimEnd(u8, t[0..g.at], " \t");
             if (std.mem.endsWith(u8, head, "\u{2014}")) head = std.mem.trimEnd(u8, head[0 .. head.len - "\u{2014}".len], " \t");
             try newline(a, &out, &started);
@@ -500,6 +519,56 @@ pub fn unglue(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const
         try out.appendSlice(a, line);
     }
     return if (changed) out.items else text;
+}
+
+/// A put-right fence's lines: as they came when any has indentation of
+/// its own, else indented by bracket depth (2 spaces), tsserver having
+/// taken it off; a line starting with closers at its opener's depth.
+// ponytail: brackets inside comments and template strings are counted;
+// a language's own indenter when a hover needs it.
+fn flushHeld(a: std.mem.Allocator, out: *std.ArrayList(u8), started: *bool, held: []const []const u8) !void {
+    const flat = for (held) |l| {
+        if (l.len > 0 and (l[0] == ' ' or l[0] == '\t')) break false;
+    } else true;
+    // A level per line that opens brackets, holding how many it left
+    // open: `f({` is one level, as formatters indent it.
+    var levels: std.ArrayList(usize) = .empty;
+    for (held) |l| {
+        try newline(a, out, started);
+        if (!flat) {
+            try out.appendSlice(a, l);
+            continue;
+        }
+        var opened: usize = 0;
+        var quote: u8 = 0;
+        var k: usize = 0;
+        // Closers starting the line first: the line sits at what's left.
+        while (k < l.len and std.mem.indexOfScalar(u8, "})]", l[k]) != null) : (k += 1) close(&levels, &opened);
+        if (l.len > 0) try out.appendNTimes(a, ' ', 2 * levels.items.len);
+        try out.appendSlice(a, l);
+        while (k < l.len) : (k += 1) {
+            const c = l[k];
+            if (quote != 0) {
+                if (c == '\\') k += 1 else if (c == quote) quote = 0;
+            } else switch (c) {
+                '\'', '"', '`' => quote = c,
+                '{', '(', '[' => opened += 1,
+                '}', ')', ']' => close(&levels, &opened),
+                else => {},
+            }
+        }
+        if (opened > 0) try levels.append(a, opened);
+    }
+}
+
+/// A closing bracket: one this line opened, else the innermost level's.
+fn close(levels: *std.ArrayList(usize), opened: *usize) void {
+    if (opened.* > 0) {
+        opened.* -= 1;
+    } else if (levels.items.len > 0) {
+        levels.items[levels.items.len - 1] -= 1;
+        if (levels.items[levels.items.len - 1] == 0) _ = levels.pop();
+    }
 }
 
 /// A line break before each line but the first.
@@ -517,11 +586,6 @@ fn runOf(t: []const u8, c: u8) usize {
 fn closes(t: []const u8, c: u8, len: usize) bool {
     const n = runOf(t, c);
     return n >= len and n == t.len;
-}
-
-fn closedAfter(rest: []const []const u8, c: u8, len: usize) bool {
-    for (rest) |l| if (closes(std.mem.trim(u8, l, " \t"), c, len)) return true;
-    return false;
 }
 
 /// A fence opener ending `t` after a space: where it starts.
@@ -553,7 +617,14 @@ test "unglue (#631): typescript-language-server's @example split at a decorator 
     defer arena.deinit();
     const a = arena.allocator();
     const ts = "\n```typescript\nconst AI_PROVIDER: any\n```\nDI token.\n\n*@example* — ```ts  \n\n*@Service*  \n()\nexport class S {\n*@Inject* — (AI) x\n}\n```";
-    try std.testing.expectEqualStrings("\n```typescript\nconst AI_PROVIDER: any\n```\nDI token.\n\n*@example*\n```ts\n@Service()\nexport class S {\n@Inject (AI) x\n}\n```", try unglue(a, ts));
+    try std.testing.expectEqualStrings("\n```typescript\nconst AI_PROVIDER: any\n```\nDI token.\n\n*@example*\n```ts\n@Service()\nexport class S {\n  @Inject (AI) x\n}\n```", try unglue(a, ts));
+    // Its indentation taken off by tsserver: given back by bracket
+    // depth, a closer on its own line at its opener's; strings' brackets
+    // not counted. Code with indentation of its own kept as it came.
+    const deep = "*@example* — ```ts\n*@Service*\n()\nclass S {\nrun() {\nconst r = f({\nm: [\n{ a: '}' },\n],\n})\nreturn r\n}\n}\n```";
+    try std.testing.expectEqualStrings("*@example*\n```ts\n@Service()\nclass S {\n  run() {\n    const r = f({\n      m: [\n        { a: '}' },\n      ],\n    })\n    return r\n  }\n}\n```", try unglue(a, deep));
+    const own = "*@example* — ```ts\nif (x) {\n    y()\n}\n```";
+    try std.testing.expectEqualStrings("*@example*\n```ts\nif (x) {\n    y()\n}\n```", try unglue(a, own));
     const blocks = try md.parse(a, try unglue(a, ts));
     try std.testing.expectEqual(.code, blocks[blocks.len - 1].kind);
     try std.testing.expectEqualStrings("ts", blocks[blocks.len - 1].lang);
