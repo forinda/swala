@@ -6,6 +6,7 @@
 //! preedit drawn, a line's colors from the syntax and its find matches,
 //! the gutter's markers, and keeping the caret in view.
 
+const code_lens = @import("code_lens.zig");
 const change_block = @import("change_block.zig");
 const conflict_blocks = @import("conflict_blocks.zig");
 const conflicts = @import("../conflicts.zig");
@@ -713,6 +714,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const block_hunk = change_block.sync(v);
     const gap_h: f64 = if (block_hunk) |hk| change_block.height(f, line_h, hk) else 0;
     const gap_after: ?usize = if (block_hunk) |hk| change_block.lineOf(hk, count) else null;
+    // Code lens rows (#570): a line high each, above their lines.
+    const lens_lines = try code_lens.rows(v);
     // The icon column holds decorations' markers; always there, so the
     // text doesn't move when they come and go.
     // The bar column only for a file in a repository (#23).
@@ -739,7 +742,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const text_view = l.rect(text);
     // Room for the scrollbars after the last column and line.
     const bar = @round(10 * s);
-    const content_h = @as(f64, @floatFromInt(count)) * line_h + gap_h + 2 * pad + bar;
+    const content_h = @as(f64, @floatFromInt(count + lens_lines.len)) * line_h + gap_h + 2 * pad + bar;
     // The gutter scrolls the text too, as in every editor.
     // The scroll offset is the text view's state, kept by zui.
     const text_id = f.id(@src(), 0);
@@ -791,7 +794,17 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         .zoom = f.zoom,
         .gap_after = gap_after,
         .gap_h = gap_h,
+        .lens_lines = lens_lines,
     };
+    // Lens rows come or go above the top line (#570): it stays put.
+    if (!v.drawing_other and old.line_h == line_h and v.lens_top.editor == @intFromPtr(v.editor)) {
+        const now = v.geometry.lensRows(v.top_line);
+        if (now != v.lens_top.rows) {
+            const shift = (@as(f64, @floatFromInt(now)) - @as(f64, @floatFromInt(v.lens_top.rows))) * line_h;
+            scroll.y = std.math.clamp(scroll.y + shift, 0, @max(0, bounds.content_h - text_view.h));
+            v.geometry.line0_y = text_view.y + pad - scroll.y;
+        }
+    }
 
     // Clicks on the text, registered before the scrollbars (which stay
     // on top). A press places the caret (Shift: extends, Alt: adds a
@@ -854,7 +867,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     try f.draw(.{ .rect = .{ .bounds = l.rect(body), .color = f.theme.colors.background } });
 
     // Only the visible lines: line i spans pad + i * line_h, scrolled.
-    const range: lines.Range = if (gap_after == null) lines.visible(scroll.y, text_view.h, pad, line_h, count) else if (count == 0) .{ .first = 0, .end = 0 } else .{
+    const range: lines.Range = if (gap_after == null and lens_lines.len == 0) lines.visible(scroll.y, text_view.h, pad, line_h, count) else if (count == 0) .{ .first = 0, .end = 0 } else .{
         .first = v.geometry.lineAt(scroll.y - pad, count),
         .end = @min(count, v.geometry.lineAt(scroll.y + text_view.h - pad, count) + 1),
     };
@@ -862,6 +875,7 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
     const top_line: u32 = @intCast(@min(range.first, std.math.maxInt(u32)));
     if (top_line != v.top_line and previewOpen(v)) f.redrawIn(0);
     v.top_line = top_line;
+    if (!v.drawing_other) v.lens_top = .{ .editor = @intFromPtr(v.editor), .rows = v.geometry.lensRows(top_line) };
     const sel = try v.editor.selectionsOf(Buffer.local);
     const b = &v.editor.buffer;
     // An editor group not active shows no caret (#188).
@@ -1226,6 +1240,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         try @import("lsp_info.zig").popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
         try @import("peek.zig").build(v, f, click_id, text_view, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h });
         if (range.end > range.first) try @import("lsp_info.zig").inlayHints(v, v.lines.start(range.first), if (range.end < count) v.lines.start(range.end) else b.len());
+        if (range.end > range.first) try code_lens.ask(v, v.lines.start(range.first), if (range.end < count) v.lines.start(range.end) else b.len());
+        try code_lens.popup(v, f, caret_rect orelse .{ .x = text_view.x, .y = text_view.y, .w = caret_w, .h = line_h }, click_id);
     }
     try scroll.bars(f, text_id, bounds, f.theme.scrollbar());
     // Where the matches are in the whole text: ticks on the right edge.
@@ -1246,6 +1262,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         }
     }
     f.endNode(); // document
+    // The code lens rows (#570), over the text.
+    try code_lens.draw(v, f, text_view, range, line0, @floatCast(text_x));
     // Each conflict's buttons on its first line (#429), over the text.
     if (block_rows.items.len > 0) try conflict_blocks.drawActions(v, f, text_view, line_h, block_rows.items);
     if (block_hunk) |hk| if (gap_after) |after| {

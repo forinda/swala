@@ -105,6 +105,9 @@
   // Language servers' inlay hints (types, parameter names), muted after
   // their line.
   "inlay_hints": true,
+  // Language servers' code lenses ("Run", "3 references") as a row of
+  // labels above their line; a press runs one.
+  "code_lens": true,
   // The diff view's layout: "unified" (changes inline), "split" (the two
   // sides beside each other) or "guided" (beside each other, a band
   // joining each change); the layout switch writes it.

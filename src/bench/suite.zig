@@ -17,7 +17,8 @@
 //!   over the text, every one moved by each character typed.
 //! - `type_1MB_lsp`: `type_1MB` with a language server (#46) taking the
 //!   edits: each frame also sends its edit (`Client.didChange`) into a
-//!   pipe nothing reads.
+//!   pipe nothing reads; and some 1,500 code lenses (#570) to follow and
+//!   draw.
 //! - `notebook_open_5k`, `notebook_save_5k` (#319): a notebook of 5,000
 //!   code cells (tiny: 50), each with a 20-line stream output, and one
 //!   16 MiB base64 image (tiny: 64 KiB), read (`Notebook.parse`, ms), then
@@ -662,6 +663,15 @@ pub const Bench = struct {
         var sink: LspSink = undefined;
         try sink.init(b.gpa, &s);
         defer sink.deinit();
+        // Code lenses (#570) as a server sends them: some 1,500, each
+        // followed through every edit and drawn when in view.
+        const lens_count = 1500;
+        const ins = try b.gpa.alloc(@import("../lenses.zig").Input, lens_count);
+        defer b.gpa.free(ins);
+        for (ins, 0..) |*in, k| in.* = .{ .line_start = k * (size / lens_count), .title = "Run test", .command = "{\"command\":\"run\"}" };
+        try s.doc.editor.lenses.set(&s.doc.editor.buffer, "bench", ins);
+        const lenses_before = s.doc.editor.lenses.of("bench").len;
+        const last_at = s.doc.editor.lenses.of("bench")[lenses_before - 1].at;
         const samples = try b.gpa.alloc(f64, b.samples);
         defer b.gpa.free(samples);
         b.begin(b.warmup + b.samples);
@@ -672,8 +682,12 @@ pub const Bench = struct {
             if (s.ui.frames_shown != before + 1) return error.NotOneFrame;
             if (i >= b.warmup) samples[i - b.warmup] = nsToMs(s.ui.last_frame.total());
         }
-        // Self-check: every edit went to the server.
+        // Self-check: every edit went to the server; the lenses followed
+        // (the last one moved by the typing) and their rows laid out.
         if (sink.doc.version != 1 + b.warmup + b.samples) return error.NotSent;
+        const kept = s.doc.editor.lenses.of("bench");
+        if (kept.len != lenses_before or kept[kept.len - 1].at <= last_at) return error.NotMoved;
+        if (s.view.geometry.lens_lines.len == 0) return error.NotDrawn;
         try b.record(name, "frame", "ms", samples);
     }
 

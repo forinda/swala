@@ -156,6 +156,7 @@ select_ui_font	fields=true terminal=false edits=false
 show_about	fields=true terminal=false edits=false
 show_accessibility_help	fields=true terminal=false edits=false
 show_change	fields=true terminal=false edits=false
+show_code_lens_actions	fields=false terminal=false edits=true
 show_hover	fields=false terminal=false edits=true
 show_plugins	fields=true terminal=true edits=false
 show_release_notes	fields=true terminal=false edits=false
