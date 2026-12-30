@@ -1521,32 +1521,16 @@ fn programFits(format: @import("lsp/download.zig").Format, program: []const u8) 
     } else true;
 }
 
-/// The old `"catalog": "zigtools"` (#263), read as the zig plugin's
-/// catalog object for one release (#611).
-// ponytail: refused from the next release (#622).
-const legacy_zigtools =
-    \\{ "ask": ["zig", "version"],
-    \\  "url": "https://releases.zigtools.org/v1/zls/select-version?zig_version=${answer}&compatibility=only-runtime",
-    \\  "build": { "url": "/${arch}-${os}/tarball", "sha256": "/${arch}-${os}/shasum", "size": "/${arch}-${os}/size", "version": "/version", "message": "/message" },
-    \\  "minisign": "RWR+9B91GBZ0zOjh6Lr17+zKf5BoSuFvrx2xSeDE57uIYvnKBGmMjOex",
-    \\  "format": "tar.xz", "program": "zls" }
-;
-
 /// A server's `catalog` (#611): the placeholder download its answer
 /// fills, or null (warned, naming what's wrong).
 fn catalogOf(a: std.mem.Allocator, path: []const u8, name: []const u8, value: std.json.Value) error{OutOfMemory}!?Download {
     const cat = @import("lsp/catalog.zig");
-    var v = value;
+    const v = value;
+    // A name (the old `"zigtools"` too, #622): what it stands for is the
+    // plugin's to write out.
     if (v == .string) {
-        if (!std.mem.eql(u8, v.string, "zigtools")) {
-            warn("{s}/plugin.json: language_servers.{s}.catalog: not a catalog object; left out", .{ path, name });
-            return null;
-        }
-        warn("{s}/plugin.json: language_servers.{s}.catalog: \"zigtools\" is the old form; write the catalog object (docs/plugins.md)", .{ path, name });
-        v = std.json.parseFromSliceLeaky(std.json.Value, a, legacy_zigtools, .{}) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => unreachable,
-        };
+        warn("{s}/plugin.json: language_servers.{s}.catalog: not a catalog object (write it out, docs/plugins.md); left out", .{ path, name });
+        return null;
     }
     const bad = "{s}/plugin.json: language_servers.{s}.catalog: {s}; left out";
     if (v != .object) {
@@ -3704,34 +3688,25 @@ test "a server's catalog (#611): one described wrong left out, what's wrong name
     }
 }
 
-test "a server's catalog (#611): the old \"zigtools\" read for a release as the zig plugin's object, warned; another name left out" {
-    if (@import("lsp/download.zig").system == null) return error.SkipZigTest;
+test "a server's catalog (#622): a name, the old \"zigtools\" too, refused: warned, left out, the server found on PATH" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const was = std.testing.log_level;
     std.testing.log_level = .err;
     defer std.testing.log_level = was;
-    const new = (try parseTest(a, zig_catalog, "zig")).?.language_servers[0].download.?;
-    const before = problems;
-    const p = (try parseTest(a,
-        \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
-        \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "zigtools" } ] } }
-    , "zig")).?;
-    try testing.expectEqual(before + 1, problems);
-    try testing.expect(std.mem.indexOf(u8, last_warning, "\"zigtools\" is the old form") != null);
-    const old = p.language_servers[0].download.?;
-    try testing.expectEqualStrings(new.catalog.?.url, old.catalog.?.url);
-    try testing.expectEqualStrings(new.catalog.?.build.size, old.catalog.?.build.size);
-    try testing.expectEqualSlices(u8, &new.catalog.?.key.id, &old.catalog.?.key.id);
-    try testing.expectEqual(new.format, old.format);
-    try testing.expectEqualStrings(new.program, old.program);
-    const q = (try parseTest(a,
-        \\{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
-        \\  "contributes": { "language_servers": [ { "name": "zls", "language": "zig", "command": ["zls"], "catalog": "elsewhere" } ] } }
-    , "zig")).?;
-    try testing.expect(q.language_servers[0].download == null);
-    try testing.expectEqualStrings("zls", q.language_servers[0].command[0]);
+    for ([_][]const u8{ "zigtools", "elsewhere" }) |name| {
+        const before = problems;
+        const text = try std.fmt.allocPrint(a,
+            \\{{ "schema": 1, "id": "zig", "name": "Zig", "version": "1.0.0", "swala": ">=0.1.0",
+            \\  "contributes": {{ "language_servers": [ {{ "name": "zls", "language": "zig", "command": ["zls"], "catalog": "{s}" }} ] }} }}
+        , .{name});
+        const p = (try parseTest(a, text, "zig")).?;
+        try testing.expectEqual(before + 1, problems);
+        try testing.expect(std.mem.indexOf(u8, last_warning, "not a catalog object") != null);
+        try testing.expect(p.language_servers[0].download == null);
+        try testing.expectEqualStrings("zls", p.language_servers[0].command[0]);
+    }
 }
 
 test "a plugin's formatters (#101): a name, languages and a command, bin/ made absolute; bad ones left out" {
