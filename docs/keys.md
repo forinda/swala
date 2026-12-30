@@ -88,6 +88,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+Alt+B` | Show or hide the secondary side bar, right of the editor (`toggle_secondary_side_bar`) |
 | `Ctrl+K O` | In the diff view: the file's text at the selected row's line (`open_file_from_diff`) |
 | `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
+| `Alt+PageDown`, `Alt+PageUp` | While a file history's revision shows, the older, newer one (`older_revision`, `newer_revision`) |
 | `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
 | `Ctrl+K V` | The shown Markdown file's preview beside it, following its scroll (`markdown_preview`) |
 | `Ctrl+Shift+V` | The shown Markdown file's preview in its place, or the text again (`markdown_preview_toggle`); the preview stays with that file: another file shown in the group is its text, and only Markdown files have a preview. The same, and the preview to the side, are buttons at the end of a Markdown file's tab strip (Markdown Preview, pressed while it shows; Open Preview to the Side) |

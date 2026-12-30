@@ -265,3 +265,94 @@ test "line history (#577): the commits that changed the selected lines, newest f
     _ = try cmd(&r, "show_line_history", "{}");
     try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "aren't committed yet") != null);
 }
+
+fn fileHistory(r: *Rig, args: []const u8) ![]const u8 {
+    _ = try cmd(r, "show_file_history", args);
+    var n: usize = 0;
+    while (r.h.view.file_history.?.job != null) : (n += 1) {
+        if (n > 20000) return error.TestTimeout;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+        try r.h.frame();
+    }
+    try r.h.frame();
+    return (try cmd(r, "file_history", "{}")).?;
+}
+
+fn compareTitle(r: *Rig) []const u8 {
+    const c = r.h.view.diff_view.compare orelse return "";
+    return c.info.title orelse "";
+}
+
+test "file history (#578): a file's commits in the palette, newest first; one opens its change, older and newer step, compared with the working file" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const got = try fileHistory(&r, "{}");
+    const bob = std.mem.indexOf(u8, got, "\"summary\":\"second\"") orelse return error.TestNoSecond;
+    const ada = std.mem.indexOf(u8, got, "\"summary\":\"first\"") orelse return error.TestNoFirst;
+    try std.testing.expect(bob < ada);
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"added\":true") != null);
+    try std.testing.expect(r.h.view.palette_open and r.h.view.palette_mode == .file_history);
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try std.testing.expect(r.h.view.diff_view.shown);
+    try std.testing.expect(std.mem.endsWith(u8, compareTitle(&r), ": second"));
+    _ = try cmd(&r, "older_revision", "{}");
+    try std.testing.expect(std.mem.endsWith(u8, compareTitle(&r), ": first"));
+    // The first commit added it: against nothing.
+    try std.testing.expectEqualStrings("", r.h.view.diff_view.compare.?.a);
+    _ = try cmd(&r, "older_revision", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "oldest") != null);
+    _ = try cmd(&r, "newer_revision", "{}");
+    try std.testing.expect(std.mem.endsWith(u8, compareTitle(&r), ": second"));
+    _ = try cmd(&r, "compare_revision_with_working", "{}");
+    try std.testing.expect(std.mem.endsWith(u8, compareTitle(&r), " and the working file"));
+    try std.testing.expectEqualStrings("one\nTWO\nthree\n", r.h.view.diff_view.compare.?.a);
+    // Closed: no revision shown.
+    r.h.view.diff_view.shown = false;
+    _ = try cmd(&r, "older_revision", "{}");
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "No revision shown") != null);
+}
+
+test "file history (#578): Restore This Revision asks first, then puts that version's text in the file as one undo step" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    _ = try fileHistory(&r, "{}");
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    _ = try cmd(&r, "older_revision", "{}");
+    _ = try cmd(&r, "restore_revision", "{}");
+    try r.h.frame();
+    try r.h.frame();
+    // Asked: nothing changed yet.
+    const b = &r.h.view.editor.buffer;
+    try std.testing.expectEqual(@as(usize, 14), b.len());
+    r.h.clickNode(.button, "Restore");
+    try r.h.frame();
+    try r.h.frame();
+    const now = try b.text.dupe(std.testing.allocator, 0, b.len());
+    defer std.testing.allocator.free(now);
+    try std.testing.expectEqualStrings("one\ntwo\nthree\n", now);
+    try r.h.view.run(.undo);
+    const back = try b.text.dupe(std.testing.allocator, 0, b.len());
+    defer std.testing.allocator.free(back);
+    try std.testing.expectEqualStrings("one\nTWO\nthree\n", back);
+}
+
+test "file history (#578): a folder's commits, one opened in Review Changes" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    const got = try fileHistory(&r, try std.fmt.bufPrint(&buf, "{{\"path\":\"{s}\"}}", .{r.root}));
+    try std.testing.expect(std.mem.indexOf(u8, got, "\"folder\":true") != null);
+    try std.testing.expectEqual(2, std.mem.count(u8, got, "\"commit\":"));
+    r.h.key(.enter, .{});
+    try r.h.frame();
+    try r.h.frame();
+    try std.testing.expect(r.h.view.review.shown and r.h.view.review.stash.?.commit);
+}

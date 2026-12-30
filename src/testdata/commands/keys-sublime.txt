@@ -1,6 +1,8 @@
 Alt+F12	peek_definition
 Alt+F3	{"select_all_matches":{}}
 Alt+F5	next_change
+Alt+PageDown	older_revision
+Alt+PageUp	newer_revision
 Backspace	{"delete":{"forward":false}}
 Ctrl+0	zoom_reset
 Ctrl+1	focus_group_1
@@ -197,10 +199,12 @@ shortcut markdown_preview_toggle	Ctrl+Shift+V
 shortcut new_file	Ctrl+N
 shortcut new_terminal	Ctrl+Shift+Grave
 shortcut new_window	Ctrl+Shift+N
+shortcut newer_revision	Alt+PageUp
 shortcut next_change	Alt+F5
 shortcut next_conflict	Ctrl+K N
 shortcut next_problem	F4
 shortcut next_tab	Ctrl+PageDown
+shortcut older_revision	Alt+PageDown
 shortcut open_file	Ctrl+O
 shortcut open_file_from_diff	Ctrl+K O
 shortcut open_find	Ctrl+F

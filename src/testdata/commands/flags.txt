@@ -51,6 +51,7 @@ command undo	fields=false terminal=false edits=true
 command unique_selections	fields=false terminal=false edits=true
 command upper_case	fields=false terminal=false edits=true
 commit	fields=true terminal=false edits=false
+compare_revision_with_working	fields=false terminal=false edits=false
 compare_with_disk	fields=false terminal=false edits=false
 continue_debugging	fields=false terminal=false edits=false
 continue_operation	fields=true terminal=false edits=false
@@ -102,8 +103,10 @@ new_folder_in_explorer	fields=true terminal=false edits=false
 new_terminal	fields=true terminal=true edits=false
 new_terminal_with_profile	fields=true terminal=true edits=false
 new_window	fields=true terminal=true edits=false
+newer_revision	fields=false terminal=false edits=false
 next_change	fields=true terminal=false edits=false
 next_tab	fields=true terminal=true edits=false
+older_revision	fields=false terminal=false edits=false
 open_changes	fields=true terminal=false edits=false
 open_diff	fields=true terminal=false edits=false
 open_file	fields=true terminal=false edits=false
@@ -143,6 +146,7 @@ rerun_failed_tests	fields=false terminal=false edits=false
 rerun_last_task	fields=false terminal=false edits=false
 rerun_last_test	fields=false terminal=false edits=false
 restart_debugging	fields=false terminal=false edits=false
+restore_revision	fields=false terminal=false edits=false
 restrict_folder	fields=true terminal=false edits=false
 retry_server_downloads	fields=true terminal=false edits=false
 reveal_in_explorer	fields=true terminal=false edits=false
@@ -167,6 +171,7 @@ show_about	fields=true terminal=false edits=false
 show_accessibility_help	fields=true terminal=false edits=false
 show_change	fields=true terminal=false edits=false
 show_code_lens_actions	fields=false terminal=false edits=true
+show_file_history	fields=true terminal=false edits=false
 show_hover	fields=false terminal=false edits=true
 show_line_history	fields=false terminal=false edits=false
 show_plugins	fields=true terminal=true edits=false

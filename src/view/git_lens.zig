@@ -133,6 +133,8 @@ pub fn press(v: *View, lens: lenses.Lens) error{OutOfMemory}!?[]const u8 {
         try out.print(a, "{s} ({d}%)", .{ sh.name, sh.percent });
     }
     v.say(.info, "{s}.", .{out.items});
+    // Who wrote what came to be: the file's history (#578).
+    try @import("file_history.zig").show(v, null);
     return null;
 }
 
