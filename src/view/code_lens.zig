@@ -127,6 +127,8 @@ fn indent(v: *View, start: usize) usize {
 
 /// Runs a lens; why not, else null.
 pub fn runRef(v: *View, ref: lenses.Ref) !?[]const u8 {
+    // Run and Debug on entry points (#571): swala's own, not a server's.
+    if (std.mem.eql(u8, v.editor.lenses.sourceOf(ref), @import("runnables.zig").source)) return @import("runnables.zig").press(v, v.editor.lenses.get(ref));
     const sv = v.servers orelse return "No language server runs this file's lenses.";
     const doc = v.document orelse return "No file shown.";
     return sv.runLens(doc, v.editor.lenses.sourceOf(ref), ref.index);
@@ -175,9 +177,10 @@ pub fn popup(v: *View, f: *zui.Ui.Frame, caret: zui.DrawList.Rect, text_id: zui.
     }
 }
 
-/// Lens `index` of line `line` (from 1), as `code_lenses` lists them;
-/// why not, else null.
-pub fn runAt(v: *View, line: usize, index: usize) !?[]const u8 {
+/// Lens `index` of line `line` (from 1), as `code_lenses` lists them,
+/// asked by `author`: a Run or Debug of swala's own (#571) only the
+/// person's; why not, else null.
+pub fn runAt(v: *View, line: usize, index: usize, author: @import("../Buffer.zig").Author) !?[]const u8 {
     const b = &v.editor.buffer;
     if (line == 0) return "No such code lens.";
     const start = b.text.lineStart(line - 1) orelse return "No such code lens.";
@@ -185,6 +188,8 @@ pub fn runAt(v: *View, line: usize, index: usize) !?[]const u8 {
     defer refs.deinit(v.editor.gpa);
     try v.editor.lenses.onLine(start, &refs, v.editor.gpa);
     if (index >= refs.items.len) return "No such code lens.";
+    if (author != @import("../Buffer.zig").local and std.mem.eql(u8, v.editor.lenses.sourceOf(refs.items[index]), @import("runnables.zig").source))
+        return "Run and Debug lenses run the project's code: only you can run them.";
     return runRef(v, refs.items[index]);
 }
 

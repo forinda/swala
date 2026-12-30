@@ -65,6 +65,7 @@ cut_file	fields=true terminal=false edits=false
 debug_evaluate	fields=false terminal=false edits=false
 delete_file	fields=true terminal=false edits=false
 edit_breakpoint_here	fields=false terminal=false edits=true
+edit_run_configuration	fields=false terminal=false edits=false
 fetch	fields=true terminal=false edits=false
 find_in_folder	fields=true terminal=false edits=false
 find_references	fields=false terminal=false edits=true
@@ -146,6 +147,8 @@ reveal_in_file_manager	fields=true terminal=false edits=false
 revert_change	fields=true terminal=false edits=false
 revert_file	fields=true terminal=false edits=false
 review_changes	fields=true terminal=false edits=false
+run_last	fields=false terminal=false edits=false
+run_without_debugging	fields=false terminal=false edits=false
 save	fields=true terminal=false edits=false
 save_all	fields=true terminal=false edits=false
 save_as	fields=true terminal=false edits=false

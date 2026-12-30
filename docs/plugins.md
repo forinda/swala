@@ -41,6 +41,11 @@ sets for now (formatters and linters come later):
         "configurations": [              // offered for the shown file's language
           { "name": "Debug the file", "request": "launch", "program": "${fileDirname}/${fileBasenameNoExtension}" } ] }
     ],
+    "runners": [
+      { "tag": "rust-main", "title": "Rust", "languages": ["rust"], // runs what runnables tag rust-main
+        "command": ["cargo", "run", "--", "${args}"],                // "${args}" alone: the arguments you gave, one each
+        "debug": { "type": "lldb-dap", "program": "${workspaceFolder}/target/debug/${workspaceFolderBasename}" } } // optional: Debug
+    ],
     "composers": [
       { "name": "agent", "title": "Agent",   // an agent for composers
         "command": ["agent-acp"],        // on PATH, or "bin/<name>"; speaks the Agent Client Protocol on stdin/stdout
@@ -75,6 +80,7 @@ sets for now (formatters and linters come later):
         "symbol": "tree_sitter_rust",           // the default: tree_sitter_<name>, - as _
         "highlights": "queries/highlights.scm", // in the plugin's folder
         "injections": "queries/injections.scm", // optional
+        "runnables": "queries/runnables.scm",   // optional: entry points to run (Run and Debug)
         "later_wins": true,                     // nvim-treesitter's queries: the last pattern wins
         "lexer": { "line_comments": ["//"], "block_comments": ["/*", "*/"], "quotes": ["\"", "'"], "numbers": true } },
       { "name": "dotenv", "file_types": [".env"], "files": [".env", ".env.*"],  // a name and a *: a prefix
@@ -252,6 +258,17 @@ bring the same type. `runtime: "node"` runs its own copy with Node.js, as a lang
 (at most 8, each a one-line `name` and `request` launch or attach; its `type` the debugger's) are offered for files of
 its `languages` after the folder's own, and run in a folder not trusted too. One not installed says its
 `install_hint`; downloading one comes later.
+
+A runner (`runners`, at most 16) runs a file's entry point: the code lenses Run and Debug above each match of its
+grammar's `runnables` query whose pattern says `(#set! tag <the runner's tag>)` (`@run` the node, its line the lens's;
+`@symbol` its name, `${symbol}`; `(#set! parent <kind>)` keeps only those whose `@run` node's parent is of that
+kind, such as `source_file` for a top-level one). Patterns are looked for at most 4 levels below the root, in the
+lines shown and around them. Its `command` is a program on PATH or `bin/<name>`, its arguments filled as launch
+configurations' are (`${file}`, `${fileDirname}`, `${workspaceFolder}`, `${symbol}`…), and an argument that is
+`${args}` alone becomes the arguments you gave it, one each. It runs in a new terminal, without a shell, in the
+folder open, and only when the folder is trusted. `debug` is a launch configuration (its `type` a debugger's) for
+Debug: its `args`, `env` and `cwd` are what Run would be given; there is no build step before it yet. swala's own Zig
+grammar has a runnables query for `main` (tag `zig-main`).
 
 A composer (`composers`, at most 8) is an agent: a program speaking the [Agent Client
 Protocol](https://agentclientprotocol.com/) on stdin and stdout, which reads, edits and runs code in your folder at

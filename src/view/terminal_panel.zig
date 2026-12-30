@@ -138,7 +138,8 @@ pub const Term = struct {
 };
 
 /// Who asked for a program in a terminal (`openRunFor`).
-pub const Owner = enum { debugger, agent };
+/// `runner`: Run on an entry point (#571).
+pub const Owner = enum { debugger, agent, runner };
 
 /// The most an agent's terminal keeps of its output (#516).
 pub const max_capture = 1 << 20;
@@ -223,7 +224,7 @@ pub const Terminals = struct {
     /// `openRunFor`), in its own arena, opened by the next build; what
     /// came of it, for `takeRun`, by who asked.
     want_run: ?struct { token: u64, owner: Owner = .debugger, profile: Profile, arena: std.heap.ArenaAllocator, capture: ?usize = null } = null,
-    ran: [2]?Ran = .{ null, null },
+    ran: [3]?Ran = .{ null, null, null },
     /// Agents' terminals' output and exits (#516), by `Capture.id`.
     captures: std.ArrayList(*Capture) = .empty,
     next_capture: u32 = 1,

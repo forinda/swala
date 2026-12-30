@@ -153,7 +153,7 @@ fn runCodeLens(v: *View, c: Call) Error!?[]const u8 {
     const line = c.args.get("line") orelse return error.BadArguments;
     const index = c.args.get("index") orelse return error.BadArguments;
     if (line != .integer or line.integer < 1 or index != .integer or index.integer < 0) return error.BadArguments;
-    const why = try code_lens.runAt(v, @intCast(line.integer), @intCast(index.integer)) orelse return null;
+    const why = try code_lens.runAt(v, @intCast(line.integer), @intCast(index.integer), c.author) orelse return null;
     return try std.fmt.allocPrint(c.arena, "{f}", .{std.json.fmt(.{ .done = false, .why = why }, .{})});
 }
 

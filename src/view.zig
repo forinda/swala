@@ -610,6 +610,8 @@ pub const View = struct {
     /// Debugging (#325): the session and the configurations offered,
     /// made on first use.
     debugging: ?*@import("view/debugging.zig").Debugging = null,
+    /// Run on entry points (#571): made on first use.
+    runs: ?*@import("view/runnables.zig").State = null,
     /// The Run and Debug view in the side bar (#326).
     debug_shown: bool = false,
     /// The view shown once this run, at the first session's start.
@@ -1785,6 +1787,10 @@ pub const View = struct {
         v.window_waits.deinit(v.editor.gpa);
         v.breakpoints.deinit();
         @import("view/debugging.zig").deinit(v);
+        if (v.runs) |s| {
+            s.deinit(v.editor.gpa);
+            v.editor.gpa.destroy(s);
+        }
         @import("view/composer.zig").deinit(v);
         @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
@@ -1856,6 +1862,7 @@ pub const View = struct {
         v.syncPreview();
         try @import("view/breakpoints.zig").syncAll(v);
         try @import("view/debugging.zig").poll(v, f);
+        @import("view/runnables.zig").poll(v);
         try @import("view/composer.zig").poll(v, f);
         try @import("view/dropping.zig").pending(v, f);
         @import("view/fetching.zig").poll(v, f);
@@ -2435,6 +2442,7 @@ test {
     _ = @import("view/tests/save_test.zig");
     _ = @import("view/tests/auto_save_test.zig");
     _ = @import("view/tests/code_lens_test.zig");
+    _ = @import("view/tests/runnables_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");

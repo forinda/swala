@@ -15,6 +15,7 @@ const Buffer = @import("../Buffer.zig");
 const bp_view = @import("../view/breakpoints.zig");
 const model = @import("../breakpoints.zig");
 const debugging = @import("../view/debugging.zig");
+const runnables = @import("../view/runnables.zig");
 const run_debug = @import("../view/run_debug.zig");
 const Session = @import("../debug/Session.zig");
 
@@ -139,6 +140,32 @@ pub const commands = [_]Spec{
         .run = spec.simple(restartDebugging),
         .keys = &.{"ctrl+shift+f5"},
         // It starts programs again: the person's, as start_debugging.
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_without_debugging",
+        .title = "Run Without Debugging",
+        .description = "Run the entry point on the caret's line, else the nearest one above it (a `main` a plugin's runner takes), in a new terminal: with the arguments, environment and folder it was run with last. A trusted folder only.",
+        .run = spec.simple(runnables.runAtCaret),
+        // It runs the project's code: the person's alone.
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "run_last",
+        .title = "Run Last",
+        .description = "Run again the entry point run last, the same way.",
+        .run = spec.simple(runnables.runLast),
+        .keys = &.{"ctrl+f5"},
+        .who = .person,
+        .redraw = true,
+    },
+    .{
+        .name = "edit_run_configuration",
+        .title = "Edit Run Configuration…",
+        .description = "Set the arguments, environment and working folder the caret's entry point (else the one run last) runs with, then run it. Kept for this run of swala: the last five.",
+        .run = spec.simple(runnables.openEdit),
         .who = .person,
         .redraw = true,
     },

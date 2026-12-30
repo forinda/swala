@@ -26,6 +26,7 @@ cut_file
 debug_evaluate
 delete_file
 edit_breakpoint_here
+edit_run_configuration
 fetch
 find_in_folder
 find_references
@@ -107,6 +108,8 @@ reveal_in_file_manager
 revert_change
 revert_file
 review_changes
+run_last
+run_without_debugging
 save
 save_all
 save_as

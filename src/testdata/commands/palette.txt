@@ -34,6 +34,7 @@ delete	Delete Left
 delete_file	Delete File
 drop_matching	Drop Selections Matching
 edit_breakpoint_here	Edit Breakpoint…
+edit_run_configuration	Edit Run Configuration…
 end_snippet	Snippet: Stop Filling In
 fetch	Git: Fetch
 find_in_folder	Find in Folder…
@@ -140,6 +141,8 @@ revert_change	Revert Change
 revert_file	Roll Back File
 review_changes	Review Changes
 rotate_selections	Rotate Selections
+run_last	Run Last
+run_without_debugging	Run Without Debugging
 save	Save
 save_all	Save All
 save_as	Save As…
