@@ -1745,10 +1745,12 @@ fn configure(s: *Servers, sv: *Server) error{OutOfMemory}!void {
 /// `v` copied into an arena of its own: written out and read back
 /// (config.zig keeps settings within `max_settings_depth`, so the writer's
 /// depth limit isn't reached).
-/// Whether a `${download:` is left in any string of `v` (#547).
+/// Whether a `${download:`, `${download.` or `${storage}` is left in
+/// any string of `v` (#547; #633 review: a var the download doesn't give,
+/// a storage folder that couldn't be made).
 fn unfilled(v: std.json.Value) bool {
     return switch (v) {
-        .string => |t| std.mem.indexOf(u8, t, "${download:") != null,
+        .string => |t| std.mem.indexOf(u8, t, "${download:") != null or std.mem.indexOf(u8, t, "${download.") != null or std.mem.indexOf(u8, t, "${storage}") != null,
         .array => |a| for (a.items) |x| {
             if (unfilled(x)) break true;
         } else false,
@@ -5676,4 +5678,25 @@ test "download vars (#633): ${download.<name>} in a server's command and setting
     try testing.expectEqualStrings("config_linux", o.get("c").?.string);
     // A name it doesn't give stays as written.
     try testing.expectEqualStrings("${download.nope}", o.get("other").?.string);
+}
+
+test "untrusted settings (#633 review): a ${download.<name>} or ${storage} left unfilled keeps the server from starting in an untrusted folder" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    for ([_][]const u8{ "{ \"home\": \"${download.config}\" }", "{ \"home\": \"${storage}/x\" }" }) |text| {
+        var r: Rig = undefined;
+        try r.init(zls_config);
+        defer r.deinit();
+        const untrusted = try std.json.parseFromSliceLeaky(std.json.Value, r.arena.allocator(), text, .{});
+        const servers = [_]@import("../config.zig").LanguageServer{
+            .{ .language = "typescript", .command = &.{ "typescript-language-server", "--stdio" }, .file_types = &.{".ts"}, .plugin = "typescript", .untrusted_settings = untrusted },
+        };
+        r.config.language_servers = &servers;
+        r.s.trusted = false;
+        _ = try r.open("a.ts", "let a = 1;\n");
+        try r.frame(0);
+        try testing.expectEqual(0, r.f.launches);
+    }
 }
