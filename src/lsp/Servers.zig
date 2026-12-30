@@ -84,6 +84,9 @@ runtimes: ?[]const u8 = null,
 /// swala's own Node build for this system (`runtime.node`; a test's
 /// own in tests): what the download bar fetches and checks.
 node_download: ?@import("download.zig").Download = runtime_.node,
+/// swala's own Java for this system (#604: `runtime.java()`, by the libc
+/// main found before `init`; a test's own in tests).
+java_download: ?@import("download.zig").Download = null,
 /// The Output panel's store (#361): each server's stderr goes to its
 /// channel (`channelOf`). The app's; none in most tests.
 output: ?*output_.Output = null,
@@ -102,6 +105,8 @@ fetcher: ?*const fn (*zui.Ui.Frame, zui.net.Request) zui.net.FetchError!u32 = nu
 schema_waits: std.ArrayList(SchemaWait) = .empty,
 /// The Node found for servers that want one, once per folder (#259).
 node: union(enum) { unknown, none, found: []u8 } = .unknown,
+/// The Java found for servers that want one, once per folder (#604).
+java: union(enum) { unknown, none, found: []u8 } = .unknown,
 /// Find references (#261): the request waiting, and the places once in.
 refs: Refs = .{},
 /// Rename (#261): the range to rename once known, then the edit.
@@ -417,12 +422,12 @@ const Entry = struct {
 pub fn init(gpa: std.mem.Allocator, config: *const Config, files: *Files, launch: Client.Launch, root: []const u8) error{OutOfMemory}!Servers {
     const owned = try gpa.dupe(u8, root);
     errdefer gpa.free(owned);
-    return .{ .gpa = gpa, .config = config, .files = files, .launch = launch, .root = owned, .root_uri = try fileUri(gpa, "/", root) };
+    return .{ .gpa = gpa, .config = config, .files = files, .launch = launch, .root = owned, .root_uri = try fileUri(gpa, "/", root), .java_download = runtime_.java() };
 }
 
 /// Asks each server to go (at most 500 ms in all), then frees all.
 pub fn deinit(s: *Servers) void {
-    s.forgetNode();
+    s.forgetRuntimes();
     const each: u32 = @intCast(500 / @max(1, s.servers.items.len));
     for (s.servers.items) |sv| {
         for (sv.docs.items) |*e| sv.client.didClose(&e.lsp) catch {};
@@ -466,7 +471,7 @@ pub fn setRoot(s: *Servers, sources: ?*zui.Sources, root: []const u8) error{OutO
     s.inlay = null;
     s.inlay_for = null;
     s.format = null;
-    s.forgetNode();
+    s.forgetRuntimes();
     s.gpa.free(s.root_uri);
     s.gpa.free(s.root);
     s.root = owned;
@@ -1043,10 +1048,65 @@ fn forgetNode(s: *Servers) void {
     s.node = .unknown;
 }
 
+/// The runtimes found forgotten: looked for again when next wanted.
+pub fn forgetRuntimes(s: *Servers) void {
+    s.forgetNode();
+    if (s.java == .found) s.gpa.free(s.java.found);
+    s.java = .unknown;
+}
+
+/// The Java that runs servers wanting one (#604): `$JAVA_HOME/bin/java`
+/// (an absolute `JAVA_HOME` in the merged environment, as trusted as its
+/// `PATH`), then `java` on the merged `PATH`, each when it's feature
+/// release `runtime.java_min` or later, else swala's own when it's
+/// there; asked once per folder.
+// ponytail: `java --version` on the frame thread, up to twice
+// (`runtime.probe_ms` each) the first time a folder wants Java, and a
+// config.json change to `env.JAVA_HOME` isn't seen until the folder or
+// its trust changes (Node's the same); the env probe's thread is the
+// upgrade.
+pub fn javaPath(s: *Servers) ?[]const u8 {
+    switch (s.java) {
+        .found => |p| return p,
+        .none => return null,
+        .unknown => {},
+    }
+    s.java = .none;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root: ?[]const u8 = if (s.root.len > 0) s.root else null;
+    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home: ?[]const u8 = home: {
+        const e = s.files.env orelse break :home null;
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        var map = e.merged(arena.allocator(), root, s.config.env) catch break :home null;
+        const h = map.get("JAVA_HOME") orelse break :home null;
+        if (!std.fs.path.isAbsolute(h)) break :home null;
+        break :home std.fmt.bufPrint(&home_buf, "{s}/bin/java", .{std.mem.trimEnd(u8, h, "/")}) catch null;
+    };
+    const path = @import("../format.zig").program(&buf, s.gpa, s.files.io, s.files.env, root, s.config.env, "java");
+    for ([_]?[]const u8{ home, path }) |c| {
+        const sys = c orelse continue;
+        if (!s.regularFile(sys)) continue;
+        const v = runtime_.javaVersion(s.gpa, s.files.io, sys);
+        if (v != null and v.? >= runtime_.java_min) {
+            s.java = .{ .found = s.gpa.dupe(u8, sys) catch return null };
+            return s.java.found;
+        }
+        log.info("{s}: Java {?d} is older than {d} or doesn't say; not used", .{ sys, v, runtime_.java_min });
+    }
+    const dir = runtime_.javaDir(&buf, s.runtimes orelse return null) catch return null;
+    var full: [std.fs.max_path_bytes]u8 = undefined;
+    const own = std.fmt.bufPrint(&full, "{s}/java", .{dir}) catch return null;
+    if (!s.regularFile(own)) return null;
+    s.java = .{ .found = s.gpa.dupe(u8, own) catch return null };
+    return s.java.found;
+}
+
 /// swala's own Node in place (#259): every server waiting for one starts.
 /// Returns whether every one of them is running.
 pub fn runtimeInstalled(s: *Servers) bool {
-    s.forgetNode();
+    s.forgetRuntimes();
     var all = true;
     for (s.servers.items) |x| if (x.wants_runtime) {
         x.wants_runtime = false;
@@ -1401,13 +1461,29 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     errdefer s.gpa.free(hint);
     const dl: ?Download = if (set.download) |d| try download.copy(s.gpa, d) else null;
     errdefer if (dl) |d| download.free(s.gpa, d);
-    sv.* = .{ .language = language, .add_on = add_on, .argv = argv, .install_hint = hint, .download = dl, .runtime = set.runtime, .init_options = init_options, .source = source, .inlay_source = inlay_source, .json_schemas = set.json_schemas, .packages_in = packages_in, .client = .init(s.gpa), .tool = .{
-        .env = vars,
-        .explicit = b.path != null,
-        .ignore_system_path = b.ignore_system_path,
-        .bundled = set.bundled,
-        .from = fromText(set.binary),
-    } };
+    sv.* = .{
+        .language = language,
+        .add_on = add_on,
+        .argv = argv,
+        .install_hint = hint,
+        .download = dl,
+        .runtime = set.runtime,
+        .init_options = init_options,
+        .source = source,
+        .inlay_source = inlay_source,
+        .json_schemas = set.json_schemas,
+        .packages_in = packages_in,
+        .client = .init(s.gpa),
+        .tool = .{
+            .env = vars,
+            .explicit = b.path != null,
+            // #604 review: a Java server's PATH program of its name (a
+            // system's wrapper) takes other arguments: never looked for.
+            .ignore_system_path = b.ignore_system_path or set.runtime == .java,
+            .bundled = set.bundled,
+            .from = fromText(set.binary),
+        },
+    };
     errdefer sv.client.deinit();
     sv.client.schemas = set.json_schemas;
     if (!s.trusted and set.untrusted_settings != null and set.command.len > 0) sv.untrusted = try s.gpa.dupe(u8, set.command[0]);
@@ -1546,6 +1622,7 @@ fn start(s: *Servers, sv: *Server) void {
     // Only when the copy is what runs: `tool_path.resolve` prefers a
     // binary.path, then a program of its name on PATH.
     sv.tool.node = null;
+    sv.tool.java = null;
     // #359: its own copy runs, but a package it brings isn't there (put
     // in before it brought one): offered again, as a whole.
     // #547: in an untrusted folder its settings point at a package it
@@ -1581,7 +1658,28 @@ fn start(s: *Servers, sv: *Server) void {
             }
         }
     };
-    if (sv.runtime != null and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
+    // #604: Java's servers: the copy always (PATH's program of its name
+    // takes other options), run by the system's Java or swala's own.
+    if (sv.runtime == .java and sv.tool.bundled and !sv.tool.explicit and !s.regularFile(sv.argv[0])) {
+        // #604 review: its copy not downloaded yet; never PATH's program.
+        if (sv.download != null) {
+            log.info("{s}: not downloaded; its plugin can download it", .{sv.argv[0]});
+            sv.wants_download = true;
+        }
+        sv.gave_up = true;
+        return;
+    } else if (sv.runtime == .java and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0])) {
+        if (s.javaPath()) |j| sv.tool.java = j else if (s.java_download != null and s.runtimes != null) {
+            log.info("{s}: no Java {d} or later to run it; swala can download one", .{ sv.argv[0], runtime_.java_min });
+            sv.wants_runtime = true;
+            sv.gave_up = true;
+            return;
+        } else {
+            s.notice = .{ .severity = .info, .text = s.say("{s} needs Java {d} or later. Install it, or set JAVA_HOME to one.", .{ std.fs.path.basename(sv.argv[0]), runtime_.java_min }) };
+            sv.gave_up = true;
+            return;
+        }
+    } else if (sv.runtime == .node and sv.tool.bundled and !sv.tool.explicit and std.fs.path.isAbsolute(sv.argv[0]) and s.regularFile(sv.argv[0]) and !s.onPath(sv)) {
         if (s.nodePath()) |n| sv.tool.node = n else if (s.node_download != null and s.runtimes != null and !runtime_.nodeRunsHere(s.files.io)) {
             // swala's Node is glibc's: on another libc, the system's.
             s.notice = .{ .severity = .info, .text = s.say("{s} needs Node.js {s} or later. Install it: swala's own build doesn't run on this system.", .{ std.fs.path.basename(sv.argv[0]), runtime_.min_text }) };
@@ -4622,6 +4720,117 @@ test "node runtime (#259): a plugin's own copy with no Node to run it is offered
     try testing.expectEqual(1, r.f.launches);
     try testing.expect(r.s.offer() == null);
     try testing.expect(std.mem.endsWith(u8, sv.tool.node.?, "/bin/node"));
+}
+
+fn fakeJava(dir: std.Io.Dir, sub: []const u8, feature: []const u8) !void {
+    try dir.createDirPath(testing.io, sub);
+    var p: [256]u8 = undefined;
+    var t: [256]u8 = undefined;
+    try dir.writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&p, "{s}/java", .{sub}), .data = try std.fmt.bufPrint(&t, "#!/bin/sh\necho 'openjdk {s}.0.5 2024-10-15 LTS'\n", .{feature}), .flags = .{ .permissions = .executable_file } });
+}
+
+test "java runtime (#604): PATH's Java 17 passed over, swala's own wanted; once in place it runs the copy, never PATH's program of its name" {
+    if (builtin.os.tag != .linux or runtime_.java() == null) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "jv/bin");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "jv/bin/jdtls", .data = "jar", .flags = .{ .permissions = .executable_file } });
+    try fakeJava(r.tmp.dir, "sys", "17");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "sys/jdtls", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", try std.fmt.allocPrint(a, "{s}/sys", .{root}));
+    r.s.files.env = &env;
+    defer r.s.files.env = null;
+    const cmd = try a.alloc([]const u8, 3);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/jv/bin/jdtls", .{root});
+    cmd[1] = "-jar";
+    cmd[2] = "${package}/launcher.jar";
+    const servers = [_]@import("../config.zig").LanguageServer{.{ .language = "java", .command = cmd, .file_types = &.{".java"}, .plugin = "java", .runtime = .java }};
+    r.config.language_servers = &servers;
+    r.s.runtimes = try std.fmt.allocPrint(a, "{s}/runtimes", .{root});
+    _ = try r.open("A.java", "class A {}\n");
+    try r.frame(0);
+    const sv = r.s.offer().?;
+    try testing.expect(sv.wants_runtime);
+    try testing.expectEqual(0, r.f.launches);
+    // swala's own in place, as the download bar installs it.
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try fakeJava(r.tmp.dir, try runtime_.javaDir(&dir_buf, "runtimes"), "21");
+    try testing.expect(r.s.runtimeInstalled());
+    try r.frame(0);
+    try testing.expectEqual(1, r.f.launches);
+    try testing.expect(r.s.offer() == null);
+    try testing.expect(std.mem.endsWith(u8, sv.tool.java.?, try std.fmt.allocPrint(a, "/runtimes/java-{s}/java", .{runtime_.java_version})));
+    try testing.expect(sv.tool.node == null);
+}
+
+test "java runtime (#604 review): its copy not downloaded yet, a program of its name on PATH isn't run with the JVM's arguments; the download offered" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "sys");
+    try r.tmp.dir.writeFile(testing.io, .{ .sub_path = "sys/jdtls", .data = "#!/bin/sh\n", .flags = .{ .permissions = .executable_file } });
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", try std.fmt.allocPrint(a, "{s}/sys", .{root}));
+    r.s.files.env = &env;
+    defer r.s.files.env = null;
+    const cmd = try a.alloc([]const u8, 3);
+    cmd[0] = try std.fmt.allocPrint(a, "{s}/jv/bin/jdtls", .{root});
+    cmd[1] = "-jar";
+    cmd[2] = "${package}/launcher.jar";
+    const hash: [32]u8 = @splat(1);
+    const servers = [_]@import("../config.zig").LanguageServer{.{ .language = "java", .command = cmd, .file_types = &.{".java"}, .plugin = "java", .runtime = .java, .download = .{ .url = "https://e.org/j.tar.gz", .sha256 = hash, .size = 1, .format = .tar_gz, .program = "launcher.jar", .whole = true } }};
+    r.config.language_servers = &servers;
+    _ = try r.open("A.java", "class A {}\n");
+    try r.frame(0);
+    try testing.expectEqual(0, r.f.launches);
+    try testing.expect(r.s.offer().?.wants_download);
+}
+
+test "java runtime (#604): JAVA_HOME's Java first when new enough, then PATH's; a relative JAVA_HOME ignored" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    try fakeJava(r.tmp.dir, "home21/bin", "21");
+    try fakeJava(r.tmp.dir, "sys", "25");
+    var env: env_probe.Env = .{ .gpa = testing.allocator, .process = .init(testing.allocator) };
+    defer env.deinit();
+    try env.process.put("PATH", try std.fmt.allocPrint(a, "{s}/sys", .{root}));
+    try env.process.put("JAVA_HOME", try std.fmt.allocPrint(a, "{s}/home21", .{root}));
+    r.s.files.env = &env;
+    defer r.s.files.env = null;
+    try testing.expect(std.mem.endsWith(u8, r.s.javaPath().?, "/home21/bin/java"));
+    r.s.forgetRuntimes();
+    try env.process.put("JAVA_HOME", "home21");
+    try testing.expect(std.mem.endsWith(u8, r.s.javaPath().?, "/sys/java"));
+    r.s.forgetRuntimes();
+    // JAVA_HOME's too old: PATH's.
+    try fakeJava(r.tmp.dir, "home17/bin", "17");
+    try env.process.put("JAVA_HOME", try std.fmt.allocPrint(a, "{s}/home17", .{root}));
+    try testing.expect(std.mem.endsWith(u8, r.s.javaPath().?, "/sys/java"));
 }
 
 test "node runtime (#298 review): a server of the same name on PATH, or a binary.path, runs without Node; none offered" {

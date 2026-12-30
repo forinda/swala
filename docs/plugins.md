@@ -178,6 +178,24 @@ nodejs.org, checked against its SHA-256) into `~/.local/share/swala/runtimes/`, 
 found on `PATH` runs as it is. swala's Node.js is nodejs.org's glibc build: on a musl system such as Alpine it isn't
 offered, and swala says to install Node.js 22.22.2 or later yourself. `node --version` is given 2 seconds.
 
+A Java or Kotlin server says `"runtime": "java"`. Its `command` is the JVM's command line, `${runtime}` first in place
+of the program, and its `download` is unpacked whole (`"unpack": "all"`); `${package}` in its arguments is that
+unpacked package's folder:
+
+```json
+"runtime": "java",
+"command": ["${runtime}", "-Xmx1G", "-jar", "${package}/plugins/launcher.jar"]
+```
+
+swala runs it with `$JAVA_HOME/bin/java` when `JAVA_HOME` is an absolute path, else the `java` on `PATH`, each when
+`java --version` says feature release 21 or later (given 2 seconds; Java 8 has no `--version` and is passed over).
+Both come from the same environment as `PATH`, the folder's `env` only once it's trusted. When there's neither, swala
+downloads its own Java (Eclipse Temurin's 21 JRE, about 52 MB, pinned with its SHA-256; Alpine's build on musl) into
+`~/.local/share/swala/runtimes/java-<version>/`, by itself as a server's download, shared by every plugin. A program of
+the server's name on `PATH` isn't used: a system's wrapper takes other arguments. A debugger or composer can't say
+`"runtime": "java"`. A `binary.path` for such a server names the server's own program (its command's first word), not
+a Java: to pick the Java, set `JAVA_HOME`.
+
 Instead of `download`, a server can describe a `catalog` that swala asks which build fits when it's offered. The zig
 plugin's, for ZLS, picks the build that matches the Zig on `PATH`:
 

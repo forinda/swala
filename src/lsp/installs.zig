@@ -7,7 +7,7 @@
 //!
 //! ```
 //! <home>/current                 "6.1.0-3f0c2a91b7de\n"
-//! <home>/6.1.0-3f0c2a91b7de/     a version: <program>, pkg/, with/<package>/
+//! <home>/6.1.0-3f0c2a91b7de/     a version: <program>, <program>.pkg/, <program>.with/<package>/
 //! <home>/<version>/.in-use-<pid> a swala running it
 //! <home>/.partial-<pid>-<version>/  a download under way
 //! ```
