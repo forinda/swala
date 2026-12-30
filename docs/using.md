@@ -174,6 +174,17 @@ text, and a file over 16 MiB isn't searched. Source Control lists conflicted fil
 with how many conflicts are left in it on disk; one opened shows its conflicts (not its diff), and once none are
 left its row offers Mark resolved, which stages it as `git add` does.
 
+## Blame
+
+The commit that last changed the caret's line shows muted at the line's end: its author, how long ago and its
+subject ("Ada, 3 days ago · Fix the parser"), or "You · Not committed yet" for a line you've changed since HEAD
+(typed, saved or not). It hides while you type and comes back a moment after. The status bar names it too (author
+and when); pointing at it shows the commit's message, author, date and id, and pressing it opens a menu: Open Commit
+(Review Changes of that commit against its parent) and Copy ID. swala blames the file itself from HEAD, as
+`git blame` does, on a thread of its own (it's read again when the window gets the focus back and after a commit);
+renames aren't followed, a binary file isn't blamed, and nor is a file over 16 MiB. The `inline_blame` setting turns
+it off, and Git: Toggle Inline Blame (`toggle_inline_blame`) does for this run. Agents read it with `blame`.
+
 ## Selection commands
 
 Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression

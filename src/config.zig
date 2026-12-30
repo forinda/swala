@@ -85,6 +85,9 @@ pub const Options = struct {
     /// Code lenses (#570): language servers' labels above lines ("Run",
     /// "3 references") that run a command when pressed.
     code_lens: bool = true,
+    /// The commit that last changed the caret's line at its end and in
+    /// the status bar (#575).
+    inline_blame: bool = true,
     /// Run File saves the file first (#572, `run.save_first`).
     run_save_first: bool = true,
     /// The diff view's layout (`diff.layout`, #418).
@@ -181,6 +184,8 @@ pub const Options = struct {
             o.conceal = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "inlay_hints")) {
             o.inlay_hints = if (value == .bool) value.bool else return error.BadValue;
+        } else if (std.mem.eql(u8, name, "inline_blame")) {
+            o.inline_blame = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "code_lens")) {
             o.code_lens = if (value == .bool) value.bool else return error.BadValue;
         } else if (std.mem.eql(u8, name, "run.save_first")) {
@@ -746,7 +751,7 @@ pub const Config = struct {
                 if (c.options.set(key, v)) {
                     c.from.line_height = c.kind;
                 } else |_| log.warn("{s}: line_height: not a number from 1 to {d}; left out", .{ file, Options.max_line_height });
-            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "code_lens") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "release_notes.show_on_update") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
+            } else if (std.mem.eql(u8, key, "tab_width") or std.mem.eql(u8, key, "line_numbers") or std.mem.eql(u8, key, "hot_exit") or std.mem.eql(u8, key, "vim_mode") or std.mem.eql(u8, key, "completion") or std.mem.eql(u8, key, "conceal") or std.mem.eql(u8, key, "inlay_hints") or std.mem.eql(u8, key, "code_lens") or std.mem.eql(u8, key, "inline_blame") or std.mem.eql(u8, key, "diff.layout") or std.mem.eql(u8, key, "panel.position") or std.mem.eql(u8, key, "git.autofetch") or std.mem.eql(u8, key, "explorer.git_status") or std.mem.eql(u8, key, "release_notes.show_on_update") or std.mem.eql(u8, key, "font_size") or std.mem.eql(u8, key, "window_zoom")) {
                 if (c.options.set(key, v)) {
                     if (key[0] == 't') c.from.tab_width = c.kind else if (key[0] == 'l') c.from.line_numbers = c.kind else if (key[0] == 'f') c.from.font_size = c.kind else if (key[0] == 'd') c.from.diff_layout = c.kind else if (key[0] == 'p') c.from.panel_position = c.kind else if (key[0] == 'r') c.from.release_notes_show_on_update = c.kind;
                 } else |_| log.warn("{s}: {s}: {s}; left out", .{ file, key, switch (key[0]) {
@@ -1807,7 +1812,7 @@ pub fn languageIn(types: []const FileType, path: []const u8) ?*const languages.L
 }
 
 /// Every setting's key, as config.json writes it.
-pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "code_lens", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "run.save_first", "save.auto", "save.auto_delay_ms", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "runners", "linters", "file_types", "language_servers", "plugins", "env" };
+pub const settings = [_][]const u8{ "font", "font_size", "ui_font", "ui_font_size", "terminal.font", "terminal.font_size", "terminal.line_height", "terminal.profiles", "terminal.default_profile", "window_zoom", "line_height", "theme", "theme_high_contrast", "keymap_preset", "pipe", "icon_set", "tab_width", "line_numbers", "hot_exit", "vim_mode", "completion", "conceal", "inlay_hints", "code_lens", "inline_blame", "diff.layout", "panel.position", "layout.views", "git.autofetch", "explorer.git_status", "release_notes.show_on_update", "run.save_first", "save.auto", "save.auto_delay_ms", "activity_bar", "status_bar", "menu_bar", "tabs", "layout.title_buttons", "layout.customize_button", "editor.title_actions", "explorer.header_tools", "scm.counts", "languages", "formatters", "runners", "linters", "file_types", "language_servers", "plugins", "env" };
 
 /// A folder settings are read from (`layers.zig`).
 const env_probe = @import("env_probe.zig");

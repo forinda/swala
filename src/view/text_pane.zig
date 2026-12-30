@@ -1123,12 +1123,12 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
         // do: a tick when diagnostics want one. On right-to-left lines
         // past `max_laid` with no window laid out they go by logical
         // column, as selections do.
+        const line_end_x = if (laid) |ll| text_x + ll.x0 + ll.run.width else text_x + @as(f32, @floatFromInt(part.colOf(end))) * digit;
+        // Where the line's end is known: read whole, or laid out to it.
+        const end_known = whole or if (laid) |ll| ll.ends else false;
+        var hint_x = line_end_x + 2 * digit;
+        var hint_cols: usize = 0;
         if (decorated) {
-            const line_end_x = if (laid) |ll| text_x + ll.x0 + ll.run.width else text_x + @as(f32, @floatFromInt(part.colOf(end))) * digit;
-            // Where the line's end is known: read whole, or laid out to it.
-            const end_known = whole or if (laid) |ll| ll.ends else false;
-            var hint_x = line_end_x + 2 * digit;
-            var hint_cols: usize = 0;
             var it = v.editor.decorations.in(start, end);
             while (it.next()) |d| {
                 const color = toneColor(f.theme.*, d.tone);
@@ -1158,11 +1158,19 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
                 const shown_text = hover.cutText(caret_notes, 160);
                 const r = try f.textRun(v.faces, shown_text, size, .ltr);
                 try zui.text.run.drawSpan(&f.list, f.arena, r, hint_x, baseline, f.theme.colors.text_muted, text_view.x, right);
+                hint_x += r.width + 2 * digit;
                 hint_cols += lines.columns(shown_text) + 2;
             }
-            // The scroll range reaches what's drawn after the line.
-            if (laid == null and whole and hint_cols > 0) v.widest = @max(v.widest, part.colOf(end) + 2 + hint_cols);
         }
+        // Inline blame (#575): the caret's line's commit, muted, last.
+        if (end_known and caret >= start and caret <= end and !v.drawing_other) if (try @import("blaming.zig").inlineText(v, f, caret)) |whole_text| {
+            const t = hover.cutText(whole_text, 160);
+            const r = try f.textRun(v.faces, t, size, .ltr);
+            try zui.text.run.drawSpan(&f.list, f.arena, r, hint_x, baseline, f.theme.colors.text_muted, text_view.x, right);
+            hint_cols += lines.columns(t) + 2;
+        };
+        // The scroll range reaches what's drawn after the line.
+        if (laid == null and whole and hint_cols > 0) v.widest = @max(v.widest, part.colOf(end) + 2 + hint_cols);
         if (f.focused) for (0..sel.list.items.len) |k| {
             const head = sel.caret(b, k);
             // A caret where a cut row ends is drawn on the next row.

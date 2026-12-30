@@ -612,6 +612,8 @@ pub const View = struct {
     debugging: ?*@import("view/debugging.zig").Debugging = null,
     /// Run on entry points (#571): made on first use.
     runs: ?*@import("view/runnables.zig").State = null,
+    /// The shown file's blame (#575), made on first use.
+    blame: ?*@import("view/blaming.zig").State = null,
     /// The Run and Debug view in the side bar (#326).
     debug_shown: bool = false,
     /// The view shown once this run, at the first session's start.
@@ -1791,6 +1793,10 @@ pub const View = struct {
             s.deinit(v.editor.gpa);
             v.editor.gpa.destroy(s);
         }
+        if (v.blame) |s| {
+            s.deinit(v.editor.gpa);
+            v.editor.gpa.destroy(s);
+        }
         @import("view/composer.zig").deinit(v);
         @import("view/piping.zig").deinit(v);
         v.code_colors.deinit(v.editor.gpa);
@@ -2012,12 +2018,15 @@ pub const View = struct {
             v.review.stale = true;
             v.diff_view.staged = null;
             v.git_marks.stale();
+            @import("view/blaming.zig").stale(v);
             try v.explorer.refresh(v.editor.gpa, if (v.project.background) |bg| bg.io else null, v.project.root);
             // Files come or gone outside swala, told to the servers (#262).
             try @import("view/lsp_info.zig").focusBack(v);
         }
         // Open files changed on disk (#567).
         try @import("view/disk_watch.zig").frame(v, f, f.focused and !v.was_focused);
+        // The shown file's blame (#575).
+        try @import("view/blaming.zig").frame(v, f);
         // Files saving by themselves (#637), before `was_focused` moves.
         try @import("view/auto_save.zig").frame(v, f);
         // Away: the files as they are, for the focus back to compare.
@@ -2448,6 +2457,7 @@ test {
     _ = @import("view/tests/run_file_test.zig");
     _ = @import("view/tests/test_runs_test.zig");
     _ = @import("view/tests/tasks_test.zig");
+    _ = @import("view/tests/blame_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");

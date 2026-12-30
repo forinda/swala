@@ -386,6 +386,7 @@ fn finish(v: *View, repo: *Repo) !void {
     const short = object.hex(res.oid)[0..7];
     if (s.amend) return v.say(.info, "Amended {s} on {s}: {s}", .{ short, res.branch(), subject });
     v.say(.info, "Committed {s} on {s}: {s}", .{ short, res.branch(), subject });
+    @import("blaming.zig").stale(v);
 }
 
 fn changed(v: *View) void {

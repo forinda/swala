@@ -205,6 +205,7 @@ toggle_debug_console	fields=true terminal=true edits=false
 toggle_editor_title_actions	fields=true terminal=true edits=false
 toggle_explorer	fields=true terminal=false edits=false
 toggle_explorer_tools	fields=true terminal=true edits=false
+toggle_inline_blame	fields=false terminal=false edits=false
 toggle_maximized_panel	fields=true terminal=true edits=false
 toggle_menu_bar	fields=true terminal=true edits=false
 toggle_outline	fields=true terminal=false edits=false

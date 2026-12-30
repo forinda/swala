@@ -208,6 +208,7 @@ toggle_debug_console	Toggle Debug Console
 toggle_editor_title_actions	Toggle Editor Title Actions
 toggle_explorer	Toggle Explorer
 toggle_explorer_tools	Toggle Explorer Header Tools
+toggle_inline_blame	Git: Toggle Inline Blame
 toggle_line_comment	Toggle Line Comment
 toggle_maximized_panel	Toggle Maximized Panel
 toggle_menu_bar	Toggle Menu Bar

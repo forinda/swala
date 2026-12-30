@@ -3482,6 +3482,7 @@ test {
     _ = @import("snippet_session.zig");
     _ = @import("menu_bar.zig");
     _ = @import("git/object.zig");
+    _ = @import("git/blame.zig");
     _ = @import("git/delta.zig");
     _ = @import("git/pack.zig");
     _ = @import("git/write.zig");
