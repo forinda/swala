@@ -187,11 +187,48 @@ pub fn gunzipAtMost(gpa: std.mem.Allocator, gz: []const u8, limit: usize) Error!
     return out;
 }
 
+/// A PAX extended header's data at most (#633: JDT LS's and
+/// kotlin-server's tars carry them).
+pub const max_pax = 64 << 10;
+
+/// What a PAX extended header (`x`) says of the entry after it: its
+/// `path` and `size`; other keys (times, owners) passed over.
+const Pax = struct { path: ?[]const u8 = null, size: ?u64 = null };
+
+/// `data`'s records, `<length> <key>=<value>\n`, the length counting the
+/// whole record: one that doesn't read is malformed. `path` points into
+/// `data`.
+fn paxRead(data: []const u8) Error!Pax {
+    var out: Pax = .{};
+    var at: usize = 0;
+    while (at < data.len) {
+        const sp = std.mem.indexOfScalarPos(u8, data, at, ' ') orelse return error.Malformed;
+        if (sp == at or sp - at > 6) return error.Malformed;
+        const len = std.fmt.parseUnsigned(usize, data[at..sp], 10) catch return error.Malformed;
+        if (len < sp - at + 3 or len > data.len - at) return error.Malformed;
+        const rec = data[sp + 1 .. at + len];
+        at += len;
+        if (rec[rec.len - 1] != '\n') return error.Malformed;
+        const eq = std.mem.indexOfScalar(u8, rec, '=') orelse return error.Malformed;
+        const key = rec[0..eq];
+        const value = rec[eq + 1 .. rec.len - 1];
+        if (std.mem.eql(u8, key, "path")) {
+            if (value.len == 0 or value.len > max_path or std.mem.indexOfScalar(u8, value, 0) != null) return error.Malformed;
+            out.path = value;
+        } else if (std.mem.eql(u8, key, "size")) {
+            for (value) |c| if (!std.ascii.isDigit(c)) return error.Malformed;
+            out.size = std.fmt.parseUnsigned(u64, value, 10) catch return error.Malformed;
+        }
+    }
+    return out;
+}
+
 /// The tar's entries, checked; `top` the folder they're all under.
 fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8, limits: Limits, names: *std.ArrayList([]u8)) Error![]Entry {
     var out: std.ArrayList(Entry) = .empty;
     errdefer out.deinit(gpa);
     var long: ?[]const u8 = null;
+    var pax_size: ?u64 = null;
     var at: usize = 0;
     var total: u64 = 0;
     while (true) {
@@ -201,7 +238,11 @@ fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8, limits: Lim
         // Two zero blocks end it; one is enough to stop.
         if (std.mem.allEqual(u8, h, 0)) break;
         if (!checksumOk(h)) return error.Malformed;
-        const size = try octal(h[124..136]);
+        const extended = switch (h[156]) {
+            'x', 'g', 'L' => true,
+            else => false,
+        };
+        const size = if (!extended and pax_size != null) pax_size.? else try octal(h[124..136]);
         if (size > limits.unpacked) return error.TooLarge;
         const padded = std.mem.alignForward(u64, size, 512);
         if (padded > tar.len - at) return error.Truncated;
@@ -213,6 +254,18 @@ fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8, limits: Lim
             long = std.mem.sliceTo(data, 0);
             continue;
         }
+        if (kind == 'g') { // PAX global: nothing an entry needs
+            if (size > max_pax) return error.Malformed;
+            continue;
+        }
+        if (kind == 'x') { // PAX extended: the next entry's path and size
+            if (long != null or pax_size != null or size > max_pax) return error.Malformed;
+            const pax = try paxRead(data);
+            long = pax.path;
+            pax_size = pax.size;
+            continue;
+        }
+        pax_size = null;
         const name = long orelse try headerName(gpa, h, names);
         long = null;
         const entry_kind: @FieldType(Entry, "kind") = switch (kind) {
@@ -227,7 +280,7 @@ fn parse(gpa: std.mem.Allocator, tar: []const u8, top: *?[]const u8, limits: Lim
         const mode = try octal(h[100..108]);
         try out.append(gpa, .{ .path = try checked(name), .kind = entry_kind, .data = data, .executable = mode & 0o111 != 0 });
     }
-    if (long != null) return error.Malformed;
+    if (long != null or pax_size != null) return error.Malformed;
     try settleTop(&out, top, limits.flat);
     return out.toOwnedSlice(gpa);
 }
@@ -1012,6 +1065,7 @@ pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: 
     }
     var long_buf: [max_path + 1]u8 = undefined;
     var long: ?[]const u8 = null;
+    var pax_size: ?u64 = null;
     var count: usize = 0;
     var total: u64 = 0;
     // The one folder every entry is under, worked out as they come.
@@ -1023,10 +1077,14 @@ pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: 
         r.readSliceAll(&h) catch |e| return streamError(e, &dec);
         if (std.mem.allEqual(u8, &h, 0)) break;
         if (!checksumOk(&h)) return error.Malformed;
-        const size = try octal(h[124..136]);
+        const kind = h[156];
+        const extended = switch (kind) {
+            'x', 'g', 'L' => true,
+            else => false,
+        };
+        const size = if (!extended and pax_size != null) pax_size.? else try octal(h[124..136]);
         if (size > limits.unpacked) return error.TooLarge;
         const pad = std.mem.alignForward(u64, size, 512) - size;
-        const kind = h[156];
         if (kind == 'L') { // GNU long name: the next entry's
             if (long != null or size > max_path + 1) return error.Malformed;
             r.readSliceAll(long_buf[0..@intCast(size)]) catch |e| return streamError(e, &dec);
@@ -1034,6 +1092,25 @@ pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: 
             long = std.mem.sliceTo(long_buf[0..@intCast(size)], 0);
             continue;
         }
+        if (kind == 'g' or kind == 'x') {
+            // PAX: a global header passed over; an extended one the next
+            // entry's path and size (read into the write buffer, unused
+            // between entries).
+            if (size > max_pax or (kind == 'x' and (long != null or pax_size != null))) return error.Malformed;
+            const data = write_buf[0..@intCast(size)];
+            r.readSliceAll(data) catch |e| return streamError(e, &dec);
+            r.discardAll64(pad) catch |e| return streamError(e, &dec);
+            if (kind == 'x') {
+                const pax = try paxRead(data);
+                if (pax.path) |path| {
+                    @memcpy(long_buf[0..path.len], path);
+                    long = long_buf[0..path.len];
+                }
+                pax_size = pax.size;
+            }
+            continue;
+        }
+        pax_size = null;
         const name = long orelse try headerName(gpa, &h, &names);
         long = null;
         const entry_kind: enum { file, dir } = switch (kind) {
@@ -1082,7 +1159,7 @@ pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: 
         }
         r.discardAll64(pad) catch |e| return streamError(e, &dec);
     }
-    if (long != null) return error.Malformed;
+    if (long != null or pax_size != null) return error.Malformed;
     if (count == 0) return error.Malformed;
     // The gzip stream read to its end: one cut short isn't taken. What
     // tar pads after its end (a record's zeros) is passed over, within
@@ -1183,4 +1260,72 @@ test "stream (#633): a tar.gz unpacked as it's read, its one top folder named; f
         var r: std.Io.Reader = .fixed(flat[0..n]);
         if (unpackTarGz(gpa, io, &r, d, server_limits, .{}, &top_buf)) |_| return error.TestUnexpectedResult else |_| {}
     }
+}
+
+/// A PAX record: `<length> <key>=<value>\n`, its length counting itself.
+fn paxRecord(comptime key: []const u8, comptime value: []const u8) []const u8 {
+    const body = " " ++ key ++ "=" ++ value ++ "\n";
+    comptime var n = body.len + 1;
+    inline while (std.fmt.comptimePrint("{d}", .{n}).len + body.len != n) n += 1;
+    return std.fmt.comptimePrint("{d}", .{n}) ++ body;
+}
+
+test "pax (#633): extended headers' path and size taken, other keys and global headers passed over, bad records refused; read whole and as a stream" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const long = "kotlin-server/plugins/plugins/plugins/plugins/plugins/plugins/plugins/plugins/plugins/plugins/plugins/plugins/plugins/plugins/a-name-past-a-hundred-bytes.jar";
+    const good = [_]TestEntry{
+        .{ .name = "pax_global_header", .kind = 'g', .data = comptime paxRecord("comment", "abc") },
+        .{ .name = "PaxHeaders/x", .kind = 'x', .data = comptime (paxRecord("mtime", "1700000000.5") ++ paxRecord("uid", "0")) },
+        .{ .name = "kotlin-server/bin/intellij-server", .data = "#!", .mode = 0o755 },
+        .{ .name = "PaxHeaders/y", .kind = 'x', .data = comptime paxRecord("path", long) },
+        .{ .name = "kotlin-server/truncated-name", .data = "jar" },
+    };
+    const gz = try testArchive(gpa, &good);
+    defer gpa.free(gz);
+    var a = try readWith(gpa, gz, server_limits);
+    defer a.deinit(gpa);
+    try testing.expectEqualStrings("kotlin-server", a.top);
+    try testing.expectEqual(2, a.entries.len);
+    try testing.expectEqualStrings(long["kotlin-server/".len..], a.entries[1].path);
+    try testing.expectEqualStrings("jar", a.entries[1].data);
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var top_buf: [64]u8 = undefined;
+    {
+        var r: std.Io.Reader = .fixed(gz);
+        try testing.expectEqualStrings("kotlin-server", (try unpackTarGz(gpa, io, &r, tmp.dir, server_limits, .{}, &top_buf)).?);
+        var buf: [8]u8 = undefined;
+        try testing.expectEqualStrings("jar", try tmp.dir.readFile(io, long, &buf));
+    }
+    const bad = [_][]const u8{
+        "8 path=a\n", // its length says 8, it's 9
+        "10 path=a", // no newline
+        "x path=a\n",
+        "10 patha\n\n", // no =
+        comptime paxRecord("path", "../escape"),
+        comptime paxRecord("size", "nope"),
+    };
+    for (bad, 0..) |rec, i| {
+        const tgz = try testArchive(gpa, &.{ .{ .name = "x", .kind = 'x', .data = rec }, .{ .name = "t/a", .data = "1" } });
+        defer gpa.free(tgz);
+        try testing.expect(if (readWith(gpa, tgz, server_limits)) |got| blk: {
+            var g = got;
+            g.deinit(gpa);
+            break :blk false;
+        } else |_| true);
+        var name_buf: [8]u8 = undefined;
+        var d = try tmp.dir.createDirPathOpen(io, try std.fmt.bufPrint(&name_buf, "b{d}", .{i}), .{});
+        defer d.close(io);
+        var r: std.Io.Reader = .fixed(tgz);
+        try testing.expect(if (unpackTarGz(gpa, io, &r, d, server_limits, .{}, &top_buf)) |_| false else |_| true);
+    }
+    // A size the extended header gives is the entry's.
+    const sized = try testArchive(gpa, &.{ .{ .name = "x", .kind = 'x', .data = comptime paxRecord("size", "3") }, .{ .name = "t/a", .data = "abc" } });
+    defer gpa.free(sized);
+    var s = try readWith(gpa, sized, server_limits);
+    defer s.deinit(gpa);
+    try testing.expectEqualStrings("abc", s.entries[0].data);
 }

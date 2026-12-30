@@ -391,8 +391,13 @@ fn putTreeFrom(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const
         if (program.len > 0) {
             var f = d.openFile(io, program, .{}) catch return error.NotInArchive;
             defer f.close(io);
-            if ((try f.stat(io)).kind != .file) return error.NotInArchive;
-            try f.setPermissions(io, .executable_file);
+            const st = try f.stat(io);
+            if (st.kind != .file) return error.NotInArchive;
+            // Executable as unpacked (umask applied) when it wasn't: its
+            // read bits copied to execute, write bits left alone. A chmod
+            // takes no umask, so `.executable_file` would make it 0777.
+            const mode = st.permissions.toMode();
+            if (mode & 0o111 == 0) try f.setPermissions(io, .fromMode(mode | (mode & 0o444) >> 2));
         }
     }
     dir.deleteTree(io, old) catch {};
@@ -876,6 +881,9 @@ test "download (#633): a whole tar.gz installed from its file as it's read, memo
     try std.testing.expectEqualStrings("#!/bin/sh", try tmp.dir.readFile(io, "kt", &buf));
     try std.testing.expectEqual(3 << 20, (try tmp.dir.statFile(io, "kt.pkg/lib/big.jar", .{})).size);
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, ".kt.download", .{}));
+    // Executable, as unpacked under the umask: never 0777 (a chmod takes no umask).
+    const st = try tmp.dir.statFile(io, "kt.pkg/kotlin-lsp.sh", .{});
+    try std.testing.expect(st.permissions.toMode() & 0o111 != 0 and st.permissions.toMode() & 0o002 == 0);
     // Another file under its name: refused, nothing put in place.
     var tmp2 = std.testing.tmpDir(.{});
     defer tmp2.cleanup();
