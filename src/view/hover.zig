@@ -60,10 +60,11 @@ pub const Card = struct {
             const ticks = @max(3, @import("../lsp/Client.zig").longestTicks(text) + 1);
             var b: std.ArrayList(u8) = .empty;
             try b.appendNTimes(f.arena, '`', ticks);
-            try b.print(f.arena, "\n{s}\n", .{text});
+            // `text`: no language's colors (#631).
+            try b.print(f.arena, "text\n{s}\n", .{text});
             try b.appendNTimes(f.arena, '`', ticks);
             break :blk b.items;
-        } else text;
+        } else try unglue(f.arena, text);
         const blocks = try md.parse(f.arena, source);
         // Code in its language's colors (#401), a fence naming none in
         // the file's.
@@ -442,4 +443,125 @@ pub fn dropPreviewFiles(v: *View) void {
         if (v.servers) |sv| sv.forget(&o.doc);
         fs.close(o);
     }
+}
+
+/// A hover's Markdown with a fence glued to the end of a line put on a
+/// line of its own (#631), when a closing fence follows. tsserver reads
+/// a line starting with `@` inside a JSDoc `@example` (a decorator) as a
+/// new tag, and typescript-language-server writes the example's first
+/// part after its tag: `*@example* — ```ts`, the code's next lines as
+/// `*@Service*` then `()`. Inside a fence put right, those tag lines read
+/// back as written. Otherwise the text as it was.
+// ponytail: the indentation tsserver took off the code after such a tag
+// can't be had back.
+pub fn unglue(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    if (std.mem.indexOf(u8, text, "```") == null and std.mem.indexOf(u8, text, "~~~") == null) return text;
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |l| try lines.append(a, std.mem.trimEnd(u8, l, "\r"));
+    var out: std.ArrayList(u8) = .empty;
+    var fence: ?struct { char: u8, len: usize, glued: bool, fresh: bool } = null;
+    var changed = false;
+    var started = false;
+    var i: usize = 0;
+    while (i < lines.items.len) : (i += 1) {
+        const line = lines.items[i];
+        const t = std.mem.trim(u8, line, " \t");
+        if (fence) |*fc| {
+            if (closes(t, fc.char, fc.len)) {
+                fence = null;
+            } else if (fc.glued) {
+                if (t.len == 0 and fc.fresh) continue;
+                fc.fresh = false;
+                if (tagLine(t)) |tag| {
+                    try newline(a, &out, &started);
+                    try out.print(a, "@{s}", .{tag.name});
+                    if (tag.rest.len > 0) {
+                        try out.print(a, " {s}", .{tag.rest});
+                    } else if (i + 1 < lines.items.len and std.mem.startsWith(u8, std.mem.trimStart(u8, lines.items[i + 1], " \t"), "(")) {
+                        i += 1;
+                        try out.appendSlice(a, std.mem.trim(u8, lines.items[i], " \t"));
+                    }
+                    continue;
+                }
+            }
+        } else if (t.len >= 3 and (t[0] == '`' or t[0] == '~') and runOf(t, t[0]) >= 3) {
+            fence = .{ .char = t[0], .len = runOf(t, t[0]), .glued = false, .fresh = false };
+        } else if (gluedAt(t)) |g| if (closedAfter(lines.items[i + 1 ..], g.char, g.len)) {
+            var head = std.mem.trimEnd(u8, t[0..g.at], " \t");
+            if (std.mem.endsWith(u8, head, "\u{2014}")) head = std.mem.trimEnd(u8, head[0 .. head.len - "\u{2014}".len], " \t");
+            try newline(a, &out, &started);
+            try out.print(a, "{s}\n{s}", .{ head, t[g.at..] });
+            fence = .{ .char = g.char, .len = g.len, .glued = true, .fresh = true };
+            changed = true;
+            continue;
+        };
+        try newline(a, &out, &started);
+        try out.appendSlice(a, line);
+    }
+    return if (changed) out.items else text;
+}
+
+/// A line break before each line but the first.
+fn newline(a: std.mem.Allocator, out: *std.ArrayList(u8), started: *bool) !void {
+    if (started.*) try out.append(a, '\n');
+    started.* = true;
+}
+
+fn runOf(t: []const u8, c: u8) usize {
+    var n: usize = 0;
+    while (n < t.len and t[n] == c) n += 1;
+    return n;
+}
+
+fn closes(t: []const u8, c: u8, len: usize) bool {
+    const n = runOf(t, c);
+    return n >= len and n == t.len;
+}
+
+fn closedAfter(rest: []const []const u8, c: u8, len: usize) bool {
+    for (rest) |l| if (closes(std.mem.trim(u8, l, " \t"), c, len)) return true;
+    return false;
+}
+
+/// A fence opener ending `t` after a space: where it starts.
+fn gluedAt(t: []const u8) ?struct { at: usize, char: u8, len: usize } {
+    var k = t.len;
+    while (k > 0 and (std.ascii.isAlphanumeric(t[k - 1]) or std.mem.indexOfScalar(u8, "_+#.,-", t[k - 1]) != null)) k -= 1;
+    if (k == 0 or (t[k - 1] != '`' and t[k - 1] != '~')) return null;
+    const c = t[k - 1];
+    var start = k;
+    while (start > 0 and t[start - 1] == c) start -= 1;
+    if (k - start < 3 or start == 0 or (t[start - 1] != ' ' and t[start - 1] != '\t')) return null;
+    return .{ .at = start, .char = c, .len = k - start };
+}
+
+/// typescript-language-server's tag line: `*@name*`, `*@name* — rest`.
+fn tagLine(t: []const u8) ?struct { name: []const u8, rest: []const u8 } {
+    if (!std.mem.startsWith(u8, t, "*@")) return null;
+    const end = std.mem.indexOfScalarPos(u8, t, 2, '*') orelse return null;
+    const name = t[2..end];
+    if (name.len == 0) return null;
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '$') return null;
+    var rest = std.mem.trim(u8, t[end + 1 ..], " \t");
+    if (std.mem.startsWith(u8, rest, "\u{2014}")) rest = std.mem.trimStart(u8, rest["\u{2014}".len..], " \t");
+    return .{ .name = name, .rest = rest };
+}
+
+test "unglue (#631): typescript-language-server's @example split at a decorator reads as one code block" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ts = "\n```typescript\nconst AI_PROVIDER: any\n```\nDI token.\n\n*@example* — ```ts  \n\n*@Service*  \n()\nexport class S {\n*@Inject* — (AI) x\n}\n```";
+    try std.testing.expectEqualStrings("\n```typescript\nconst AI_PROVIDER: any\n```\nDI token.\n\n*@example*\n```ts\n@Service()\nexport class S {\n@Inject (AI) x\n}\n```", try unglue(a, ts));
+    const blocks = try md.parse(a, try unglue(a, ts));
+    try std.testing.expectEqual(.code, blocks[blocks.len - 1].kind);
+    try std.testing.expectEqualStrings("ts", blocks[blocks.len - 1].lang);
+    // No closing fence after it, a fence's own line, prose: as written.
+    for ([_][]const u8{
+        "Use ``` to fence code.",
+        "Write a ```ts block like so.",
+        "```\nfoo ```js\n```",
+        "*@returns* — the `x`",
+    }) |kept| try std.testing.expectEqualStrings(kept, try unglue(a, kept));
 }

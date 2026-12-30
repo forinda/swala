@@ -48,6 +48,18 @@ pub const Colors = struct {
     language: ?*const languages.Language = null,
 };
 
+/// The language a code block is colored in: its fence's, else the
+/// file's (`fallback`) when it names none or only rustdoc's attributes
+/// (rust-analyzer's docs: ```` ```no_run ````, #631); a name swala has no
+/// language for (`text`, `console`) stays plain.
+pub fn codeLanguage(lang: []const u8, fallback: ?*const languages.Language) ?*const languages.Language {
+    if (lang.len == 0) return fallback;
+    const rustdoc = [_][]const u8{ "ignore", "no_run", "should_panic", "compile_fail", "test_harness", "standalone_crate" };
+    for (rustdoc) |r| if (std.mem.eql(u8, lang, r)) return fallback;
+    if (std.mem.startsWith(u8, lang, "edition20")) return fallback;
+    return languages.byName(lang);
+}
+
 /// Code blocks' spans by their text and language, so a card or README
 /// shown frame after frame is parsed once; dropped when the theme's
 /// styles change (`Set.generation`). Past `max`, the first `max` stay
@@ -160,7 +172,7 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
             .code => blk: {
                 const code = std.mem.trimEnd(u8, b.body.text, "\n");
                 const cs = opts.colors orelse break :blk .{ code, &[_]ws.RichSpan{} };
-                const l = if (b.lang.len > 0) languages.byName(b.lang) else cs.language;
+                const l = codeLanguage(b.lang, cs.language);
                 break :blk .{ code, try codeSpans(cs.gpa, cs.set, cs.cache, l, code) };
             },
             else => .{ b.body.text, try spansOf(f, b.body, b.kind == .heading) },
@@ -262,4 +274,15 @@ test "codeSpans (#481 review): past the cache's size the first blocks stay cache
     set.restyle();
     _ = try codeSpans(gpa, &set, &cache, zig, "const x0 = 1;");
     try std.testing.expectEqual(1, cache.entries.items.len);
+}
+
+test "codeLanguage (#631): the fence's language; none or rustdoc's attributes the file's; text plain" {
+    const zig = languages.byName("zig");
+    const json = languages.byName("json");
+    try std.testing.expectEqual(json, codeLanguage("json", zig));
+    try std.testing.expectEqual(zig, codeLanguage("", zig));
+    try std.testing.expectEqual(zig, codeLanguage("no_run", zig));
+    try std.testing.expectEqual(zig, codeLanguage("edition2021", zig));
+    try std.testing.expectEqual(null, codeLanguage("text", zig));
+    try std.testing.expectEqual(null, codeLanguage("console", zig));
 }

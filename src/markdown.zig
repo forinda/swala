@@ -86,11 +86,14 @@ pub fn parse(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const 
         const line = unquote(lines.items[i], &q);
         if (p.fence) |*fc| {
             const t = std.mem.trimStart(u8, line, " ");
-            if (q == fc.quote and isFence(t, fc.char, fc.len)) {
+            if (q == fc.quote and leading(line) < 4 and isFence(t, fc.char, fc.len)) {
                 try p.endFence();
             } else {
                 if (fc.body.items.len > 0) try fc.body.append(a, '\n');
-                try fc.body.appendSlice(a, line);
+                // The opener's indentation taken off each line (CommonMark 4.5).
+                var k: usize = 0;
+                while (k < fc.indent and k < line.len and line[k] == ' ') k += 1;
+                try fc.body.appendSlice(a, line[k..]);
             }
             continue;
         }
@@ -102,10 +105,34 @@ pub fn parse(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const 
             try p.flush();
             continue;
         }
+        // Indented code (CommonMark 4.4; gopls writes Go's doc code so):
+        // not inside a paragraph, nor after a list item, whose lines
+        // continue it.
+        // ponytail: a list item's own indented code reads as its text;
+        // item content indentation when a server writes such.
+        if (indent >= 4 and p.para == null and (p.blocks.items.len == 0 or p.blocks.items[p.blocks.items.len - 1].kind != .item)) {
+            var body: std.ArrayList(u8) = .empty;
+            var end = i;
+            var j = i;
+            while (j < lines.items.len) : (j += 1) {
+                var qj: u8 = 0;
+                const lj = unquote(lines.items[j], &qj);
+                const blank = std.mem.trim(u8, lj, " \t").len == 0;
+                if (qj != q or (!blank and leading(lj) < 4)) break;
+                if (!blank) end = j;
+            }
+            for (lines.items[i .. end + 1], 0..) |raw, k| {
+                var qk: u8 = 0;
+                if (k > 0) try body.append(a, '\n');
+                try body.appendSlice(a, dropColumns(unquote(raw, &qk), 4));
+            }
+            try p.add(.{ .kind = .code, .line = n, .quote = q, .body = .{ .text = body.items } });
+            i = end;
+            continue;
+        }
         if (fenceOpen(t)) |f| {
             try p.flush();
-            const info = std.mem.trim(u8, t[f.len..], " \t");
-            p.fence = .{ .char = f.char, .len = f.len, .line = n, .quote = q, .lang = info[0 .. std.mem.indexOfAny(u8, info, " \t") orelse info.len] };
+            p.fence = .{ .char = f.char, .len = f.len, .line = n, .quote = q, .indent = indent, .lang = langOf(t[f.len..]) };
             continue;
         }
         if (atx(t)) |h| {
@@ -162,14 +189,16 @@ pub fn parse(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const 
             continue;
         };
         if (p.para) |*para| {
-            try para.append(a, ' ');
-            try para.appendSlice(a, t);
+            try para.append(a, if (p.broke) '\n' else ' ');
         } else {
             p.para = .empty;
-            try p.para.?.appendSlice(a, t);
             p.para_kind = .paragraph;
             p.para_line = n;
         }
+        // A hard break (CommonMark 6.7): two spaces, or a backslash.
+        const slashes = t.len - std.mem.trimEnd(u8, t, "\\").len;
+        p.broke = slashes % 2 == 1 or std.mem.endsWith(u8, line, "  ");
+        try p.para.?.appendSlice(a, if (slashes % 2 == 1) t[0 .. t.len - 1] else t);
     }
     try p.flush();
     if (p.fence != null) try p.endFence();
@@ -184,7 +213,9 @@ const Parser = struct {
     para_line: u32 = 0,
     open_quote: u8 = 0,
     item: struct { level: u8 = 0, marker: []const u8 = "", task: ?bool = null } = .{},
-    fence: ?struct { char: u8, len: usize, line: u32, quote: u8, lang: []const u8, body: std.ArrayList(u8) = .empty } = null,
+    fence: ?struct { char: u8, len: usize, line: u32, quote: u8, indent: usize = 0, lang: []const u8, body: std.ArrayList(u8) = .empty } = null,
+    /// The paragraph's last line ended in a hard break.
+    broke: bool = false,
 
     fn add(p: *Parser, b: Block) !void {
         if (p.blocks.items.len < max_blocks) try p.blocks.append(p.a, b);
@@ -193,6 +224,7 @@ const Parser = struct {
     fn flush(p: *Parser) !void {
         const para = p.para orelse return;
         p.para = null;
+        p.broke = false;
         var b: Block = .{ .kind = p.para_kind, .line = p.para_line, .quote = p.open_quote, .body = try inlineOf(p.a, para.items) };
         if (p.para_kind == .item) {
             b.level = p.item.level;
@@ -230,6 +262,47 @@ fn leading(line: []const u8) usize {
         else => break,
     };
     return n;
+}
+
+/// `line` less its first `cols` columns of indentation, a tab to the
+/// next multiple of 4.
+fn dropColumns(line: []const u8, cols: usize) []const u8 {
+    var col: usize = 0;
+    var k: usize = 0;
+    while (k < line.len and col < cols) : (k += 1) switch (line[k]) {
+        ' ' => col += 1,
+        '\t' => col = (col / 4 + 1) * 4,
+        else => break,
+    };
+    return line[k..];
+}
+
+/// A fence's language from its info string: the first word, cut at a
+/// `,` (rustdoc's `rust,ignore`), `{.python}` read too.
+fn langOf(info_raw: []const u8) []const u8 {
+    var info = std.mem.trim(u8, info_raw, " \t");
+    if (info.len > 0 and info[0] == '{') info = std.mem.trimStart(u8, info[1..], " .");
+    return info[0 .. std.mem.indexOfAny(u8, info, " \t,}") orelse info.len];
+}
+
+/// An HTML entity at the start of `s` (CommonMark 6.2): the named ones
+/// servers write, `&#123;`, `&#x1F;`; a code point that can't be one is
+/// U+FFFD.
+fn entity(s: []const u8) ?struct { cp: u21, len: usize } {
+    const end = std.mem.indexOfScalar(u8, s[0..@min(s.len, 12)], ';') orelse return null;
+    const name = s[1..end];
+    const named = [_]struct { []const u8, u21 }{
+        .{ "nbsp", 0xA0 }, .{ "lt", '<' },    .{ "gt", '>' },       .{ "amp", '&' },      .{ "quot", '"' },
+        .{ "apos", '\'' }, .{ "copy", 0xA9 }, .{ "mdash", 0x2014 }, .{ "ndash", 0x2013 }, .{ "hellip", 0x2026 },
+    };
+    for (named) |e| if (std.mem.eql(u8, name, e[0])) return .{ .cp = e[1], .len = end + 1 };
+    if (name.len < 2 or name[0] != '#') return null;
+    const hex = name[1] == 'x' or name[1] == 'X';
+    const digits = name[if (hex) 2 else 1..];
+    if (digits.len == 0 or digits.len > (if (hex) @as(usize, 6) else 7)) return null;
+    const v = std.fmt.parseInt(u32, digits, if (hex) 16 else 10) catch return null;
+    const ok = v != 0 and v <= 0x10FFFF and !(v >= 0xD800 and v <= 0xDFFF);
+    return .{ .cp = if (ok) @intCast(v) else 0xFFFD, .len = end + 1 };
 }
 
 fn fenceOpen(t: []const u8) ?struct { char: u8, len: usize } {
@@ -452,6 +525,13 @@ const Writer = struct {
         var i: usize = 0;
         while (i < s.len) {
             const c = s[i];
+            if (c == '&') if (entity(s[i..])) |e| {
+                var buf: [4]u8 = undefined;
+                const len = std.unicode.utf8Encode(e.cp, &buf) catch unreachable;
+                try w.emit(buf[0..len], style, url);
+                i += e.len;
+                continue;
+            };
             if (c == '\\' and i + 1 < s.len and std.ascii.isPrint(s[i + 1]) and !std.ascii.isAlphanumeric(s[i + 1]) and s[i + 1] != ' ') {
                 try w.emit(s[i + 1 .. i + 2], style, url);
                 i += 2;
@@ -523,7 +603,7 @@ const Writer = struct {
                 continue;
             }
             // Up to the next character that may start something.
-            const next = std.mem.indexOfAnyPos(u8, s, i + 1, "\\`![<~*_") orelse s.len;
+            const next = std.mem.indexOfAnyPos(u8, s, i + 1, "\\`![<~*_&") orelse s.len;
             try w.emit(s[i..next], style, url);
             i = next;
         }
@@ -739,4 +819,61 @@ test "markdown (#379 review): unmatched openers don't make a paragraph quadratic
             return error.TestTooSlow;
         }
     }
+}
+
+test "code blocks as language servers write them (#631): info strings cut at `,` and `{.lang}`, indented code, a fence's indentation off its lines" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const doc = try parse(arena.allocator(),
+        \\```rust,ignore
+        \\let x = 1;
+        \\```
+        \\
+        \\``` {.python}
+        \\x = 1
+        \\```
+        \\
+        \\  ```zig
+        \\  const a = 1;
+        \\      indented();
+        \\  ```
+        \\
+        \\Go's code comes indented:
+        \\
+        \\
+    ++ "\tfmt.Println(x)\n\tif x {\n\t\ty()\n\t}\n" ++
+        \\
+        \\after
+        \\
+        \\    ```
+        \\    not a fence
+    );
+    try testing.expectEqual(7, doc.len);
+    try testing.expectEqualStrings("rust", doc[0].lang);
+    try testing.expectEqualStrings("python", doc[1].lang);
+    try testing.expectEqualStrings("zig", doc[2].lang);
+    try testing.expectEqualStrings("const a = 1;\n    indented();", doc[2].body.text);
+    try testing.expectEqual(.paragraph, doc[3].kind);
+    try testing.expectEqual(.code, doc[4].kind);
+    try testing.expectEqualStrings("", doc[4].lang);
+    try testing.expectEqualStrings("fmt.Println(x)\nif x {\n\ty()\n}", doc[4].body.text);
+    try testing.expectEqualStrings("after", doc[5].body.text);
+    try testing.expectEqual(.code, doc[6].kind);
+    try testing.expectEqualStrings("```\nnot a fence", doc[6].body.text);
+}
+
+test "an indented line after a list item continues it, not code (#631)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const doc = try parse(arena.allocator(), "- item\n    more of it\n\nend");
+    try testing.expectEqual(2, doc.len);
+    try testing.expectEqualStrings("item more of it", doc[0].body.text);
+}
+
+test "hard line breaks and entities (#631): two spaces or a backslash end a line; &nbsp; &lt; &#39; &#x1F600; decoded, a bad one kept" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const doc = try parse(arena.allocator(), "*@param* x  \nthe value\\\nnext\nsame line  \n\n&nbsp;&nbsp;a &lt;T&gt; &amp; &quot;q&quot; it&#39;s &#x1F600; &#0; &bogus; & `&lt;`");
+    try testing.expectEqualStrings("@param x\nthe value\nnext same line", doc[0].body.text);
+    try testing.expectEqualStrings("\u{a0}\u{a0}a <T> & \"q\" it's \u{1F600} \u{FFFD} &bogus; & &lt;", doc[1].body.text);
 }
