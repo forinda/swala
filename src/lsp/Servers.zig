@@ -104,6 +104,10 @@ schema_cache: ?[]const u8 = null,
 /// swala's installed folders a `file:` schema may be in besides the
 /// folder (#505: the plugins' folders).
 schema_share: []const []const u8 = &.{},
+/// `${storage}`'s parent (#633): `<state>/swala/storage`; a plugin
+/// server's own folder is `<storage>/<plugin>/<hash of the folder>`.
+/// Set by main; null: `${storage}` left as it is.
+storage: ?[]const u8 = null,
 /// How a schema is fetched (#505): the frame's `fetch`; a test's own.
 fetcher: ?*const fn (*zui.Ui.Frame, zui.net.Request) zui.net.FetchError!u32 = null,
 /// Schemas being fetched for servers (#505), answered when they come.
@@ -1452,7 +1456,7 @@ pub fn addOnsFor(config: *const Config, o: *const Files.Open, buf: *[max_beside]
         if (n == buf.len) break;
         if (!takes(ls, o)) continue;
         const command = ls.command orelse continue;
-        buf[n] = .{ .language = ls.language, .command = command, .settings = ls.settings, .bundled = command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .add_on = ls.add_on_name, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
+        buf[n] = .{ .language = ls.language, .command = command, .settings = ls.settings, .bundled = command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .add_on = ls.add_on_name, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings, .plugin = ls.plugin };
         n += 1;
     }
     return buf[0..n];
@@ -1511,6 +1515,54 @@ fn serverOf(s: *Servers, set: Set) error{OutOfMemory}!?*Server {
     return sv;
 }
 
+/// `${storage}` for `set` (#633): its plugin's folder for this
+/// project, made; null without a plugin or `storage`, or when it
+/// can't be made (warned).
+fn storageOf(s: *Servers, buf: []u8, set: Set) ?[]const u8 {
+    const base = s.storage orelse return null;
+    const id = set.plugin orelse return null;
+    // Only for a server that names it: no folder made for the rest.
+    const named = for (0..set.argvLen()) |i| {
+        if (std.mem.indexOf(u8, set.arg(i), "${storage}") != null) break true;
+    } else names(set.settings) or names(set.untrusted_settings);
+    if (!named) return null;
+    const path = std.fmt.bufPrint(buf, "{s}/{s}/{x:0>16}", .{ base, id, std.hash.Wyhash.hash(0, s.root) }) catch return null;
+    std.Io.Dir.cwd().createDirPath(s.files.io, path) catch |e| {
+        log.warn("{s}: its storage folder {s} can't be made: {t}", .{ set.language, path, e });
+        return null;
+    };
+    return path;
+}
+
+/// Whether a string in `v` holds `${storage}`.
+fn names(v: ?std.json.Value) bool {
+    return switch (v orelse return false) {
+        .string => |t| std.mem.indexOf(u8, t, "${storage}") != null,
+        .array => |arr| for (arr.items) |x| {
+            if (names(x)) break true;
+        } else false,
+        .object => |o| for (o.values()) |x| {
+            if (names(x)) break true;
+        } else false,
+        else => false,
+    };
+}
+
+/// Each `${storage}` in `v`'s strings replaced by `path`.
+fn fillStorage(a: std.mem.Allocator, v: *std.json.Value, path: []const u8) error{OutOfMemory}!void {
+    switch (v.*) {
+        .string => |t| if (std.mem.indexOf(u8, t, "${storage}") != null) {
+            v.* = .{ .string = try std.mem.replaceOwned(u8, a, t, "${storage}", path) };
+        },
+        .array => |*arr| for (arr.items) |*x| try fillStorage(a, x, path),
+        .object => |*o| {
+            var it = o.iterator();
+            while (it.next()) |e| try fillStorage(a, e.value_ptr, path);
+        },
+        else => {},
+    }
+}
+
 fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
     try s.servers.ensureUnusedCapacity(s.gpa, 1);
     const sv = try s.gpa.create(Server);
@@ -1530,8 +1582,11 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         for (argv[0..n]) |a| s.gpa.free(a);
         s.gpa.free(argv);
     }
+    // #633: `${storage}` a plugin server's folder for this project.
+    var store_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const store = s.storageOf(&store_buf, set);
     for (argv, 0..) |*a, i| {
-        a.* = try s.gpa.dupe(u8, set.arg(i));
+        a.* = if (store) |st| try std.mem.replaceOwned(u8, s.gpa, set.arg(i), "${storage}", st) else try s.gpa.dupe(u8, set.arg(i));
         n += 1;
     }
     const b = set.binary orelse Binary{};
@@ -1552,6 +1607,7 @@ fn newServer(s: *Servers, set: Set) error{OutOfMemory}!*Server {
         if (o.value != .object) o.value = .{ .object = .empty };
         try o.value.object.put(o.arena.allocator(), "handledSchemaProtocols", .{ .array = .init(o.arena.allocator()) });
     }
+    if (init_options) |*o| if (store) |st| try fillStorage(o.arena.allocator(), &o.value, st);
     // #359: `${download:<name>}` the folder of a package the download
     // brings, beside the program it puts in place: the command's, never
     // `binary.path`'s (#379 review: the packages stay where it put them).
@@ -2839,6 +2895,8 @@ pub const Set = struct {
     json_schemas: bool = false,
     /// Laid over `settings` in an untrusted folder (#547).
     untrusted_settings: ?std.json.Value = null,
+    /// The plugin it comes from, for `${storage}` (#633).
+    plugin: ?[]const u8 = null,
 
     /// The program and its arguments: `binary.path` in the command's
     /// first place, `binary.args` in the rest's.
@@ -2919,10 +2977,10 @@ pub fn setFor(config: *const Config, o: *const Files.Open) ?Set {
 /// The server `ls` sets, as `setFor` starts it.
 fn setOf(ls: @import("../config.zig").LanguageServer) ?Set {
     {
-        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
+        const b = ls.binary orelse return .{ .language = ls.language, .command = ls.command orelse return null, .settings = ls.settings, .bundled = ls.plugin != null and std.fs.path.isAbsolute(ls.command.?[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings, .plugin = ls.plugin };
         // A binary alone: its path.
         const command = ls.command orelse if (b.path != null) &.{} else return null;
-        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings };
+        return .{ .language = ls.language, .command = command, .settings = ls.settings, .binary = b, .bundled = ls.plugin != null and command.len > 0 and std.fs.path.isAbsolute(command[0]), .install_hint = ls.install_hint, .download = ls.download, .runtime = ls.runtime, .json_schemas = ls.json_schemas, .untrusted_settings = ls.untrusted_settings, .plugin = ls.plugin };
     }
 }
 
@@ -5534,4 +5592,35 @@ test "code lens (#570): a server's death clears its lenses; a closed file's go w
     try r.s.askCodeLens(&o.doc); // the new one asked
     try r.frame(0);
     try testing.expectEqual(2, r.count("textDocument/codeLens"));
+}
+
+test "storage (#633): ${storage} in a plugin server's command and settings, a folder of its own per plugin and project, made when it starts" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try r.tmp.dir.realPathFile(testing.io, ".", &buf)];
+    const a = r.arena.allocator();
+    const cmd = try a.alloc([]const u8, 3);
+    cmd[0] = "jdtls";
+    cmd[1] = "-data";
+    cmd[2] = "${storage}/ws";
+    const settings = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"index\": [\"${storage}\"]}", .{});
+    const servers = [_]@import("../config.zig").LanguageServer{.{ .language = "java", .command = cmd, .file_types = &.{".java"}, .plugin = "java-kotlin", .settings = settings }};
+    r.config.language_servers = &servers;
+    r.s.storage = try std.fmt.allocPrint(a, "{s}/state/storage", .{root});
+    _ = try r.open("A.java", "class A {}\n");
+    try r.frame(0);
+    var sv: ?*Server = null;
+    for (r.s.servers.items) |x| if (std.mem.eql(u8, x.language, "java")) {
+        sv = x;
+    };
+    const want = try std.fmt.allocPrint(a, "{s}/state/storage/java-kotlin/{x:0>16}", .{ root, std.hash.Wyhash.hash(0, r.s.root) });
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/ws", .{want}), sv.?.argv[2]);
+    try testing.expectEqualStrings(want, sv.?.init_options.?.value.object.get("index").?.array.items[0].string);
+    try testing.expectEqual(.directory, (try std.Io.Dir.cwd().statFile(testing.io, want, .{})).kind);
 }

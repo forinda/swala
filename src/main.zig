@@ -546,6 +546,10 @@ pub fn main(init: std.process.Init) !u8 {
     var schema_cache_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (startup.cacheDir(&schema_cache_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |c|
         servers.schema_cache = std.fmt.bufPrint(schema_cache_buf[c.len..], "{s}/schemas", .{c}) catch null;
+    // #633: `${storage}`, a plugin server's own folder per project.
+    var storage_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (@import("syntax/crash.zig").stateDir(&storage_buf, env.get("XDG_STATE_HOME"), env.get("HOME"))) |st|
+        servers.storage = std.fmt.bufPrint(storage_buf[st.len..], "{s}/storage", .{st}) catch null;
     var share_arena: std.heap.ArenaAllocator = .init(gpa);
     defer share_arena.deinit();
     {

@@ -250,7 +250,7 @@ pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
     var sum: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &sum, .{});
     if (!std.mem.eql(u8, &sum, &dl.sha256)) return error.Checksum;
-    if (dl.whole) return installWhole(gpa, io, bin, name, dl.program, bytes, dl.skip_links);
+    if (dl.whole) return installWhole(gpa, io, bin, name, dl, bytes);
     const program = try unpack(gpa, bytes, dl.format, dl.program);
     defer gpa.free(program);
     var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
@@ -263,10 +263,11 @@ pub fn installFrom(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
 
 /// `"unpack": "all"`: the package in `bin/<name>.pkg/`, then `bin/<name>`
 /// a link to its program there (relative, so the folder can move).
-fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, program: []const u8, gz: []const u8, skip_links: bool) !void {
+fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download, bytes: []const u8) !void {
+    const program = dl.program;
     var pkg_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
     const pkg = try std.fmt.bufPrint(&pkg_buf, "{s}.pkg", .{name});
-    try putTree(gpa, io, bin, pkg, gz, program, skip_links);
+    try putTree(gpa, io, bin, pkg, bytes, dl.format, program, dl.skip_links);
     var target_buf: [std.fs.max_path_bytes]u8 = undefined;
     const target = try std.fmt.bufPrint(&target_buf, "{s}/{s}", .{ pkg, program });
     var new_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
@@ -281,10 +282,11 @@ fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []con
 /// `.<sub>.new`, then renamed over the one there (moved aside first, and
 /// deleted). `program`, when given, must be a file in it, and is made
 /// executable. Paths and sizes as `plugin_archive.server_limits` allow.
-fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, gz: []const u8, program: []const u8, skip_links: bool) !void {
+fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, bytes: []const u8, format: Format, program: []const u8, skip_links: bool) !void {
     var limits = archive.server_limits;
     limits.skip_links = skip_links;
-    var a = try archive.readWith(gpa, gz, limits);
+    // #633: a zip read whole too (kotlin-lsp's).
+    var a = if (format == .zip) try archive.readZip(gpa, bytes, limits) else try archive.readWith(gpa, bytes, limits);
     defer a.deinit(gpa);
     if (program.len > 0) for (a.entries) |e| {
         if (e.kind == .file and std.mem.eql(u8, e.path, program)) break;
@@ -327,7 +329,7 @@ pub fn installPackage(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, serve
     try bin.createDirPath(io, with);
     var d = try bin.openDir(io, with, .{});
     defer d.close(io);
-    try putTree(gpa, io, d, pkg.name, bytes, "", false);
+    try putTree(gpa, io, d, pkg.name, bytes, .tar_gz, "", false);
 }
 
 /// `${download:<name>}` in `v`'s strings (a server's settings) made the
@@ -389,64 +391,9 @@ const local_sig = 0x04034b50;
 
 /// The entry named `want` in a zip, read from its central directory.
 fn unzipOne(gpa: std.mem.Allocator, zip: []const u8, want: []const u8) Error![]u8 {
-    if (zip.len < 22) return error.Truncated;
-    // The end of central directory record: within the last 64 KiB + 22
-    // (its comment at most 65535 bytes).
-    const lowest = zip.len -| (22 + 0xffff);
-    var e = zip.len - 22;
-    const eocd = while (true) : (e -= 1) {
-        if (le32(zip[e..]) == eocd_sig and e + 22 + le16(zip[e + 20 ..]) == zip.len) break e;
-        if (e == lowest) return error.Malformed;
-    };
-    const count = le16(zip[eocd + 10 ..]);
-    const cd_size = le32(zip[eocd + 12 ..]);
-    const cd_at = le32(zip[eocd + 16 ..]);
-    if (count == 0xffff or cd_size == 0xffffffff or cd_at == 0xffffffff) return error.Unsupported; // ZIP64
-    if (count > archive.max_entries * 16) return error.TooLarge;
-    if (@as(u64, cd_at) + cd_size > eocd) return error.Malformed;
-    var at: usize = cd_at;
-    for (0..count) |_| {
-        if (at + 46 > eocd) return error.Truncated;
-        const c = zip[at..];
-        if (le32(c) != central_sig) return error.Malformed;
-        const flags = le16(c[8..]);
-        const method = le16(c[10..]);
-        const crc = le32(c[16..]);
-        const packed_size = le32(c[20..]);
-        const size = le32(c[24..]);
-        const name_len = le16(c[28..]);
-        const extra_len = le16(c[30..]);
-        const comment_len = le16(c[32..]);
-        const local_at = le32(c[42..]);
-        const next = at + 46 + name_len + extra_len + comment_len;
-        if (next > eocd) return error.Truncated;
-        const name = c[46..][0..name_len];
-        at = next;
-        if (!std.mem.eql(u8, name, want)) continue;
-        if (flags & 1 != 0) return error.Unsupported; // encrypted
-        if (packed_size == 0xffffffff or size == 0xffffffff or local_at == 0xffffffff) return error.Unsupported;
-        if (size > max_program) return error.TooLarge;
-        // The local header: its own name and extra lengths.
-        if (@as(u64, local_at) + 30 > cd_at) return error.Malformed;
-        const l = zip[local_at..];
-        if (le32(l) != local_sig) return error.Malformed;
-        const data_at = @as(u64, local_at) + 30 + le16(l[26..]) + le16(l[28..]);
-        if (data_at + packed_size > cd_at) return error.Truncated;
-        const data = zip[@intCast(data_at)..][0..packed_size];
-        const out = switch (method) {
-            0 => if (packed_size != size) return error.Malformed else try gpa.dupe(u8, data),
-            8 => zui.media.inflate.inflate(gpa, data, size) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.TooLarge => error.Malformed, // past the size it says
-                error.Truncated => error.Truncated,
-                else => error.Malformed,
-            },
-            else => return error.Unsupported,
-        };
-        errdefer gpa.free(out);
-        if (out.len != size or std.hash.Crc32.hash(out) != crc) return error.Malformed;
-        return out;
-    }
+    const zs = try archive.zipEntries(gpa, zip, archive.max_entries * 16);
+    defer gpa.free(zs);
+    for (zs) |z| if (std.mem.eql(u8, z.name, want)) return archive.zipData(gpa, z, max_program);
     return error.NotInArchive;
 }
 
@@ -743,4 +690,32 @@ test "the download key (#580): the system's on glibc, with -musl where glibc's l
     try testing.expectEqualStrings(sys, key(&k).?);
     libc = .musl;
     try testing.expect(std.mem.endsWith(u8, key(&k).?, "-musl"));
+}
+
+test "download (#633): unpacked whole from a zip, and from a tar with no folder at its top (JDT LS's), the program made runnable" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const zip = try testZip(gpa, &.{ .{ "kotlin-lsp/kotlin-lsp.sh", "#!/bin/sh" }, .{ "kotlin-lsp/lib/a.jar", "jar" } });
+    defer gpa.free(zip);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".kt.download", .data = zip });
+    var dl = testDownload(zip, "kotlin-lsp.sh");
+    dl.format = .zip;
+    try install(gpa, io, tmp.dir, "kt", dl);
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("#!/bin/sh", try tmp.dir.readFile(io, "kt", &buf));
+    try std.testing.expectEqualStrings("jar", try tmp.dir.readFile(io, "kt.pkg/lib/a.jar", &buf));
+    try std.testing.expect((try tmp.dir.statFile(io, "kt", .{})).permissions.toMode() & 0o111 != 0);
+    const tgz = try archive.testArchive(gpa, &.{
+        .{ .name = "plugins/org.eclipse.equinox.launcher_1.6.jar", .data = "launcher" },
+        .{ .name = "config_linux/config.ini", .data = "c" },
+        .{ .name = "bin/jdtls", .data = "#!/usr/bin/env python3", .mode = 0o755 },
+    });
+    defer gpa.free(tgz);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".jdtls.download", .data = tgz });
+    try install(gpa, io, tmp.dir, "jdtls", testDownload(tgz, "bin/jdtls"));
+    try std.testing.expectEqualStrings("launcher", try tmp.dir.readFile(io, "jdtls.pkg/plugins/org.eclipse.equinox.launcher_1.6.jar", &buf));
+    try std.testing.expectEqualStrings("c", try tmp.dir.readFile(io, "jdtls.pkg/config_linux/config.ini", &buf));
 }

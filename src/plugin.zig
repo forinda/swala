@@ -1565,8 +1565,8 @@ fn downloadOf(a: std.mem.Allocator, path: []const u8, name: []const u8, v: std.j
             warn(bad, .{ path, name, sys, "unpack isn't \"all\"" });
             return null;
         }
-        if (format != .tar_gz) {
-            warn(bad, .{ path, name, sys, "unpack \"all\" takes a tar.gz" });
+        if (format != .tar_gz and format != .zip) {
+            warn(bad, .{ path, name, sys, "unpack \"all\" takes a tar.gz or a zip" });
             return null;
         }
         whole = true;
@@ -3676,8 +3676,8 @@ test "a server's download (#359): a package unpacked whole, packages with it; ba
     std.testing.log_level = .err;
     defer std.testing.log_level = was;
     for ([_][]const u8{
-        // Whole but not a tar.gz; an unknown unpack.
-        "\"url\": \"https://e.org/p\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"zip\", \"program\": \"p\", \"unpack\": \"all\"",
+        // Whole but neither a tar.gz nor a zip (#633); an unknown unpack.
+        "\"url\": \"https://e.org/p\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1, \"format\": \"tar.xz\", \"program\": \"p\", \"unpack\": \"all\"",
         pkg ++ ", \"unpack\": \"some\"",
         // A package named as a path, not https, too many, not a list.
         pkg ++ ", \"with\": [{ \"name\": \"../x\", \"url\": \"https://e.org/x\", \"sha256\": \"" ++ hash ++ "\", \"size\": 1 }]",

@@ -134,9 +134,11 @@ one running, which keeps going, and is used the next time the server starts (Res
 swala's next start; a server with packages, `with`, at swala's next start). Older versions are deleted at the next start
 unless another swala still runs them. A plugin's old `bin/` from before swala 0.11 is moved into a version once.
 
-A Node.js server published on npm whose script needs the files beside it says `"unpack": "all"` with a `tar.gz`:
-the whole package is unpacked into the version's `<name>.pkg/`, without its top folder (npm's `package/`), and
+A Node.js server published on npm whose script needs the files beside it says `"unpack": "all"` with a `tar.gz`
+or a `zip`: the whole package is unpacked into the version's `<name>.pkg/`, without its top folder when every entry is
+under one (npm's `package/`; an archive with several at its root, as Eclipse JDT LS's, is unpacked as it is), and
 `<name>` is a link to `program` in it (`"program": "langserver.index.js"`). A package installed again replaces the old one whole.
+A zip's links are refused and its execute bits kept, as a tar's.
 An archive of up to 512 MiB, 1 GiB unpacked and 65,536 entries is taken; paths that leave the folder are refused.
 
 A server that needs other packages beside it lists them in `with` (at most 4), each a gzipped tar with its own
@@ -190,7 +192,9 @@ offered, and swala says to install Node.js 22.22.2 or later yourself. `node --ve
 
 A Java or Kotlin server says `"runtime": "java"`. Its `command` is the JVM's command line, `${runtime}` first in place
 of the program, and its `download` is unpacked whole (`"unpack": "all"`); `${package}` in its arguments is that
-unpacked package's folder:
+unpacked package's folder, and `${storage}` (in any server's command or settings) a folder of its own for the
+plugin and the project, `~/.local/state/swala/storage/<plugin>/<hash of the folder>/`, made when the server starts
+(JDT LS's `-data` workspace):
 
 ```json
 "runtime": "java",
