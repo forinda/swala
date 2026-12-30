@@ -185,6 +185,13 @@ and when); pointing at it shows the commit's message, author, date and id, and p
 renames aren't followed, a binary file isn't blamed, and nor is a file over 16 MiB. The `inline_blame` setting turns
 it off, and Git: Toggle Inline Blame (`toggle_inline_blame`) does for this run. Agents read it with `blame`.
 
+With `git_code_lens` on (off by default; per language too, under `languages`), each function, method and type the
+file's language server lists gets lenses on the row above it: its latest change ("Ada, 2 days ago", or "You, not
+committed yet" when you've changed it since HEAD) and, when more than one person wrote its lines, "3 authors". The
+first opens that commit's changes in Review Changes; the second says who wrote what share of its lines. They're
+worked out again when the blame, the symbols or the text change (the symbols are asked again once you stop typing),
+and follow the `code_lens` setting too.
+
 ## Selection commands
 
 Commands that work on every selection at once, from the palette or a key: select the matches of a regular expression

@@ -111,6 +111,10 @@
   // The commit that last changed the caret's line, muted at the line's
   // end (hidden while typing) and in the status bar.
   "inline_blame": true,
+  // Lenses above each symbol (a language server's): its latest change and
+  // how many people wrote its lines, from the file's blame; per language
+  // too ("languages").
+  "git_code_lens": false,
   // Run File saves the file before it runs it.
   "run.save_first": true,
   // The diff view's layout: "unified" (changes inline), "split" (the two
@@ -155,7 +159,7 @@
 
   // Settings per language, by name: { "markdown": { "tab_width": 2 } };
   // "line_height" too; "format_on_save": true formats a file before it
-  // is saved.
+  // is saved; "git_code_lens" over the setting above.
   "languages": {},
 
   // The formatter per language when plugins give several, by its name

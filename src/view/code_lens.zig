@@ -129,6 +129,8 @@ fn indent(v: *View, start: usize) usize {
 pub fn runRef(v: *View, ref: lenses.Ref) !?[]const u8 {
     // Run and Debug on entry points (#571): swala's own, not a server's.
     if (std.mem.eql(u8, v.editor.lenses.sourceOf(ref), @import("runnables.zig").source)) return @import("runnables.zig").press(v, v.editor.lenses.get(ref));
+    // Git lenses (#576): swala's own.
+    if (std.mem.eql(u8, v.editor.lenses.sourceOf(ref), @import("git_lens.zig").source)) return @import("git_lens.zig").press(v, v.editor.lenses.get(ref));
     // Tasks' (#574): swala's own too.
     if (std.mem.eql(u8, v.editor.lenses.sourceOf(ref), @import("tasks.zig").source)) return @import("tasks.zig").press(v, v.editor.lenses.get(ref));
     const sv = v.servers orelse return "No language server runs this file's lenses.";

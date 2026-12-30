@@ -2458,6 +2458,7 @@ test {
     _ = @import("view/tests/test_runs_test.zig");
     _ = @import("view/tests/tasks_test.zig");
     _ = @import("view/tests/blame_test.zig");
+    _ = @import("view/tests/git_lens_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");
