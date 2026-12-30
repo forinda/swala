@@ -1164,7 +1164,7 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
                 warn("{s}/plugin.json: language_servers.{s}.role: not \"main\" or \"add-on\"; left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "runtime")) {
             s.runtime = if (e.value_ptr.* == .string) @import("lsp/runtime.zig").Kind.parse(e.value_ptr.string) else null;
-            if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
+            if (s.runtime == null) warn("{s}/plugin.json: language_servers.{s}.runtime: not a runtime swala knows (node, java); left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "catalog")) {
             // #263: asked of a catalog when offered, on the systems swala
             // downloads for.
@@ -1180,6 +1180,18 @@ fn server(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Value) e
     if (s.command.len == 0) {
         warn("{s}/plugin.json: language_servers.{s}: no command; server left out", .{ path, name });
         return null;
+    }
+    // #604: a Java server's command is the JVM's line, `${runtime}` its
+    // program: the plugin's own copy stands there (`bin/<name>`, a link
+    // into the package unpacked whole), Java put in its place to run.
+    if (s.runtime == .java) {
+        if (!std.mem.eql(u8, s.command[0], "${runtime}") or s.download == null or !s.download.?.whole) {
+            warn("{s}/plugin.json: language_servers.{s}: a Java server's command starts with ${{runtime}} and its download is unpacked whole (\"unpack\": \"all\"); server left out", .{ path, name });
+            return null;
+        }
+        const cmd = try a.dupe([]const u8, s.command);
+        cmd[0] = name;
+        s.command = cmd;
     }
     // A download: the program is the plugin's own, in `bin/`, found on
     // `PATH` first.
@@ -1220,7 +1232,8 @@ fn debuggerOf(a: std.mem.Allocator, path: []const u8, i: usize, v: std.json.Valu
     }
     if (o.get("runtime")) |t| {
         d.runtime = if (t == .string) @import("lsp/runtime.zig").Kind.parse(t.string) else null;
-        if (d.runtime == null) warn("{s}/plugin.json: debuggers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, d.type });
+        if (d.runtime == .java) d.runtime = null; // #604: servers only
+        if (d.runtime == null) warn("{s}/plugin.json: debuggers.{s}.runtime: not a runtime swala knows for debuggers (node); left out", .{ path, d.type });
     }
     if (o.get("configurations")) |cs| {
         if (cs != .array) {
@@ -1391,7 +1404,8 @@ fn composerOf(a: std.mem.Allocator, path: []const u8, source: Source, i: usize, 
             } else warn("{s}/plugin.json: composers.{s}.{s}: not one line of text up to {d} bytes; left out", .{ path, name, k, max_install_hint });
         } else if (std.mem.eql(u8, k, "runtime")) {
             c.runtime = if (t == .string) @import("lsp/runtime.zig").Kind.parse(t.string) else null;
-            if (c.runtime == null) warn("{s}/plugin.json: composers.{s}.runtime: not a runtime swala knows (node); left out", .{ path, name });
+            if (c.runtime == .java) c.runtime = null; // #604: servers only
+            if (c.runtime == null) warn("{s}/plugin.json: composers.{s}.runtime: not a runtime swala knows for composers (node); left out", .{ path, name });
         } else if (std.mem.eql(u8, k, "default")) {
             if (t != .bool) {
                 warn("{s}/plugin.json: composers.{s}.default: not true or false; left out", .{ path, name });
@@ -3594,6 +3608,39 @@ test "a server's download (#359): a package unpacked whole, packages with it; ba
             return e;
         };
     }
+}
+
+test "a Java server (#604): `${runtime}` first, its package unpacked whole; else left out" {
+    const sys = @import("lsp/download.zig").system orelse return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "abababababababababababababababababababababababababababababababab";
+    const pkg = "\"url\": \"https://e.org/jdtls.tar.gz\", \"sha256\": \"" ++ hash ++ "\", \"size\": 10, \"format\": \"tar.gz\", \"program\": \"plugins/launcher.jar\"";
+    const manifest =
+        \\{{ "schema": 1, "id": "java", "name": "Java", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": {{ "language_servers": [ {{ "name": "jdtls", "language": "java", "runtime": "java",
+        \\    "command": [{s}, "-jar", "${{package}}/plugins/launcher.jar"],
+        \\    "download": {{ "{s}": {{ {s} }} }} }} ] }} }}
+    ;
+    const ok = (try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ "\"${runtime}\"", sys, pkg ++ ", \"unpack\": \"all\"" }), "java")).?;
+    const sv = ok.language_servers[0];
+    try testing.expectEqual(.java, sv.runtime.?);
+    try testing.expectEqualStrings("/p/rust/bin/jdtls", sv.command[0]);
+    try testing.expectEqualStrings("${package}/plugins/launcher.jar", sv.command[2]);
+
+    const was = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = was;
+    // A program named, not `${runtime}`; the package not unpacked whole.
+    try testing.expectEqual(0, (try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ "\"jdtls\"", sys, pkg ++ ", \"unpack\": \"all\"" }), "java")).?.language_servers.len);
+    try testing.expectEqual(0, (try parseTest(a, try std.fmt.allocPrint(a, manifest, .{ "\"${runtime}\"", sys, pkg }), "java")).?.language_servers.len);
+    // A debugger or composer on Java: not a runtime they take.
+    const dbg = (try parseTest(a,
+        \\{ "schema": 1, "id": "java", "name": "Java", "version": "1.0.0", "swala": ">=0.1.0",
+        \\  "contributes": { "debuggers": [ { "type": "java", "title": "Java", "languages": ["java"], "command": ["jdb"], "runtime": "java" } ] } }
+    , "java")).?;
+    try testing.expect(dbg.debuggers[0].runtime == null);
 }
 
 const zig_catalog =

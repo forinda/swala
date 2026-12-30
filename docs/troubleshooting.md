@@ -25,6 +25,10 @@ and your system in a few lines.
 - **A downloaded language server misbehaves:** each one swala downloaded is in
   `~/.local/share/swala/servers/<plugin>/<program>/`, a folder per version and `current` naming the one that runs.
   Delete the program's folder (with swala closed) and the next file of its language downloads it again.
+- **A Java or Kotlin server uses the wrong Java:** swala takes `$JAVA_HOME/bin/java`, then `java` on `PATH`, when
+  it's 21 or later, else its own in `~/.local/share/swala/runtimes/java-<version>/` (the Output panel's `swala` channel
+  says which were passed over). That Java only runs the server: the JDK your project builds with is the server's own
+  setting (JDT LS's `java.configuration.runtimes`).
 - **A language server's download failed:** it's said once with Try Again and not tried again this run; Try Again or
   Reload Plugins tries it. `"plugins": { "download_servers": false }` makes swala ask before each download.
 - **No syntax colors for a language:** a grammar that crashed swala (loading its library, compiling its queries or
