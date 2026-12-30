@@ -45,6 +45,9 @@ const Job = struct {
     fn read(j: *Job) blame.Error!?blame.Blame {
         var ctx = (staging.Ctx.open(j.gpa, j.io, j.path) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Unreadable) orelse return null;
         defer ctx.deinit();
+        // No object read past the file's own cap (#575 review): an older
+        // version past it is a boundary.
+        ctx.repo.options.max_object = max_bytes;
         return try blame.blame(j.gpa, &ctx.repo, null, ctx.rel, .{ .stop = &j.stop });
     }
 
@@ -285,7 +288,7 @@ pub fn lineText(v: *View, a: std.mem.Allocator, line: usize) !?[]const u8 {
 
 fn agoOf(a: std.mem.Allocator, s: *const State, c: *const blame.Commit) []const u8 {
     const buf = a.alloc(u8, 32) catch return "";
-    return @import("fetching.zig").ago(buf, s.now_s - c.time);
+    return @import("fetching.zig").ago(buf, s.now_s -| c.time);
 }
 
 /// The caret's line's commit for the status bar: "Felix, 2 days ago";
@@ -320,7 +323,7 @@ pub fn describe(v: *View, a: std.mem.Allocator) !?[]const u8 {
     const c = try caretCommit(v) orelse return null;
     const id = object.hex(c.oid);
     var buf: [32]u8 = undefined;
-    const ago = @import("fetching.zig").ago(&buf, v.blame.?.now_s - c.time);
+    const ago = @import("fetching.zig").ago(&buf, v.blame.?.now_s -| c.time);
     return try std.fmt.allocPrint(a, "{s}\n\n{s} <{s}>, {s}\n{s}", .{ std.mem.trim(u8, c.message, "\n"), c.author, c.email, ago, &id });
 }
 
@@ -405,4 +408,15 @@ fn jsonOf(v: *View, a: std.mem.Allocator) ![]const u8 {
     try w.endArray();
     try w.endObject();
     return out.written();
+}
+
+test "blame (#575 review): how long ago, for a commit dated at either end of time, without overflowing" {
+    var s: State = .{ .now_s = std.math.maxInt(i64) };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var c: blame.Commit = .{ .oid = @splat(0), .time = std.math.minInt(i64) };
+    try std.testing.expect(agoOf(arena.allocator(), &s, &c).len > 0);
+    s.now_s = std.math.minInt(i64);
+    c.time = std.math.maxInt(i64);
+    try std.testing.expectEqualStrings("just now", agoOf(arena.allocator(), &s, &c));
 }

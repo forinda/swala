@@ -67,6 +67,11 @@ pub const Blame = struct {
 /// "binary" check.
 pub const binary_probe = 8000;
 
+/// A commit's author, email and summary are cut to this many bytes, its
+/// message to `max_message` (a hostile repository's are any length).
+pub const max_name = 256;
+pub const max_message = 8 << 10;
+
 const Place = struct { final: u32, at: u32 };
 
 const Suspect = struct {
@@ -200,8 +205,16 @@ pub fn blame(gpa: std.mem.Allocator, repo: *Repo, start: ?Oid, rel: []const u8, 
             } else for (ps[0..np], pblobs[0..np]) |p, pb_opt| {
                 if (mine.items.len == 0) break;
                 const pb = pb_opt orelse continue;
-                if (child_text == null) child_text = try readKind(repo, gpa, suspects.items[si].blob, .blob);
-                const p_text = try readKind(repo, gpa, pb, .blob);
+                // A blob that can't be read (past the repository's
+                // object cap, damaged) keeps the lines here: a boundary.
+                if (child_text == null) child_text = readKind(repo, gpa, suspects.items[si].blob, .blob) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => break,
+                };
+                const p_text = readKind(repo, gpa, pb, .blob) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => continue,
+                };
                 defer p_text.deinit(gpa);
                 const hunks = try diff.lines(gpa, p_text.data, child_text.?.data, .{});
                 defer gpa.free(hunks);
@@ -279,8 +292,8 @@ fn infoOf(a: std.mem.Allocator, oid: Oid, data: []const u8, boundary: bool) erro
         const lt = std.mem.indexOfScalar(u8, line, '<') orelse break;
         const gt = std.mem.lastIndexOfScalar(u8, line, '>') orelse break;
         if (gt < lt) break;
-        c.author = try a.dupe(u8, std.mem.trim(u8, line["author ".len..lt], " "));
-        c.email = try a.dupe(u8, line[lt + 1 .. gt]);
+        c.author = try a.dupe(u8, cut(std.mem.trim(u8, line["author ".len..lt], " "), max_name));
+        c.email = try a.dupe(u8, cut(line[lt + 1 .. gt], max_name));
         var rest = std.mem.tokenizeScalar(u8, line[gt + 1 ..], ' ');
         c.time = std.fmt.parseInt(i64, rest.next() orelse "0", 10) catch 0;
         const z = rest.next() orelse "+0000";
@@ -292,9 +305,17 @@ fn infoOf(a: std.mem.Allocator, oid: Oid, data: []const u8, boundary: bool) erro
         break;
     }
     const msg = if (head_end + 2 <= data.len) data[head_end + 2 ..] else "";
-    c.message = try a.dupe(u8, msg);
-    c.summary = c.message[0 .. std.mem.indexOfScalar(u8, c.message, '\n') orelse c.message.len];
+    c.message = try a.dupe(u8, cut(msg, max_message));
+    c.summary = cut(c.message[0 .. std.mem.indexOfScalar(u8, c.message, '\n') orelse c.message.len], max_name);
     return c;
+}
+
+/// `text` cut to at most `max` bytes, not inside a UTF-8 sequence.
+fn cut(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var n = max;
+    while (n > 0 and text[n] & 0xC0 == 0x80) n -= 1;
+    return text[0..n];
 }
 
 const testing = std.testing;
@@ -391,6 +412,40 @@ test "blame (#575): each line to the commit that last changed it, as git blame -
     try testing.expectEqualStrings("Bob", b.commits[b.lines[2].commit].author);
     try testing.expectEqualStrings("first", b.commits[b.lines[1].commit].summary);
     try testing.expectError(error.NotFound, blame(testing.allocator, &repo, null, "missing.txt", .{}));
+}
+
+test "blame (#575 review): a parent's blob past the repository's object cap leaves the lines with the child, as a boundary; a commit's author, email and message capped" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try gitDo(root, &.{ "init", "-q" });
+    var t: u32 = 1_700_000_000;
+    const big = try testing.allocator.alloc(u8, 5006);
+    defer testing.allocator.free(big);
+    @memset(big[0..5000], 'x');
+    @memcpy(big[5000..], "\nkept\n");
+    try commitFile(root, "a.txt", big, "Ada", &t, "big");
+    try commitFile(root, "a.txt", "small\nkept\n", "Bob", &t, "small");
+    var repo = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer repo.deinit();
+    // Loose objects are zlib'd: the cap is on the inflated size.
+    repo.options.max_object = 1000;
+    var b = try blame(testing.allocator, &repo, null, "a.txt", .{});
+    defer b.deinit();
+    try testing.expectEqualStrings("Bob", b.commits[b.lines[0].commit].author);
+    try testing.expectEqualStrings("Bob", b.commits[b.lines[1].commit].author);
+    const long = try testing.allocator.alloc(u8, 10_000);
+    defer testing.allocator.free(long);
+    @memset(long, 'n');
+    const data = try std.mem.concat(testing.allocator, u8, &.{ "tree 0\nauthor ", long, " <", long, "> -9223372036854775808 +0000\n\n", long, "\n" });
+    defer testing.allocator.free(data);
+    const c = try infoOf(testing.allocator, @splat(0), data, false);
+    defer testing.allocator.free(c.author);
+    defer testing.allocator.free(c.email);
+    defer testing.allocator.free(c.message);
+    try testing.expect(c.author.len <= max_name and c.email.len <= max_name and c.message.len <= max_message and c.summary.len <= max_name);
+    try testing.expectEqual(std.math.minInt(i64), c.time);
 }
 
 test "blame (#575): a merge's lines to the side they came from; a file deleted and added again starts over; CRLF lines; a binary file refused" {

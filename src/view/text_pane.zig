@@ -1163,7 +1163,8 @@ pub fn drawText(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, area: zui
             }
         }
         // Inline blame (#575): the caret's line's commit, muted, last.
-        if (end_known and caret >= start and caret <= end and !v.drawing_other) if (try @import("blaming.zig").inlineText(v, f, caret)) |t| {
+        if (end_known and caret >= start and caret <= end and !v.drawing_other) if (try @import("blaming.zig").inlineText(v, f, caret)) |whole_text| {
+            const t = hover.cutText(whole_text, 160);
             const r = try f.textRun(v.faces, t, size, .ltr);
             try zui.text.run.drawSpan(&f.list, f.arena, r, hint_x, baseline, f.theme.colors.text_muted, text_view.x, right);
             hint_cols += lines.columns(t) + 2;
