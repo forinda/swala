@@ -12,6 +12,8 @@ Ctrl+Alt+A	stage_change
 Ctrl+Alt+B	toggle_secondary_side_bar
 Ctrl+Alt+C	copy_path
 Ctrl+Alt+I	toggle_composer
+Ctrl+Alt+M	stop_running
+Ctrl+Alt+N	run_file
 Ctrl+Alt+R	reveal_in_file_manager
 Ctrl+Alt+S	save_all
 Ctrl+Alt+Z	revert_change
@@ -222,6 +224,7 @@ shortcut replace_in_selections	Ctrl+K R
 shortcut restart_debugging	Ctrl+Shift+F5
 shortcut reveal_in_file_manager	Ctrl+Alt+R
 shortcut revert_change	Ctrl+Alt+Z
+shortcut run_file	Ctrl+Alt+N
 shortcut run_last	Ctrl+F5
 shortcut save	Ctrl+S
 shortcut save	Ctrl+S
@@ -245,6 +248,7 @@ shortcut step_into	F11
 shortcut step_out	Shift+F11
 shortcut step_over	F10
 shortcut stop_debugging	Shift+F5
+shortcut stop_running	Ctrl+Alt+M
 shortcut switch_tab	Ctrl+Tab
 shortcut switch_tab_back	Ctrl+Shift+Tab
 shortcut title_case	Ctrl+K T

@@ -34,6 +34,9 @@ const entries = [_]?Entry{
     .{ .label = "Code Actions…", .action = .code_actions },
     .{ .label = "Format Document", .action = .format_document },
     null,
+    .{ .label = "Run File", .action = .run_file },
+    .{ .label = "Run Selection in REPL", .action = .run_selection },
+    null,
     .{ .label = "Stage Change", .action = .stage_change },
     .{ .label = "Roll Back Change", .action = .revert_change },
 };
@@ -93,6 +96,7 @@ pub fn text(v: *View, f: *zui.Ui.Frame, area: zui.DrawList.Rect, text_id: zui.Id
             .code_actions => !caps.code_action,
             .format_document => !(caps.formatting or @import("formatting.zig").hasFormatter(v)),
             .stage_change, .revert_change => !change,
+            .run_file, .run_selection => !@import("run_file.zig").canRun(v),
             else => false,
         } };
     }

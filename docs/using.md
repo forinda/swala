@@ -244,6 +244,13 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   press runs one through the server, and a reference count opens Find References there. Show Code Lens Actions (in the
   palette) lists the caret line's lenses in a menu, for the keyboard. A lens the server fills in later shows once it's
   in view; one it can't run is said in its words. The `code_lens` setting (`false`) turns them off.
+- <a id="run-file"></a>**Run File** (`Ctrl+Alt+N`, the ▶ on the editor's title row, the text's menu, the Run menu) runs the
+  shown file with its language's command (config.json's `runners`: `python3 -u`, `node`, `zig run`, a C file compiled
+  and run…) in a terminal tab of its own: running it again closes the last run's tab. It saves the file first
+  (`run.save_first`); an untitled file runs through a copy, its language from its `#!` line or modeline. **Run
+  Selection in REPL** sends the selection, or the caret's line, to the language's REPL (`runners.<language>.repl`),
+  one terminal per language, started the first time. **Stop Running** (`Ctrl+Alt+M`) kills what Run File started.
+  A program not installed is said; both run only in a trusted folder.
 - **Run and Debug** above an entry point (a Zig `main`, or whatever a plugin's runner takes): Run starts it in a new
   terminal, Debug in the debugger when its runner says how. Each run is kept as a run configuration (the last five,
   until swala quits): Edit Run Configuration… (Run menu) sets its arguments (words, `'quoted parts'` whole),

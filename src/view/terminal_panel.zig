@@ -809,13 +809,35 @@ pub const Terminals = struct {
     /// `bytes` for the shown terminal's shell, the view back at the
     /// bottom.
     pub fn send(p: *Terminals, bytes: []const u8) void {
-        const t = p.current() orelse return;
-        if (t.ended) return;
-        if (t.input.items.len + bytes.len > max_input) return;
-        t.input.appendSlice(p.gpa.?, bytes) catch return;
+        _ = p.sendTerm(p.current() orelse return, bytes);
+    }
+
+    /// The terminal numbered `n` (`Term.number`, never reused), if open.
+    pub fn byNumber(p: *Terminals, n: u32) ?*Term {
+        for (p.list.items) |t| if (t.number == n) return t;
+        return null;
+    }
+
+    /// The number of the terminal running process `pid`, if open.
+    pub fn numberOfPid(p: *Terminals, pid: i32) ?u32 {
+        for (p.list.items) |t| if (t.pty.pid == pid) return t.number;
+        return null;
+    }
+
+    /// `bytes` for terminal `n`'s program (#572: Run Selection's REPL);
+    /// false when it's gone or ended, or its input is full.
+    pub fn sendTo(p: *Terminals, n: u32, bytes: []const u8) bool {
+        return p.sendTerm(p.byNumber(n) orelse return false, bytes);
+    }
+
+    fn sendTerm(p: *Terminals, t: *Term, bytes: []const u8) bool {
+        if (t.ended) return false;
+        if (t.input.items.len + bytes.len > max_input) return false;
+        t.input.appendSlice(p.gpa.?, bytes) catch return false;
         t.screen.scrollToBottom();
         // What a command line echoes isn't announced; what Enter brings is.
         t.echo_until = if (std.mem.indexOfAny(u8, bytes, "\r\n") != null) 0 else p.now + echo_ms;
+        return true;
     }
 
     /// The next terminal (or the previous), wrapping.

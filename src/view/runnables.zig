@@ -23,6 +23,7 @@ const zui = @import("zui");
 const View = @import("../view.zig").View;
 const Buffer = @import("../Buffer.zig");
 const lenses = @import("../lenses.zig");
+const run_file = @import("run_file.zig");
 const runs = @import("../runs.zig");
 const launch = @import("../debug/launch.zig");
 const highlight = @import("../syntax/highlight.zig");
@@ -55,8 +56,18 @@ pub const State = struct {
     /// The configuration edited: file, tag and symbol, NUL-separated.
     editing: std.ArrayList(u8) = .empty,
     why: []const u8 = "",
+    // Run File and Run Selection (#572, `run_file.zig`): the run waiting
+    // in the slot, each file's run's terminal and each language's REPL,
+    // by `Term.number`; the one started last.
+    pending: ?run_file.Pending = null,
+    file_runs: std.ArrayList(run_file.FileRun) = .empty,
+    repls: std.ArrayList(run_file.Repl) = .empty,
+    last_run: ?u32 = null,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
+        if (s.pending) |*p| p.text.deinit(gpa);
+        s.file_runs.deinit(gpa);
+        s.repls.deinit(gpa);
         s.recent.deinit(gpa);
         s.args.deinit(gpa);
         s.env.deinit(gpa);
@@ -149,7 +160,7 @@ pub fn press(v: *View, lens: lenses.Lens) error{OutOfMemory}!?[]const u8 {
 /// Why a run can't start here, else null: the folder open must be
 /// trusted, and so must `file`'s own folder once its links are resolved
 /// (#571 review: a file opened from elsewhere isn't the folder's code).
-fn refusal(v: *View, file: ?[]const u8) ?[]const u8 {
+pub fn refusal(v: *View, file: ?[]const u8) ?[]const u8 {
     if (builtin.os.tag != .linux) return "Running isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet.";
     if (!v.hasProject()) return "Open the file's folder and trust it to run it.";
     const trust_why = "Trust this folder to run its code (Trust Folder).";
@@ -248,6 +259,7 @@ fn wordsWhy(e: anyerror) []const u8 {
 /// Each frame: a run the terminal couldn't start, said.
 pub fn poll(v: *View) void {
     const r = v.terminals.takeRun(.runner) orelse return;
+    if (v.runs) |s| if (s.pending) |p| if (p.token == r.token) return run_file.started(v, s, r);
     if (r.pid == null and r.why.len > 0) v.say(.warning, "The program didn't start: {s}", .{r.why});
 }
 

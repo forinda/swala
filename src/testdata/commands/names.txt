@@ -108,7 +108,9 @@ reveal_in_file_manager
 revert_change
 revert_file
 review_changes
+run_file
 run_last
+run_selection
 run_without_debugging
 save
 save_all
@@ -143,6 +145,7 @@ step_into
 step_out
 step_over
 stop_debugging
+stop_running
 switch_branch
 switch_tab
 switch_tab_back

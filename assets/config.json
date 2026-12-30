@@ -108,6 +108,8 @@
   // Language servers' code lenses ("Run", "3 references") as a row of
   // labels above their line; a press runs one.
   "code_lens": true,
+  // Run File saves the file before it runs it.
+  "run.save_first": true,
   // The diff view's layout: "unified" (changes inline), "split" (the two
   // sides beside each other) or "guided" (beside each other, a band
   // joining each change); the layout switch writes it.
@@ -156,6 +158,26 @@
   // The formatter per language when plugins give several, by its name
   // or <plugin>:<name>: { "rust": "rustfmt" }.
   "formatters": {},
+
+  // Run File (Ctrl+Alt+N) and Run Selection per language, by name: a
+  // shell command with launch.json's variables (${file}, ${fileDirname},
+  // ${fileBasename}, ${fileBasenameNoExtension}, ${workspaceFolder}…)
+  // filled in and quoted, run in a terminal in the folder open; "repl"
+  // the program Run Selection sends lines to; false turns one off.
+  "runners": {
+    "python": { "run": "python3 -u ${file}", "repl": "python3 -q" },
+    "javascript": { "run": "node ${file}", "repl": "node" },
+    "typescript": { "run": "node ${file}" },
+    "zig": { "run": "zig run ${file}" },
+    "c": { "run": "cd ${fileDirname} && cc ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
+    "cpp": { "run": "cd ${fileDirname} && c++ ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
+    "rust": { "run": "cd ${fileDirname} && rustc ${fileBasename} && ./${fileBasenameNoExtension}" },
+    "go": { "run": "go run ${file}" },
+    "java": { "run": "java ${file}", "repl": "jshell" },
+    "ruby": { "run": "ruby ${file}", "repl": "irb" },
+    "php": { "run": "php ${file}", "repl": "php -a" },
+    "bash": { "run": "bash ${file}", "repl": "bash" }
+  },
 
   // Plugins' linters per language: false runs none, a list of names
   // (or <plugin>:<name>) only those: { "json": false }.
