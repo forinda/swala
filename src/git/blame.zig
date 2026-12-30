@@ -185,8 +185,12 @@ pub fn blame(gpa: std.mem.Allocator, repo: *Repo, start: ?Oid, rel: []const u8, 
             var ps: [16]Oid = undefined;
             var pblobs: [16]?Oid = undefined;
             var np: usize = 0;
-            while (parents.next()) |p| {
-                if (np == ps.len) break;
+            // Every parent tried counts, read or not (#575 review): a
+            // commit naming many missing ones is still `ps.len` reads.
+            var tried: usize = 0;
+            while (parents.next()) |p| : (tried += 1) {
+                if (tried == ps.len) break;
+                if (opts.stop) |st| if (st.load(.monotonic)) return error.Cancelled;
                 // A parent not there (a shallow clone's edge) or not
                 // readable: this commit is where history stops.
                 const p_obj = readKind(repo, gpa, p, .commit) catch |e| switch (e) {
@@ -480,6 +484,32 @@ test "blame (#575): in a shallow clone the oldest commit there takes what's olde
         try testing.expectEqualStrings("Bob", b.commits[l.commit].author);
         try testing.expect(b.commits[l.commit].boundary);
     }
+}
+
+test "blame (#575 review): a commit naming twenty parents not there is a boundary, its lines its own" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try gitDo(root, &.{ "init", "-q" });
+    var t: u32 = 1_700_000_000;
+    try commitFile(root, "a.txt", "one\n", "Ada", &t, "first");
+    const tree = (try git(root, &.{ "rev-parse", "HEAD^{tree}" })) orelse return error.SkipZigTest;
+    defer testing.allocator.free(tree);
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(testing.allocator);
+    try body.print(testing.allocator, "tree {s}\n", .{std.mem.trim(u8, tree, "\n")});
+    for (0..20) |i| try body.print(testing.allocator, "parent {x:0>40}\n", .{i + 1});
+    try body.appendSlice(testing.allocator, "author Eve <e@e> 1700000100 +0000\ncommitter Eve <e@e> 1700000100 +0000\n\nmany\n");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "c.txt", .data = body.items });
+    const oid = (try git(root, &.{ "hash-object", "-w", "-t", "commit", "--literally", "c.txt" })) orelse return error.SkipZigTest;
+    defer testing.allocator.free(oid);
+    var repo = (try Repo.discover(testing.allocator, testing.io, root, .{})).?;
+    defer repo.deinit();
+    var b = try blame(testing.allocator, &repo, object.parseHex(oid[0..40]).?, "a.txt", .{});
+    defer b.deinit();
+    try testing.expectEqualStrings("Eve", b.commits[b.lines[0].commit].author);
+    try testing.expect(b.commits[b.lines[0].commit].boundary);
 }
 
 test "blame (#575): a merge's lines to the side they came from; a file deleted and added again starts over; CRLF lines; a binary file refused" {
