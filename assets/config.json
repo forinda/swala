@@ -82,6 +82,17 @@
   // keeps them. false asks to save them instead.
   "hot_exit": true,
 
+  // Files saving by themselves: "off", "after_delay" (once you stop
+  // typing for save.auto_delay_ms), "on_focus_change" (when the file's
+  // editor or the window loses the keys) or "on_window_change" (when the
+  // window loses the focus). Untitled files never; a file changed on disk
+  // since is said instead.
+  "save.auto": "off",
+
+  // How long after the last edit "after_delay" saves, in milliseconds
+  // (100 to 60000).
+  "save.auto_delay_ms": 1000,
+
   // Vim's modal editing (normal, insert, visual) over the keymap preset.
   "vim_mode": false,
 

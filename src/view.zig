@@ -583,6 +583,9 @@ pub const View = struct {
     /// Close Folder was asked for (#636): the frame closes it, through
     /// Save Changes? when files have unsaved changes.
     close_folder_wanted: bool = false,
+    /// The file whose editor had the keys last frame, by serial (#637:
+    /// `on_focus_change` saves it when that changes).
+    auto_focus: ?u64 = null,
     /// The window was asked to close with changes unsaved: the "Save
     /// Changes?" dialog shows (#60).
     close_dialog: bool = false,
@@ -1967,6 +1970,8 @@ pub const View = struct {
         }
         // Open files changed on disk (#567).
         try @import("view/disk_watch.zig").frame(v, f, f.focused and !v.was_focused);
+        // Files saving by themselves (#637), before `was_focused` moves.
+        try @import("view/auto_save.zig").frame(v, f);
         // Away: the files as they are, for the focus back to compare.
         if (!f.focused and v.was_focused) try @import("view/lsp_info.zig").focusLost(v);
         v.was_focused = f.focused;
@@ -2389,6 +2394,7 @@ test {
     _ = @import("view/tests/commands_test.zig");
     _ = @import("view/tests/project_test.zig");
     _ = @import("view/tests/save_test.zig");
+    _ = @import("view/tests/auto_save_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");
