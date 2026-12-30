@@ -48,6 +48,44 @@ pub const Colors = struct {
     language: ?*const languages.Language = null,
 };
 
+/// `text` with each tab as spaces to the next multiple of 4 columns:
+/// labels draw a tab as nothing (#631).
+pub fn expandTabs(a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    if (std.mem.indexOfScalar(u8, text, '\t') == null) return text;
+    var out: std.ArrayList(u8) = try .initCapacity(a, text.len + 16);
+    var col: usize = 0;
+    for (text) |c| switch (c) {
+        '\t' => {
+            const n = 4 - col % 4;
+            try out.appendNTimes(a, ' ', n);
+            col += n;
+        },
+        '\n' => {
+            try out.append(a, c);
+            col = 0;
+        },
+        else => {
+            try out.append(a, c);
+            // A column per code point (a character's continuation bytes
+            // aren't).
+            if (c & 0xC0 != 0x80) col += 1;
+        },
+    };
+    return out.items;
+}
+
+/// The language a code block is colored in: its fence's, else the
+/// file's (`fallback`) when it names none or only rustdoc's attributes
+/// (rust-analyzer's docs: ```` ```no_run ````, #631); a name swala has no
+/// language for (`text`, `console`) stays plain.
+pub fn codeLanguage(lang: []const u8, fallback: ?*const languages.Language) ?*const languages.Language {
+    if (lang.len == 0) return fallback;
+    const rustdoc = [_][]const u8{ "ignore", "no_run", "should_panic", "compile_fail", "test_harness", "standalone_crate" };
+    for (rustdoc) |r| if (std.mem.eql(u8, lang, r)) return fallback;
+    if (std.mem.startsWith(u8, lang, "edition20")) return fallback;
+    return languages.byName(lang);
+}
+
 /// Code blocks' spans by their text and language, so a card or README
 /// shown frame after frame is parsed once; dropped when the theme's
 /// styles change (`Set.generation`). Past `max`, the first `max` stay
@@ -158,9 +196,9 @@ fn walk(f: *zui.Ui.Frame, blocks: []const md.Block, x: f32, y_in: f32, width: f3
                 continue;
             },
             .code => blk: {
-                const code = std.mem.trimEnd(u8, b.body.text, "\n");
+                const code = try expandTabs(f.arena, std.mem.trimEnd(u8, b.body.text, "\n"));
                 const cs = opts.colors orelse break :blk .{ code, &[_]ws.RichSpan{} };
-                const l = if (b.lang.len > 0) languages.byName(b.lang) else cs.language;
+                const l = codeLanguage(b.lang, cs.language);
                 break :blk .{ code, try codeSpans(cs.gpa, cs.set, cs.cache, l, code) };
             },
             else => .{ b.body.text, try spansOf(f, b.body, b.kind == .heading) },
@@ -262,4 +300,22 @@ test "codeSpans (#481 review): past the cache's size the first blocks stay cache
     set.restyle();
     _ = try codeSpans(gpa, &set, &cache, zig, "const x0 = 1;");
     try std.testing.expectEqual(1, cache.entries.items.len);
+}
+
+test "codeLanguage (#631): the fence's language; none or rustdoc's attributes the file's; text plain" {
+    const zig = languages.byName("zig");
+    const json = languages.byName("json");
+    try std.testing.expectEqual(json, codeLanguage("json", zig));
+    try std.testing.expectEqual(zig, codeLanguage("", zig));
+    try std.testing.expectEqual(zig, codeLanguage("no_run", zig));
+    try std.testing.expectEqual(zig, codeLanguage("edition2021", zig));
+    try std.testing.expectEqual(null, codeLanguage("text", zig));
+    try std.testing.expectEqual(null, codeLanguage("console", zig));
+}
+
+test "expandTabs (#631): to the next multiple of 4 columns, per line" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("a   b\n    c\n        d\nab  é   x", try expandTabs(arena.allocator(), "a\tb\n\tc\n\t\td\nab\té\tx"));
+    try std.testing.expectEqualStrings("plain", try expandTabs(arena.allocator(), "plain"));
 }
