@@ -173,7 +173,7 @@ pub fn blame(gpa: std.mem.Allocator, repo: *Repo, start: ?Oid, rel: []const u8, 
         std.mem.sort(Place, mine.items, {}, byAt);
         const c_obj = try readKind(repo, gpa, suspects.items[si].oid, .commit);
         defer c_obj.deinit(gpa);
-        const boundary = looked >= opts.max_commits;
+        var boundary = looked >= opts.max_commits;
         looked += 1;
         if (!boundary) {
             const c = object.Commit.parse(c_obj.data) catch return error.Unreadable;
@@ -187,7 +187,15 @@ pub fn blame(gpa: std.mem.Allocator, repo: *Repo, start: ?Oid, rel: []const u8, 
             var np: usize = 0;
             while (parents.next()) |p| {
                 if (np == ps.len) break;
-                const p_obj = try readKind(repo, gpa, p, .commit);
+                // A parent not there (a shallow clone's edge) or not
+                // readable: this commit is where history stops.
+                const p_obj = readKind(repo, gpa, p, .commit) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => {
+                        boundary = true;
+                        continue;
+                    },
+                };
                 defer p_obj.deinit(gpa);
                 const pb = try blobAt(repo, gpa, (object.Commit.parse(p_obj.data) catch return error.Unreadable).tree, rel);
                 ps[np] = p;
@@ -446,6 +454,32 @@ test "blame (#575 review): a parent's blob past the repository's object cap leav
     defer testing.allocator.free(c.message);
     try testing.expect(c.author.len <= max_name and c.email.len <= max_name and c.message.len <= max_message and c.summary.len <= max_name);
     try testing.expectEqual(std.math.minInt(i64), c.time);
+}
+
+test "blame (#575): in a shallow clone the oldest commit there takes what's older, as a boundary" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const base = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    try tmp.dir.createDirPath(testing.io, "full");
+    var full_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const full = try std.fmt.bufPrint(&full_buf, "{s}/full", .{base});
+    try gitDo(full, &.{ "init", "-q" });
+    var t: u32 = 1_700_000_000;
+    try commitFile(full, "a.txt", "one\n", "Ada", &t, "first");
+    try commitFile(full, "a.txt", "one\ntwo\n", "Bob", &t, "second");
+    var url_buf: [std.fs.max_path_bytes + 8]u8 = undefined;
+    try gitDo(base, &.{ "clone", "-q", "--depth", "1", try std.fmt.bufPrint(&url_buf, "file://{s}", .{full}), "shallow" });
+    var shallow_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var repo = (try Repo.discover(testing.allocator, testing.io, try std.fmt.bufPrint(&shallow_buf, "{s}/shallow", .{base}), .{})).?;
+    defer repo.deinit();
+    var b = try blame(testing.allocator, &repo, null, "a.txt", .{});
+    defer b.deinit();
+    try testing.expectEqual(2, b.lines.len);
+    for (b.lines) |l| {
+        try testing.expectEqualStrings("Bob", b.commits[l.commit].author);
+        try testing.expect(b.commits[l.commit].boundary);
+    }
 }
 
 test "blame (#575): a merge's lines to the side they came from; a file deleted and added again starts over; CRLF lines; a binary file refused" {
