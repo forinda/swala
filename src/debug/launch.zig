@@ -250,7 +250,7 @@ const Filler = struct {
         if (std.mem.eql(u8, name, "lineNumber")) return std.fmt.bufPrint(&f.line_buf, "{d}", .{v.line}) catch unreachable;
         if (std.mem.eql(u8, name, "selectedText")) return v.selected;
         if (std.mem.eql(u8, name, "pathSeparator")) return "/";
-        if (std.mem.eql(u8, name, "symbol")) return v.symbol;
+        if (std.mem.eql(u8, name, "symbol") or std.mem.eql(u8, name, "test")) return v.symbol;
         const file_vars = [_][]const u8{ "file", "fileBasename", "fileBasenameNoExtension", "fileDirname", "fileExtname", "relativeFile", "relativeFileDirname" };
         for (file_vars) |n| {
             if (!std.mem.eql(u8, name, n)) continue;

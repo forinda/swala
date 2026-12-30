@@ -150,6 +150,8 @@ pub const menus = [_]Menu{
         act("Run File", .run_file),
         act("Run Selection in REPL", .run_selection),
         act("Stop Running", .stop_running),
+        act("Rerun Last Test", .rerun_last_test),
+        act("Rerun Failed Tests", .rerun_failed_tests),
         sep,
         act("Continue", .continue_debugging),
         act("Pause", .pause_debugging),

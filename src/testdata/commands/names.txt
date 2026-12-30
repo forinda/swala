@@ -100,6 +100,8 @@ remove_all_breakpoints
 rename_file
 rename_symbol
 reopen_closed_tab
+rerun_failed_tests
+rerun_last_test
 restart_debugging
 restrict_folder
 retry_server_downloads

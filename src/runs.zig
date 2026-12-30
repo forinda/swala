@@ -211,6 +211,87 @@ pub fn debugBody(a: std.mem.Allocator, template: std.json.Value, name: []const u
     return .{ .object = o };
 }
 
+/// A test's result (#573).
+pub const Status = enum { passed, failed };
+pub const TestResult = struct { name: []const u8, status: Status };
+
+/// A status word's result: `pass…`, `ok`, `success` passed; `fail…`,
+/// `error`, `not ok`, `panic` failed (any case); else none (skipped…).
+pub fn statusOf(word: []const u8) ?Status {
+    const w = std.mem.trim(u8, word, " \t");
+    const passed = [_][]const u8{ "pass", "ok", "success", "✓", "√" };
+    const failed = [_][]const u8{ "fail", "error", "not ok", "panic", "✗", "×" };
+    for (failed) |x| if (std.ascii.startsWithIgnoreCase(w, x)) return .failed;
+    for (passed) |x| if (std.ascii.startsWithIgnoreCase(w, x)) return .passed;
+    return null;
+}
+
+/// Output lines read for results, at most.
+pub const max_result_lines = 100_000;
+
+/// Each test's result in a run's `output` by `pattern` (its `test` and
+/// `status` groups; checked by plugin.zig), in the order first seen, a
+/// test seen again taking its last status; at most `max` tests.
+pub fn results(a: std.mem.Allocator, output: []const u8, pattern: []const u8, max: usize) error{OutOfMemory}![]const TestResult {
+    const Regex = @import("regex/Regex.zig");
+    var re = Regex.compile(a, pattern, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return &.{},
+    };
+    defer re.deinit(a);
+    const g_test = re.groupNamed("test") orelse return &.{};
+    const g_status = re.groupNamed("status") orelse return &.{};
+    var m = try Regex.Matcher.init(a, &re, .{});
+    defer m.deinit();
+    var out: std.ArrayList(TestResult) = .empty;
+    var it = std.mem.splitScalar(u8, output, '\n');
+    var n: usize = 0;
+    while (it.next()) |raw| : (n += 1) {
+        if (n == max_result_lines) break;
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        var hay: @import("regex/input.zig").Bytes = .{ .bytes = line };
+        _ = try m.find(&hay, 0) orelse continue;
+        const ts = m.group(g_test) orelse continue;
+        const ss = m.group(g_status) orelse continue;
+        const name = std.mem.trim(u8, line[ts.start..ts.end], " \t");
+        const status = statusOf(line[ss.start..ss.end]) orelse continue;
+        if (name.len == 0) continue;
+        const seen = for (out.items) |*r| {
+            if (std.mem.eql(u8, r.name, name)) break r;
+        } else null;
+        if (seen) |r| {
+            r.status = status;
+        } else if (out.items.len < max) {
+            try out.append(a, .{ .name = try a.dupe(u8, name), .status = status });
+        }
+    }
+    return out.items;
+}
+
+/// `debugBody` with `${test}` and `${symbol}` in the template's strings
+/// (nested too) the runnable's `symbol` (#573): a debugger's filter.
+pub fn debugBodyFor(a: std.mem.Allocator, template: std.json.Value, name: []const u8, words: []const []const u8, env: []const Var, cwd: []const u8, symbol: []const u8) error{OutOfMemory}!std.json.Value {
+    return debugBody(a, try named(a, template, symbol), name, words, env, cwd);
+}
+
+fn named(a: std.mem.Allocator, v: std.json.Value, symbol: []const u8) error{OutOfMemory}!std.json.Value {
+    return switch (v) {
+        .string => |t| .{ .string = try std.mem.replaceOwned(u8, a, try std.mem.replaceOwned(u8, a, t, "${test}", symbol), "${symbol}", symbol) },
+        .array => |arr| blk: {
+            var out: std.json.Array = try .initCapacity(a, arr.items.len);
+            for (arr.items) |x| out.appendAssumeCapacity(try named(a, x, symbol));
+            break :blk .{ .array = out };
+        },
+        .object => |o| blk: {
+            var out: std.json.ObjectMap = .empty;
+            var it = o.iterator();
+            while (it.next()) |e| try out.put(a, e.key_ptr.*, try named(a, e.value_ptr.*, symbol));
+            break :blk .{ .object = out };
+        },
+        else => v,
+    };
+}
+
 /// The first enabled plugin's runner of `tag`.
 pub fn runnerFor(enabled: []const *const plugin.Plugin, tag: []const u8) ?struct { plugin: []const u8, runner: *const plugin.Runner } {
     for (enabled) |p| for (p.runners) |*r| if (std.mem.eql(u8, r.tag, tag)) return .{ .plugin = p.id, .runner = r };
@@ -310,4 +391,41 @@ test "debugBody (#571): the template's keys kept; name, request launch, args a l
     try testing.expectEqualStrings("y z", o.get("args").?.array.items[1].string);
     try testing.expectEqualStrings("1", o.get("env").?.object.get("A").?.string);
     try testing.expectEqualStrings("/w", o.get("cwd").?.string);
+}
+
+test "results (#573): each line the pattern matches a test's result by its status word; others passed over; a test twice its last; at most max" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const out =
+        \\=== RUN   TestA
+        \\--- PASS: TestA (0.00s)
+        \\--- FAIL: TestB (0.01s)
+        \\    b_test.go:9: wrong
+        \\--- ok: TestC
+        \\--- FAIL: TestA (0.00s)
+        \\--- maybe: TestD
+    ;
+    const got = try results(a, out, "^--- (?<status>\\w+): (?<test>\\S+)", 10);
+    try testing.expectEqual(3, got.len);
+    try testing.expectEqualStrings("TestA", got[0].name);
+    try testing.expectEqual(.failed, got[0].status);
+    try testing.expectEqualStrings("TestB", got[1].name);
+    try testing.expectEqual(.failed, got[1].status);
+    try testing.expectEqual(.passed, got[2].status);
+    try testing.expectEqual(1, (try results(a, out, "^--- (?<status>\\w+): (?<test>\\S+)", 1)).len);
+    try testing.expectEqual(.passed, statusOf("PASSED").?);
+    try testing.expectEqual(.failed, statusOf("not ok").?);
+    try testing.expectEqual(null, statusOf("skipped"));
+}
+
+test "debugBody (#573): ${test} and ${symbol} in the template's strings filled with the runnable's name, nested ones too" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"type\":\"lldb\",\"program\":\"${file}\",\"filter\":\"${test}\",\"more\":{\"x\":[\"-k ${symbol}\"]}}", .{});
+    const b = try debugBodyFor(a, t, "Debug x", &.{}, &.{}, "/w", "adds");
+    try testing.expectEqualStrings("${file}", b.object.get("program").?.string);
+    try testing.expectEqualStrings("adds", b.object.get("filter").?.string);
+    try testing.expectEqualStrings("-k adds", b.object.get("more").?.object.get("x").?.array.items[0].string);
 }

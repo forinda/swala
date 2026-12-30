@@ -139,6 +139,8 @@ remove_all_breakpoints	fields=false terminal=false edits=false
 rename_file	fields=true terminal=false edits=false
 rename_symbol	fields=false terminal=false edits=true
 reopen_closed_tab	fields=true terminal=false edits=false
+rerun_failed_tests	fields=false terminal=false edits=false
+rerun_last_test	fields=false terminal=false edits=false
 restart_debugging	fields=false terminal=false edits=false
 restrict_folder	fields=true terminal=false edits=false
 retry_server_downloads	fields=true terminal=false edits=false

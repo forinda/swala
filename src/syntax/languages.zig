@@ -138,6 +138,8 @@ pub const json: Language = .{ .names = &.{ "json", "jsonc" }, .extensions = &.{ 
 const runnables_zig =
     \\((function_declaration name: (identifier) @symbol) @run
     \\  (#eq? @symbol "main") (#set! tag zig-main) (#set! parent source_file))
+    \\((test_declaration [(string) (identifier)] @symbol) @run
+    \\  (#set! tag zig-test))
 ;
 
 pub const zig: Language = .{ .names = &.{"zig"}, .extensions = &.{ ".zig", ".zon" }, .grammar = ts.Language.zig, .highlights = ts.highlights_zig, .injections = ts.injections_zig, .runnables = runnables_zig, .later_wins = true, .lexer = .{

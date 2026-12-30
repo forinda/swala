@@ -1863,6 +1863,7 @@ pub const View = struct {
         try @import("view/breakpoints.zig").syncAll(v);
         try @import("view/debugging.zig").poll(v, f);
         @import("view/runnables.zig").poll(v);
+        @import("view/test_runs.zig").poll(v);
         try @import("view/composer.zig").poll(v, f);
         try @import("view/dropping.zig").pending(v, f);
         @import("view/fetching.zig").poll(v, f);
@@ -2444,6 +2445,7 @@ test {
     _ = @import("view/tests/code_lens_test.zig");
     _ = @import("view/tests/runnables_test.zig");
     _ = @import("view/tests/run_file_test.zig");
+    _ = @import("view/tests/test_runs_test.zig");
     _ = @import("view/tests/decorations_test.zig");
     _ = @import("view/tests/breakpoints_test.zig");
     _ = @import("view/tests/debug_test.zig");

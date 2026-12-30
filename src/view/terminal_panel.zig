@@ -559,6 +559,20 @@ pub const Terminals = struct {
         gpa.destroy(c);
     }
 
+    /// A capture let go of, its tab kept open (#573: a test run's output
+    /// read once it ended).
+    pub fn dropCapture(p: *Terminals, id: u32) void {
+        const gpa = p.gpa orelse return;
+        const c = p.captureOf(id) orelse return;
+        if (p.termOf(c)) |i| p.list.items[i].capture = null;
+        for (p.captures.items, 0..) |x, i| if (x == c) {
+            _ = p.captures.orderedRemove(i);
+            break;
+        };
+        c.text.deinit(gpa);
+        gpa.destroy(c);
+    }
+
     /// An agent's terminal shown in the dock, if its tab is open.
     pub fn showCapture(p: *Terminals, id: u32) bool {
         const c = p.captureOf(id) orelse return false;
