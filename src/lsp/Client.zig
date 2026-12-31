@@ -15,10 +15,11 @@
 //! isn't a JSON-RPC object, or output it stops reading (`max_out`) kills
 //! it (`state` `.dead`): never the editor. A write to a server that went
 //! away (EPIPE) is a death too, with SIGPIPE ignored.
-// ponytail: Linux only (the pipes are read with Linux's syscalls, as
-// zui's `Sources` watches fds only there). zui's `Sources.spawn` and
-// `kill` (forinda/z-ui#633) could take the spawning, pipes and reaping
-// over: a story of its own. No timeout for `initialize`
+// The pipes are `pipes.zig`'s ends (#670): Linux fds, or on Windows a
+// child of zui's `Sources` (`pipes.spawnChild`), or a test's in memory.
+// ponytail: Linux spawns and reaps with its own fds and wait4; zui's
+// `Sources.spawn` there too would be one way for both: a story of its
+// own. No timeout for `initialize`
 // or requests: a server that never answers is only killed once its
 // unread input passes `max_out`.
 
@@ -28,6 +29,9 @@ const builtin = @import("builtin");
 const linux = std.os.linux;
 const framing = @import("framing.zig");
 const position = @import("position.zig");
+pub const pipes = @import("pipes.zig");
+/// One end of a server's pipe (#670).
+pub const End = pipes.End;
 const Buffer = @import("../Buffer.zig");
 const Rope = Buffer.Rope;
 
@@ -90,10 +94,9 @@ pub const Capabilities = struct {
     }
 };
 
-/// The client's ends of the server's stdin and stdout, and its process.
 /// A started server's ends: its stdin, stdout, its stderr when piped
-/// (#361: `spawnWith` `.pipe`; -1 when it's swala's), its process.
-pub const Pipes = struct { to_server: i32, from_server: i32, errors: i32 = -1, pid: ?linux.pid_t = null };
+/// (#361: `spawnWith` `.pipe`; `.none` when it's swala's), its process.
+pub const Pipes = pipes.Pipes;
 
 /// At most this much of a server's stderr waits to be taken (`errors`);
 /// past it, what comes is dropped until it's taken.
@@ -449,8 +452,13 @@ pub const max_read = 4 << 20;
 gpa: std.mem.Allocator,
 state: State = .dead,
 pid: ?linux.pid_t = null,
-to: i32 = -1,
-from: i32 = -1,
+/// Its process as a child of zui's `Sources` (Windows), else null.
+child: ?Pipes.Proc = null,
+/// Counts its starts: which run of the server an answer is for (a pid
+/// is null on Windows and in tests).
+serial: u32 = 0,
+to: End = .none,
+from: End = .none,
 reader: framing.Reader = .{},
 out: std.ArrayList(u8) = .empty,
 /// Bytes of `out` already written.
@@ -469,8 +477,8 @@ ts_version_len: usize = 0,
 ts_source: TsSource = .none,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
-/// Its stderr's read end when piped (#361), else -1.
-err: i32 = -1,
+/// Its stderr's read end when piped (#361), else `.none`.
+err: End = .none,
 /// What it wrote to stderr, not yet taken (`readErrors`; the owner
 /// takes and clears it).
 errors: std.ArrayList(u8) = .empty,
@@ -493,23 +501,19 @@ pub fn readErrors(c: *Client) void {
     readErrorsFrom(c.gpa, &c.err, &c.errors);
 }
 
-/// `readErrors` for any client (#325: a debug adapter's): what `fd`
-/// holds into `errors`, `fd` closed and -1 at its end.
-pub fn readErrorsFrom(gpa: std.mem.Allocator, fd: *i32, errors: *std.ArrayList(u8)) void {
-    if (fd.* < 0) return;
+/// `readErrors` for any client (#325: a debug adapter's): what `end`
+/// holds into `errors`, `end` closed and `.none` at its end.
+pub fn readErrorsFrom(gpa: std.mem.Allocator, end: *End, errors: *std.ArrayList(u8)) void {
+    if (!end.isOpen()) return;
     var buf: [16 << 10]u8 = undefined;
     var total: usize = 0;
     while (total < max_err_read) {
-        const rc = linux.read(fd.*, &buf, @min(buf.len, max_err_read - total));
-        switch (linux.errno(rc)) {
-            .SUCCESS => {},
-            .INTR => continue,
-            .AGAIN => return,
-            else => {},
-        }
-        if (linux.errno(rc) != .SUCCESS or rc == 0) {
-            _ = linux.close(fd.*);
-            fd.* = -1;
+        const rc = end.read(buf[0..@min(buf.len, max_err_read - total)]) catch |e| switch (e) {
+            error.WouldBlock => return,
+            error.Failed => 0,
+        };
+        if (rc == 0) {
+            end.close();
             return;
         }
         total += rc;
@@ -528,10 +532,12 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
     ignoreSigpipe();
     const p = try launch.call(launch.ctx, argv, launch.tool);
     c.state = .starting;
+    c.serial +%= 1;
     c.pid = p.pid;
+    c.child = p.child;
     c.to = p.to_server;
     c.from = p.from_server;
-    if (c.err >= 0) _ = linux.close(c.err);
+    c.err.close();
     c.err = p.errors;
     c.reader.buf.clearRetainingCapacity();
     c.reader.taken = 0;
@@ -540,7 +546,11 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
     c.pending.clearRetainingCapacity();
     c.caps = .{};
     const name = std.fs.path.basename(root_uri);
-    const pid = if (builtin.os.tag == .linux) @as(?i64, linux.getpid()) else null;
+    const pid: ?i64 = switch (builtin.os.tag) {
+        .linux => linux.getpid(),
+        .windows => std.os.windows.GetCurrentProcessId(),
+        else => null,
+    };
     const folders = &[_]struct { uri: []const u8, name: []const u8 }{.{ .uri = root_uri, .name = name }};
     const offered = .{
         .general = .{ .positionEncodings = &[_][]const u8{ "utf-8", "utf-16" } },
@@ -653,16 +663,13 @@ pub fn readable(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)
     var buf: [64 << 10]u8 = undefined;
     var total: usize = 0;
     while (total < max_read) {
-        const rc = linux.read(c.from, &buf, buf.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => {},
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| {
+        const rc = c.from.read(&buf) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Failed => {
                 log.info("server's output: {t}; stopped", .{e});
                 return c.kill();
             },
-        }
+        };
         if (rc == 0) {
             log.info("server closed its output; stopped", .{});
             return c.kill();
@@ -696,16 +703,13 @@ pub fn take(c: *Client, arena: std.mem.Allocator, bytes: []const u8, out: *std.A
 pub fn writable(c: *Client) void {
     while (c.state != .dead and c.written < c.out.items.len) {
         const left = c.out.items[c.written..];
-        const rc = linux.write(c.to, left.ptr, left.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => c.written += rc,
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| {
+        c.written += c.to.write(left) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Broken, error.Failed => {
                 log.info("server's input: {t}; stopped", .{e});
                 return c.kill();
             },
-        }
+        };
     }
     if (c.written == c.out.items.len) {
         c.out.clearRetainingCapacity();
@@ -1109,16 +1113,12 @@ pub fn shutdown(c: *Client, wait_ms: u32) void {
         c.notify("exit", null) catch {};
         c.writable();
     }
-    if (c.to >= 0) {
-        _ = linux.close(c.to);
-        c.to = -1;
-    }
-    if (c.pid) |pid| {
+    c.to.close();
+    if (c.pid != null) {
+        var p: Pipes = .{ .to_server = .none, .from_server = .none, .pid = c.pid };
         var waited: u32 = 0;
         while (waited < wait_ms) : (waited += 10) {
-            var status: i32 = 0;
-            const rc = linux.wait4(pid, &status, linux.W.NOHANG, null);
-            if (linux.errno(rc) != .SUCCESS or rc == pid) {
+            if (p.exited()) {
                 c.pid = null;
                 break;
             }
@@ -1132,21 +1132,14 @@ pub fn shutdown(c: *Client, wait_ms: u32) void {
 /// Ends the server now: pipes closed, the process killed and reaped.
 pub fn kill(c: *Client) void {
     // Its last words (a crash's) are read before its stderr closes.
-    if (c.err >= 0) {
-        c.readErrors();
-        if (c.err >= 0) _ = linux.close(c.err);
-        c.err = -1;
-    }
-    if (c.to >= 0) _ = linux.close(c.to);
-    if (c.from >= 0) _ = linux.close(c.from);
-    c.to = -1;
-    c.from = -1;
-    if (c.pid) |pid| {
-        _ = linux.kill(pid, .KILL);
-        var status: i32 = 0;
-        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
-    }
+    c.readErrors();
+    var p: Pipes = .{ .to_server = c.to, .from_server = c.from, .errors = c.err, .pid = c.pid, .child = c.child };
+    p.end();
+    c.to = .none;
+    c.from = .none;
+    c.err = .none;
     c.pid = null;
+    c.child = null;
     c.state = .dead;
     c.pending.clearRetainingCapacity();
     c.out.clearRetainingCapacity();
@@ -1952,8 +1945,7 @@ pub fn spawn(io: std.Io, argv: []const []const u8, env: ?*const std.process.Envi
 /// `spawn`, its stderr swala's (`inherit`) or piped (`pipe`, #361: the
 /// Output panel's channel), nonblocking too.
 pub fn spawnWith(io: std.Io, argv: []const []const u8, env: ?*const std.process.Environ.Map, errors: enum { inherit, pipe }) LaunchError!Pipes {
-    // ponytail: pipes as Linux fds only; Windows' handles and
-    // overlapped reads are #614's language servers story.
+    // Windows' go through zui's `Sources` (`pipes.spawnChild`, #670).
     if (builtin.os.tag != .linux) return error.Failed;
     const child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = if (errors == .pipe) .pipe else .inherit }) catch |e| return switch (e) {
         error.FileNotFound => error.NotFound,
@@ -1963,8 +1955,8 @@ pub fn spawnWith(io: std.Io, argv: []const []const u8, env: ?*const std.process.
             return error.Failed;
         },
     };
-    const p: Pipes = .{ .to_server = child.stdin.?.handle, .from_server = child.stdout.?.handle, .errors = if (child.stderr) |e| e.handle else -1, .pid = child.id.? };
-    for ([_]i32{ p.to_server, p.from_server, p.errors }) |fd| {
+    const p: Pipes = .{ .to_server = .{ .fd = child.stdin.?.handle }, .from_server = .{ .fd = child.stdout.?.handle }, .errors = if (child.stderr) |e| .{ .fd = e.handle } else .none, .pid = child.id.? };
+    for ([_]i32{ p.to_server.fdOf(), p.from_server.fdOf(), p.errors.fdOf() }) |fd| {
         if (fd < 0) continue;
         const flags = linux.fcntl(fd, linux.F.GETFL, 0);
         _ = linux.fcntl(fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
@@ -2546,7 +2538,7 @@ test "a body that isn't JSON-RPC closes the server" {
         try r.f.send(bad);
         try r.pump();
         try testing.expectEqual(.dead, r.c.state);
-        try testing.expectEqual(-1, r.c.from);
+        try testing.expect(!r.c.from.isOpen());
     }
 }
 
@@ -2559,7 +2551,7 @@ test "a server that crashes: dead, its pipes closed" {
     r.f.closeOut();
     try r.pump();
     try testing.expectEqual(.dead, r.c.state);
-    try testing.expectEqual(-1, r.c.to);
+    try testing.expect(!r.c.to.isOpen());
 }
 
 test "a server that stops reading is killed once too much waits" {
@@ -2598,6 +2590,7 @@ test "a write to a server gone (EPIPE) is a death, not swala's" {
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
+    r.f.real_pipes = true; // a Linux pipe: its write raises SIGPIPE
     const gpa = testing.allocator;
     try r.ready(incremental);
     r.f.closeIn();
@@ -2618,6 +2611,7 @@ test "a request to a server gone (EPIPE) gives no id: nothing waits for an answe
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
+    r.f.real_pipes = true; // a Linux pipe: its write raises SIGPIPE
     try r.ready("{\"capabilities\":{\"workspaceSymbolProvider\":true}}");
     r.f.closeIn();
     try testing.expectEqual(null, try r.c.askWorkspaceSymbols("x"));
@@ -2686,7 +2680,7 @@ test "a real process's stderr (#361): piped, kept in `errors` (its last words to
     const launch: Launch = .{ .ctx = &spawned, .call = Spawned.call };
     // It reads `initialize`'s first line, says oops and ends.
     try c.start(launch, &.{ "/bin/sh", "-c", "echo starting >&2; read x; echo oops >&2; exit 3" }, "file:///p", null);
-    try testing.expect(c.err >= 0);
+    try testing.expect(c.err.isOpen());
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var heard: std.ArrayList(Heard) = .empty;
@@ -2699,14 +2693,14 @@ test "a real process's stderr (#361): piped, kept in `errors` (its last words to
     }
     try testing.expectEqual(.dead, c.state);
     try testing.expectEqualStrings("starting\noops\n", c.errors.items);
-    try testing.expectEqual(-1, c.err);
+    try testing.expect(!c.err.isOpen());
 
     // More than `max_errors` waiting: the rest dropped until taken.
     var fds: [2]i32 = undefined;
     try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true })));
     defer _ = linux.close(fds[1]);
     c.errors.clearRetainingCapacity();
-    c.err = fds[0];
+    c.err = .{ .fd = fds[0] };
     const chunk: [4096]u8 = @splat('x');
     var put: usize = 0;
     while (put < max_errors + 8192) : (put += chunk.len) {
@@ -2726,11 +2720,11 @@ test "readErrors (#379 review): a server writing stderr without pause doesn't ho
     defer c.errors.deinit(testing.allocator);
     var fds: [2]i32 = undefined;
     try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true })));
-    defer _ = linux.close(fds[0]);
+    defer c.err.close();
     defer _ = linux.close(fds[1]);
     // A pipe holding more than a call reads (F_SETPIPE_SZ).
     if (linux.errno(linux.fcntl(fds[1], 1031, 4 * max_err_read)) != .SUCCESS) return error.SkipZigTest;
-    c.err = fds[0];
+    c.err = .{ .fd = fds[0] };
     const chunk: [4096]u8 = @splat('x');
     var put: usize = 0;
     while (put < 2 * max_err_read) : (put += chunk.len) _ = linux.write(fds[1], &chunk, chunk.len);
@@ -2739,7 +2733,7 @@ test "readErrors (#379 review): a server writing stderr without pause doesn't ho
     var left: c_int = 0;
     _ = linux.ioctl(fds[0], linux.T.FIONREAD, @intFromPtr(&left));
     try testing.expectEqual(max_err_read, @as(usize, @intCast(left)));
-    try testing.expect(c.err >= 0);
+    try testing.expect(c.err.isOpen());
 }
 
 test "a real process: its exit is heard through a Sources watch and it is reaped; a missing one says so" {
@@ -2766,7 +2760,7 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     const pid = spawned.pid.?;
     var sources = @import("zui").Sources.init(testing.allocator);
     defer sources.deinit();
-    if (c.from >= 0) try sources.watchFd(c.from, .{ .readable = true });
+    if (c.from.isOpen()) try sources.watchFd(c.from.fdOf(), .{ .readable = true });
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var heard: std.ArrayList(Heard) = .empty;
@@ -2774,7 +2768,7 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     while (c.state != .dead and waited < 500) : (waited += 1) {
         if (sources.tick(0)) {
             const got = try sources.take(arena.allocator());
-            for (got.fds) |fd| if (fd.fd == c.from) try c.readable(arena.allocator(), &heard);
+            for (got.fds) |fd| if (fd.fd == c.from.fdOf()) try c.readable(arena.allocator(), &heard);
         } else {
             var ts: linux.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
             _ = linux.nanosleep(&ts, null);

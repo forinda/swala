@@ -217,8 +217,10 @@ const Asked = struct {
 gpa: std.mem.Allocator,
 state: State = .dead,
 pid: ?linux.pid_t = null,
-to: i32 = -1,
-from: i32 = -1,
+/// Its process as a child of zui's `Sources` (Windows), else null.
+child: ?lsp.Pipes.Proc = null,
+to: lsp.End = .none,
+from: lsp.End = .none,
 /// What the agent wrote: whole lines handled, the rest waits.
 in: std.ArrayList(u8) = .empty,
 /// Bytes of `in` looked through for a newline already.
@@ -242,9 +244,9 @@ out_limit: usize = max_out,
 /// requests (#515, #516); an agent doesn't ask for what isn't offered.
 offer_fs: bool = true,
 offer_terminal: bool = true,
-/// The agent's stderr when piped, -1 otherwise; what it wrote, read by
+/// The agent's stderr when piped, `.none` otherwise; what it wrote, read by
 /// `readErrors`, waits in `errors` to be taken.
-err: i32 = -1,
+err: lsp.End = .none,
 errors: std.ArrayList(u8) = .empty,
 
 pub fn init(gpa: std.mem.Allocator) Client {
@@ -277,6 +279,7 @@ pub fn start(c: *Client, launcher: Launch, argv: []const []const u8) (LaunchErro
     c.told = false;
     c.why_len = 0;
     c.pid = p.pid;
+    c.child = p.child;
     c.to = p.to_server;
     c.from = p.from_server;
     c.err = p.errors;
@@ -430,13 +433,10 @@ pub fn readable(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)
     while (total < max_read) {
         // Room first: bytes out of the pipe must never be lost to memory.
         try c.in.ensureUnusedCapacity(c.gpa, buf.len);
-        const rc = linux.read(c.from, &buf, buf.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => {},
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| return c.finishFmt("reading the agent: {t}", .{e}),
-        }
+        const rc = c.from.read(&buf) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Failed => return c.finishFmt("reading the agent: {t}", .{e}),
+        };
         if (rc == 0) return c.finish("the agent closed its output");
         total += rc;
         try c.take(arena, buf[0..rc], out);
@@ -476,13 +476,10 @@ pub fn writable(c: *Client) void {
     const from = c.written;
     while (c.state != .dead and c.written < c.out.items.len) {
         const left = c.out.items[c.written..];
-        const rc = linux.write(c.to, left.ptr, left.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => c.written += rc,
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| return c.finishFmt("writing to the agent: {t}", .{e}),
-        }
+        c.written += c.to.write(left) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Broken, error.Failed => return c.finishFmt("writing to the agent: {t}", .{e}),
+        };
     }
     if (c.written == c.out.items.len) {
         c.out.clearRetainingCapacity();
@@ -496,20 +493,16 @@ pub fn writable(c: *Client) void {
 pub fn close(c: *Client) void {
     // What it wrote last is kept for `errors`: why it went away.
     c.readErrors();
-    if (c.err >= 0) _ = linux.close(c.err);
-    c.err = -1;
-    if (c.to >= 0) _ = linux.close(c.to);
-    if (c.from >= 0) _ = linux.close(c.from);
-    c.to = -1;
-    c.from = -1;
-    if (c.pid) |pid| {
-        // ponytail: the agent alone, not what it started (`npx` wrappers'
-        // children see stdin close); its own process group when #514 spawns.
-        _ = linux.kill(pid, .KILL);
-        var status: i32 = 0;
-        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
-    }
+    // ponytail: on Linux the agent alone, not what it started (`npx`
+    // wrappers' children see stdin close); its own process group when
+    // #514 spawns. On Windows its job: all it started.
+    var p: lsp.Pipes = .{ .to_server = c.to, .from_server = c.from, .errors = c.err, .pid = c.pid, .child = c.child };
+    p.end();
+    c.to = .none;
+    c.from = .none;
+    c.err = .none;
     c.pid = null;
+    c.child = null;
     c.state = .dead;
     c.pending.clearRetainingCapacity();
     c.asked.clearRetainingCapacity();
@@ -590,7 +583,7 @@ fn notify(c: *Client, method: []const u8, params: anytype) error{OutOfMemory}!vo
 /// `body` (one JSON message: Stringify escapes every newline) and its
 /// line's end onto what goes out, then written as far as it goes.
 fn queue(c: *Client, body: []const u8) error{OutOfMemory}!void {
-    if (c.to < 0) return;
+    if (!c.to.isOpen()) return;
     std.debug.assert(std.mem.indexOfScalar(u8, body, '\n') == null);
     if (c.written > 0) {
         const left = c.out.items.len - c.written;
@@ -1229,8 +1222,7 @@ test "acp (#512): a large message to an agent that reads isn't the agent not rea
         @memset(big, 'x');
         const Block = struct { type: []const u8, text: []const u8 };
         _ = try r.c.prompt("s1", [_]Block{.{ .type = "text", .text = big }});
-        var some: [16 << 10]u8 = undefined;
-        _ = linux.read(r.f.in, &some, some.len);
+        _ = r.f.drainSome(16 << 10);
         _ = r.c.prompt("s1", [_]Block{.{ .type = "text", .text = "more" }}) catch {};
         try testing.expectEqual(.dead, r.c.state);
         try testing.expect(std.mem.startsWith(u8, r.c.why(), "the agent stopped reading"));

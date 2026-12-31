@@ -30,6 +30,9 @@ pub const not_here = if (builtin.os.tag == .windows) "on Windows" else "on this 
 /// zui watches fds here, handles on Windows (z-ui#1064), where language
 /// servers don't run.
 const posix_fds = builtin.os.tag != .windows;
+/// Where servers run (#670): Linux on its fds, Windows through zui's
+/// `Sources` children.
+pub const here = builtin.os.tag == .linux or builtin.os.tag == .windows;
 const zui = @import("zui");
 const Client = @import("Client.zig");
 const position = @import("position.zig");
@@ -413,6 +416,9 @@ pub const Server = struct {
     /// Its stderr's fd watched (#361), or -1.
     watched_err: i32 = -1,
     watched_to: i32 = -1,
+    /// Windows: its stdin watched writable in `Sources` (a watch made
+    /// again would put off its retry, so it's made once).
+    watching_in: bool = false,
     /// When it last died (frame clock), within the window.
     deaths: [max_deaths]i64 = undefined,
     deaths_len: usize = 0,
@@ -638,14 +644,15 @@ pub fn poll(s: *Servers, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         sv.timer = null;
         s.start(sv);
     };
+    // Every live server read and written each poll (#670): its watches
+    // only wake the window (on Windows zui reads its pipes itself), and a
+    // read with nothing there costs one EAGAIN.
     var heard: std.ArrayList(Client.Heard) = .empty;
-    if (comptime posix_fds) for (f.fds) |fd| for (s.servers.items) |sv| {
-        if (fd.fd == sv.watched_from and sv.client.state != .dead) {
-            heard.clearRetainingCapacity();
-            try sv.client.readable(f.arena, &heard);
-            for (heard.items) |h| try s.apply(sv, f, h);
-        }
-        if (fd.fd == sv.watched_to and sv.client.state != .dead) sv.client.writable();
+    for (s.servers.items) |sv| if (sv.client.state != .dead) {
+        heard.clearRetainingCapacity();
+        try sv.client.readable(f.arena, &heard);
+        for (heard.items) |h| try s.apply(sv, f, h);
+        if (sv.client.wantsWrite()) sv.client.writable();
     };
     for (f.fetched) |done| for (s.schema_waits.items, 0..) |w, i| if (w.fetch == done.id) {
         var taken = s.schema_waits.swapRemove(i);
@@ -1800,11 +1807,10 @@ fn start(s: *Servers, sv: *Server) void {
         sv.waiting = true;
         return;
     }
-    // ponytail: Linux only (the client's pipes and processes are Linux
-    // syscalls); Windows and macOS want their own spawn and pipes, which
-    // zui's `Sources.spawn` (forinda/z-ui#633) is Linux only too.
-    if (builtin.os.tag != .linux) {
-        log.info("{s}: language servers run on Linux only for now", .{sv.language});
+    // ponytail: Linux and Windows (#670); macOS wants its own spawn and
+    // pipes, which zui's `Sources.spawn` doesn't do there yet.
+    if (!here) {
+        log.info("{s}: language servers run on Linux and Windows only for now", .{sv.language});
         // #615: said once a run, not only logged.
         if (!s.said_unsupported) {
             s.said_unsupported = true;
@@ -2083,23 +2089,40 @@ fn watch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
 /// still read each frame, it only wakes no frame then). A watch that
 /// failed isn't recorded, so the next frame tries again.
 fn watchIn(sources: *zui.Sources, sv: *Server) void {
-    if (comptime !posix_fds) return;
     if (sv.client.state == .dead) return;
-    if (sv.watched_from != sv.client.from) {
-        if (sources.watchFd(sv.client.from, .{ .readable = true })) |_| {
-            sv.watched_from = sv.client.from;
+    if (comptime !posix_fds) {
+        // zui watches a child's stdout and stderr itself; its stdin only
+        // while output waits.
+        const c = sv.client.child orelse return;
+        const stdin = (sources.pipes(c.process) orelse return).stdin orelse return;
+        if (sv.client.wantsWrite() and !sv.watching_in) {
+            if (sources.watchFd(stdin, .{ .writable = true })) |_| {
+                sv.watching_in = true;
+            } else |e| log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e });
+        } else if (!sv.client.wantsWrite() and sv.watching_in) {
+            sources.unwatchFd(stdin);
+            sv.watching_in = false;
+        }
+        return;
+    }
+    const from = sv.client.from.fdOf();
+    const to = sv.client.to.fdOf();
+    const err = sv.client.err.fdOf();
+    if (sv.watched_from != from and from >= 0) {
+        if (sources.watchFd(from, .{ .readable = true })) |_| {
+            sv.watched_from = from;
         } else |e| log.warn("{s}: its output isn't watched: {t}", .{ sv.argv[0], e });
     }
     if (sv.client.wantsWrite()) {
-        if (sv.watched_to != sv.client.to) {
-            if (sources.watchFd(sv.client.to, .{ .writable = true })) |_| {
-                sv.watched_to = sv.client.to;
+        if (sv.watched_to != to and to >= 0) {
+            if (sources.watchFd(to, .{ .writable = true })) |_| {
+                sv.watched_to = to;
             } else |e| if (sv.watched_err >= 0) {
                 // stderr gives its place to stdin, which can't wait.
                 sources.unwatchFd(sv.watched_err);
                 sv.watched_err = -1;
-                if (sources.watchFd(sv.client.to, .{ .writable = true })) |_| {
-                    sv.watched_to = sv.client.to;
+                if (sources.watchFd(to, .{ .writable = true })) |_| {
+                    sv.watched_to = to;
                 } else |e2| log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e2 });
             } else log.warn("{s}: its input isn't watched: {t}", .{ sv.argv[0], e });
         }
@@ -2109,9 +2132,9 @@ fn watchIn(sources: *zui.Sources, sv: *Server) void {
     }
     // Its stderr wakes the window too (#361), when there's room; none:
     // read each frame all the same, quietly tried again later.
-    if (sv.watched_err != sv.client.err and sv.client.err >= 0 and !sv.client.wantsWrite()) {
-        if (sources.watchFd(sv.client.err, .{ .readable = true })) |_| {
-            sv.watched_err = sv.client.err;
+    if (sv.watched_err != err and err >= 0 and !sv.client.wantsWrite()) {
+        if (sources.watchFd(err, .{ .readable = true })) |_| {
+            sv.watched_err = err;
         } else |_| {}
     }
 }
@@ -2126,6 +2149,8 @@ fn unwatch(s: *Servers, sv: *Server, f: *zui.Ui.Frame) void {
     sv.watched_from = -1;
     sv.watched_to = -1;
     sv.watched_err = -1;
+    // Windows: the stdin watch went with its child (`Sources.kill`).
+    sv.watching_in = false;
 }
 
 // --- documents
@@ -2208,8 +2233,9 @@ pub const max_schema_waits = 64;
 /// A schema being fetched for a server's `vscode/content` (#505).
 const SchemaWait = struct {
     sv: *Server,
-    /// The server's process: another run's request isn't answered.
-    pid: ?i32,
+    /// The server's run (`Client.serial`): another run's request isn't
+    /// answered.
+    serial: u32,
     id: union(enum) { int: i64, text: []u8 },
     uri: []u8,
     fetch: u32,
@@ -2315,7 +2341,7 @@ fn schemaContent(s: *Servers, sv: *Server, f: *zui.Ui.Frame, id: std.json.Value,
                 var why: [160]u8 = undefined;
                 return sv.client.refuseContent(id, std.fmt.bufPrint(&why, "The schema can't be fetched: {t}", .{e}) catch "The schema can't be fetched");
             };
-            s.schema_waits.appendAssumeCapacity(.{ .sv = sv, .pid = sv.client.pid, .id = wid, .uri = owned_uri, .fetch = fid, .stale = stale, .deadline_ms = f.time_ms + schema_total_ms });
+            s.schema_waits.appendAssumeCapacity(.{ .sv = sv, .serial = sv.client.serial, .id = wid, .uri = owned_uri, .fetch = fid, .stale = stale, .deadline_ms = f.time_ms + schema_total_ms });
             stale = null;
         },
     }
@@ -2356,7 +2382,7 @@ pub const max_schema_hops = 5;
 fn fetchedSchema(s: *Servers, f: *zui.Ui.Frame, w: *SchemaWait, result: zui.net.Error!zui.net.Response) error{OutOfMemory}!bool {
     // Its server still running the same process.
     const live = for (s.servers.items) |x| {
-        if (x == w.sv) break x.client.state != .dead and x.client.pid == w.pid;
+        if (x == w.sv) break x.client.state != .dead and x.client.serial == w.serial;
     } else false;
     if (!live) return false;
     if (!s.trusted) {
@@ -3108,6 +3134,9 @@ pub const Spawner = struct {
     env: ?*const env_probe.Env = null,
     config: *const Config,
     root: ?[]const u8 = null,
+    /// Windows (#670): the window's `Sources`, which start and read the
+    /// servers there; set by main. None: a launch fails.
+    sources: ?*zui.Sources = null,
 
     pub fn launch(sp: *Spawner) Client.Launch {
         return .{ .ctx = sp, .call = call };
@@ -3125,7 +3154,9 @@ pub const Spawner = struct {
             error.NotThere => error.NotThere,
             error.NotFound => error.NotFound,
         };
-        return Client.spawnWith(sp.io, args, if (sp.env != null) &map else null, .pipe);
+        const env = if (sp.env != null) &map else null;
+        if (builtin.os.tag == .windows) return Client.pipes.spawnChild(sp.sources orelse return error.Failed, sp.io, args, env, .pipe);
+        return Client.spawnWith(sp.io, args, env, .pipe);
     }
 };
 
@@ -3837,8 +3868,9 @@ test "a server starts in the merged environment, found on its PATH (#150)" {
     var sp: Spawner = .{ .io = io, .gpa = testing.allocator, .env = &env, .config = &config };
     const l = sp.launch();
     const p = try l.call(l.ctx, &.{"fake-ls"}, null);
-    _ = std.os.linux.close(p.to_server);
-    _ = std.os.linux.close(p.from_server);
+    var ends = p;
+    ends.to_server.close();
+    ends.from_server.close();
     var tries: usize = 0;
     const out = while (tries < 2000) : (tries += 1) {
         break tmp.dir.readFileAlloc(io, "out", testing.allocator, .limited(256)) catch {
@@ -4590,7 +4622,7 @@ test "a server's stderr (#361): taken each frame into its Output channel, \"<pro
     var fds: [2]i32 = undefined;
     try testing.expectEqual(.SUCCESS, std.os.linux.errno(std.os.linux.pipe2(&fds, .{ .NONBLOCK = true })));
     defer _ = std.os.linux.close(fds[1]);
-    sv.client.err = fds[0];
+    sv.client.err = .{ .fd = fds[0] };
     const said = "info: \x1b[1mready\x1b[0m\n";
     _ = std.os.linux.write(fds[1], said, said.len);
     try r.frame(0);
@@ -5245,9 +5277,9 @@ test "watchIn (#379 review): with zui's watches full, a server's stdin takes its
     sv.client = .init(std.testing.allocator);
     defer sv.client.out.deinit(std.testing.allocator);
     sv.client.state = .ready;
-    sv.client.from = pipes[0][0];
-    sv.client.err = pipes[1][0];
-    sv.client.to = pipes[2][1];
+    sv.client.from = .{ .fd = pipes[0][0] };
+    sv.client.err = .{ .fd = pipes[1][0] };
+    sv.client.to = .{ .fd = pipes[2][1] };
     // Others hold all but two of zui's watches.
     var dummy: [zui.Sources.max_fds - 2]i32 = undefined;
     for (&dummy) |*d| {

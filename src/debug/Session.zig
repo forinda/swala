@@ -933,8 +933,8 @@ pub fn watchIn(s: *Session, sources: *zui.Sources) void {
     // zui watches handles on Windows (z-ui#1064); a session runs on Linux only.
     if (comptime builtin.os.tag == .windows) return;
     const live = s.state != .idle and s.client.state != .dead;
-    const from = if (live) s.client.from else -1;
-    const to = if (live and s.client.wantsWrite()) s.client.to else -1;
+    const from = if (live) s.client.from.fdOf() else -1;
+    const to = if (live and s.client.wantsWrite()) s.client.to.fdOf() else -1;
     if (s.watched_from != from) {
         if (s.watched_from >= 0) sources.unwatchFd(s.watched_from);
         s.watched_from = -1;
@@ -943,7 +943,7 @@ pub fn watchIn(s: *Session, sources: *zui.Sources) void {
         } else |e| log.warn("the adapter's output isn't watched: {t}", .{e});
     }
     // Its stderr wakes the window too, for Output's Debug channel.
-    const err = if (live) s.client.err else -1;
+    const err = if (live) s.client.err.fdOf() else -1;
     if (s.watched_err != err) {
         if (s.watched_err >= 0) sources.unwatchFd(s.watched_err);
         s.watched_err = -1;
@@ -1100,12 +1100,13 @@ test "debug session (#484 review): the adapter's stderr watched, waking the wind
     r.init();
     defer r.deinit();
     r.f.with_errors = true;
+    r.f.real_pipes = true; // a Linux fd to watch
     try running(&r);
-    try testing.expect(r.s.client.err >= 0);
+    try testing.expect(r.s.client.err.isOpen());
     var sources = zui.Sources.init(testing.allocator);
     defer sources.deinit();
     r.s.watchIn(&sources);
-    try testing.expectEqual(r.s.client.err, r.s.watched_err);
+    try testing.expectEqual(r.s.client.err.fdOf(), r.s.watched_err);
 }
 
 test "debug session (#484 review): a file's older setBreakpoints answered after its newer one changes nothing" {
@@ -1351,8 +1352,8 @@ test "debug session (#325): over a loopback port: connected, initialize sent" {
     try r.s.start(r.f.launch(), &.{}, .{ .debugger = null, .port = port, .request = .attach, .arguments = .null }, "Attach", "debugpy");
     const accepted = linux.accept4(listener, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
     try testing.expectEqual(.SUCCESS, linux.errno(accepted));
-    r.f.in = @intCast(accepted);
-    r.f.out = @intCast(linux.dup(r.f.in));
+    r.f.in = .{ .fd = @intCast(accepted) };
+    r.f.out = .{ .fd = @intCast(linux.dup(r.f.in.fd)) };
     try r.pump();
     try testing.expectEqual(1, (try r.asked("initialize")).len);
     try testing.expectEqual(0, r.f.launches);
