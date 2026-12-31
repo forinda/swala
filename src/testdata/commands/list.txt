@@ -294,6 +294,7 @@
 {"name":"unstage_change","description":"Unstage the change at the caret (in Review Changes, the selected row's): the index's lines put back to HEAD's.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"unstage_file","description":"Unstage the whole file (in Review Changes, the selected row's): the index's entry back to HEAD's.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"upper_case","description":"Each selection in upper case (simple case mapping).","args":{"type":"object","properties":{},"additionalProperties":false}}
+{"name":"video_info","description":"The video shown (#655): {kind, codec, width, height, bytes, duration_ms, position_ms, playing, captions, decoding, why}; refused when the file shown isn't a video.","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"window_zoom_in","description":"Make the whole window bigger, a step of 10%, for this run (to 300%).","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"window_zoom_out","description":"Make the whole window smaller, a step of 10%, for this run (to 50%).","args":{"type":"object","properties":{},"additionalProperties":false}}
 {"name":"window_zoom_reset","description":"Put the whole window back to its zoom in config.json (window_zoom).","args":{"type":"object","properties":{},"additionalProperties":false}}

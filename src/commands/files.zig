@@ -313,6 +313,13 @@ pub const commands = [_]Spec{
         .run = image,
         .action = false,
     },
+    .{
+        .name = "video_info",
+        .title = null,
+        .description = "The video shown (#655): {kind, codec, width, height, bytes, duration_ms, position_ms, playing, captions, decoding, why}; refused when the file shown isn't a video.",
+        .run = image,
+        .action = false,
+    },
 };
 
 /// The image viewer's (#499).
@@ -320,6 +327,7 @@ fn image(v: *View, c: Call) Error!?[]const u8 {
     const iv = @import("../view/image_view.zig");
     if (c.args.count() != 0) return error.BadArguments;
     if (std.mem.eql(u8, c.name, "image_info")) return try iv.info(v, c.arena);
+    if (std.mem.eql(u8, c.name, "video_info")) return try iv.videoInfo(v, c.arena);
     iv.toggleText(v) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NotAnImage => {
