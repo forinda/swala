@@ -42,8 +42,11 @@ An option swala doesn't have is an error naming it, exit status 2.
 folder isn't reopened. In swala, File › New Window (Ctrl+Shift+N) does the same, and File › Open Folder in New Window…
 (or Open in New Window on an explorer folder's menu, or the button beside a recent folder on the Welcome tab) opens a
 folder there; the folder this window has open is refused. Each window is a swala of its own (its settings, fonts,
-plugins and language servers loaded again) and stays open when the first closes. Linux only. Don't open the same
-folder in two windows: they share its session and unsaved-text backups, so one can overwrite the other's.
+plugins and language servers loaded again) and stays open when the first closes.
+
+> [!WARNING]
+> New windows are Linux only for now. Don't open the same folder in two windows: they share its session and
+> unsaved-text backups, so one can overwrite the other's.
 
 Only a folder you name (or open with File › Open Folder…) is the project: project search, quick open and the explorer
 work on it, and say so when there's none. The folder you start swala in isn't taken for one. File › Close Folder
@@ -305,7 +308,7 @@ said once when swala starts, in a warning with Show Output. A server's stderr no
   A package.json, Makefile, justfile or build.zig shown has **Run script** / **Run** lenses above each, run in that
   file's folder. tasks.json is VS Code's subset:
 
-  ```jsonc
+  ```jsonc [.swala/tasks.json]
   { "version": "2.0.0", "tasks": [
     { "label": "build", "type": "shell",            // shell: through /bin/sh -c; process: the program itself
       "command": "zig build", "args": [],           // ${workspaceFolder}, ${file}… filled
@@ -333,9 +336,13 @@ limits); its height and the explorer's width come back with the folder. `toggle_
 Panel Size) gives it the text's room, and back. View › Panel Position… (`move_panel`) puts the panel left or right of
 the editor instead, its whole height, the divider beside it moved with Left and Right (its width kept apart from its
 height); the choice is written as `panel.position`.
+> [!WARNING]
+> A language server runs with your rights and may run the project's own code: `zls` builds the project's
+> `build.zig` to find its packages. In a folder you don't trust, set `"zig": null` first.
+
 Language servers come from plugins ([Plugins › Language plugins](plugins.md#language-plugins): Zig files get `zls`
-with the zig plugin), or are set in `config.json` (`language_servers`, below). A server runs with your rights and may
-run the project's own code: `zls` builds the project's `build.zig` to find its packages. In a folder you don't trust, set `"zig": null` first. TypeScript and JavaScript files there run swala's own
+with the zig plugin), or are set in `config.json` (`language_servers`, below). TypeScript and JavaScript files in a
+folder you don't trust run swala's own
 TypeScript, not the project's `node_modules/typescript` (the status bar says "swala's (the folder isn't trusted)"):
 trusting the folder starts them again on the project's (or swala's when the project has none), or the version Select
 TypeScript Version… picked. That holds for the typescript plugin's servers; a `language_servers` entry of your own

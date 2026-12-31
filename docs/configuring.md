@@ -95,7 +95,7 @@ clipboard, then uses its default; it isn't put in when the text or the caret mov
 A folder's debug configurations are in `.swala/launch.json`, as VS Code's `launch.json` (Open launch.json in the
 palette makes one):
 
-```jsonc
+```jsonc [.swala/launch.json]
 {
   "version": "0.2.0",
   "configurations": [
@@ -166,7 +166,7 @@ Settings come in layers, each setting taken from the most specific one that sets
 one, and `null` turns one off. Removing your file, or a setting from it, brings back the one below. A file that
 isn't JSON is left out whole, and the layers below it still apply.
 
-```jsonc
+```jsonc [~/.config/swala/config.json]
 {
   "font": "JetBrains Mono, monospace", // fonts in order, then the bundled JetBrains Mono, then system fallbacks
   "theme": "dark",                     // dark, light, or a theme file's name
