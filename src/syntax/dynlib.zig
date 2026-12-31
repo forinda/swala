@@ -21,8 +21,10 @@ pub const Lib = if (builtin.os.tag == .windows) struct {
         extern "kernel32" fn GetProcAddress(module: *anyopaque, name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn FreeLibrary(module: *anyopaque) callconv(.winapi) c_int;
         extern "kernel32" fn GetFullPathNameW(name: [*:0]const u16, len: u32, buf: [*]u16, file: ?*?[*:0]u16) callconv(.winapi) u32;
-        /// Its own folder searched for what it needs, not the working one.
-        const altered_search_path = 0x8;
+        /// What it needs looked for in its own folder and System32 only:
+        /// never the working folder or `PATH` (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+        /// | LOAD_LIBRARY_SEARCH_SYSTEM32; the path must be absolute).
+        const search_own_and_system = 0x100 | 0x800;
     };
 
     pub fn open(path: []const u8) Error!@This() {
@@ -36,7 +38,7 @@ pub const Lib = if (builtin.os.tag == .windows) struct {
         const len = win.GetFullPathNameW(&wide, full.len, &full, null);
         if (len == 0 or len >= full.len) return error.NameTooLong;
         full[len] = 0;
-        return .{ .module = win.LoadLibraryExW(&full, null, win.altered_search_path) orelse return error.CannotLoad };
+        return .{ .module = win.LoadLibraryExW(&full, null, win.search_own_and_system) orelse return error.CannotLoad };
     }
 
     pub fn lookup(lib: *@This(), comptime T: type, name: [:0]const u8) ?T {
