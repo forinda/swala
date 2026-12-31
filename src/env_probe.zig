@@ -232,21 +232,30 @@ pub const Env = struct {
 pub const Var = struct { name: []const u8, value: ?[]const u8 };
 
 /// `name` found in `map`'s PATH: an absolute path to run, or `name` as
-/// it is when it has a slash or isn't found (the spawn then says).
+/// it is when it has a slash or isn't found (the spawn then says). On
+/// Windows PATH's entries are split by `;` and a name without an
+/// extension is looked for with each of `PATHEXT`'s (#669), as cmd.exe
+/// does; one with an extension as it is.
 pub fn which(buf: []u8, io: std.Io, map: *const Map, name: []const u8) []const u8 {
-    if (std.mem.indexOfScalar(u8, name, '/') != null) return name;
+    const windows = builtin.os.tag == .windows;
+    if (std.mem.indexOfScalar(u8, name, '/') != null or (windows and std.mem.indexOfScalar(u8, name, '\\') != null)) return name;
     const path = map.get("PATH") orelse return name;
-    var it = std.mem.splitScalar(u8, path, ':');
+    const exts = if (!windows) "" else if (std.fs.path.extension(name).len > 0) "" else map.get("PATHEXT") orelse ".COM;.EXE;.BAT;.CMD";
+    var it = std.mem.splitScalar(u8, path, if (windows) ';' else ':');
     while (it.next()) |dir| {
         if (dir.len == 0 or !std.fs.path.isAbsolute(dir)) continue;
-        const full = std.fmt.bufPrint(buf, "{s}/{s}", .{ dir, name }) catch continue;
-        const st = std.Io.Dir.cwd().statFile(io, full, .{}) catch continue;
-        if (st.kind != .file) continue;
-        if (comptime !std.Io.File.Permissions.has_executable_bit) return full;
-        // One this user may run, as a shell's search does: an execute bit
-        // for others alone doesn't do (#353 review).
-        std.Io.Dir.cwd().access(io, full, .{ .execute = true }) catch continue;
-        return full;
+        var ext_it = std.mem.splitScalar(u8, exts, ';');
+        while (ext_it.next()) |ext| {
+            if (windows and exts.len > 0 and ext.len == 0) continue;
+            const full = std.fmt.bufPrint(buf, "{s}{c}{s}{s}", .{ dir, std.fs.path.sep, name, ext }) catch continue;
+            const st = std.Io.Dir.cwd().statFile(io, full, .{}) catch continue;
+            if (st.kind != .file) continue;
+            if (comptime !std.Io.File.Permissions.has_executable_bit) return full;
+            // One this user may run, as a shell's search does: an execute bit
+            // for others alone doesn't do (#353 review).
+            std.Io.Dir.cwd().access(io, full, .{ .execute = true }) catch continue;
+            return full;
+        }
     }
     return name;
 }

@@ -50,9 +50,12 @@ pub const Job = struct {
     opts: Options = .{},
     /// `Options.env`'s copy.
     env: ?std.process.Environ.Map = null,
-    /// The running program's process group (its pid), 0 when none runs:
-    /// what `cancel` kills.
-    group: std.atomic.Value(i32) = .init(0),
+    /// What `cancel` kills, 0 when none runs: the running program's
+    /// process group (its pid), on Windows its job object (`job`).
+    group: std.atomic.Value(usize) = .init(0),
+    /// Windows: the job object the program is put in, so what it starts
+    /// is ended with it (#669); the thread's own, closed when it's done.
+    job: ?*anyopaque = null,
     /// `cancel` asked: the thread doesn't start the program, or kills it
     /// once its group is known (a cancel before then isn't lost).
     cancelled: std.atomic.Value(bool) = .init(false),
@@ -99,18 +102,23 @@ pub const Job = struct {
         return j.finished.load(.acquire);
     }
 
-    /// Kills the program and what it started (its process group): it
-    /// ends as failed; one not started yet never starts. Killing is Linux
-    /// only (elsewhere a program started runs to its end).
+    /// Kills the program and what it started (its process group, on
+    /// Windows its job object): it ends as failed; one not started yet
+    /// never starts. Elsewhere a program started runs to its end.
     // ponytail: the group is read, then killed: one reaped in between
-    // (its pid reused) would be a stranger's; a pidfd closes that.
+    // (its pid, or the job's handle, reused) would be a stranger's; a
+    // pidfd (a handle duplicated for the cancel) closes that.
     pub fn cancel(j: *Job) void {
         // The flag first: the thread reads it after storing the group,
         // so one of the two sees the other.
         j.cancelled.store(true, .seq_cst);
-        if (builtin.os.tag != .linux) return;
-        const pid = j.group.load(.seq_cst);
-        if (pid > 0) _ = std.os.linux.kill(-pid, .KILL);
+        const g = j.group.load(.seq_cst);
+        if (g == 0) return;
+        switch (builtin.os.tag) {
+            .linux => _ = std.os.linux.kill(-@as(i32, @intCast(g)), .KILL),
+            .windows => _ = win.TerminateJobObject(@ptrFromInt(g), 1),
+            else => {},
+        }
     }
 
     /// Waits for the thread and frees the job and its outcome.
@@ -151,11 +159,28 @@ pub const Job = struct {
             .stdout = .pipe,
             .stderr = .pipe,
         }) catch |e| return j.fail("{s} didn't start ({t})", .{ name, e });
-        if (builtin.os.tag == .linux) if (child.id) |pid| j.group.store(pid, .seq_cst);
+        switch (builtin.os.tag) {
+            .linux => if (child.id) |pid| j.group.store(@intCast(pid), .seq_cst),
+            // Put in a job of its own as soon as it's there: what it starts
+            // from then on is in it too.
+            // ponytail: what it starts before this line runs isn't (a
+            // process created suspended, then resumed, closes that gap).
+            .windows => if (win.CreateJobObjectW(null, null)) |job| {
+                if (win.AssignProcessToJobObject(job, child.id.?) != 0) {
+                    j.job = job;
+                    j.group.store(@intFromPtr(job), .seq_cst);
+                } else std.os.windows.CloseHandle(job);
+            },
+            else => {},
+        }
+        defer if (builtin.os.tag == .windows) if (j.job) |job| {
+            std.os.windows.CloseHandle(job);
+            j.job = null;
+        };
         // A cancel between the check above and the store: killed here.
         if (j.cancelled.load(.seq_cst)) {
             j.group.store(0, .release);
-            killGroup(&child);
+            j.killGroup(&child);
             child.kill(j.io);
             return j.fail("{s} was cancelled", .{name});
         }
@@ -175,7 +200,7 @@ pub const Job = struct {
         const feeder = std.Thread.spawn(.{}, Feed.feed, .{ j.io, stdin, j.input }) catch |e| {
             stdin.close(j.io);
             j.group.store(0, .release);
-            killGroup(&child);
+            j.killGroup(&child);
             child.kill(j.io);
             return j.fail("{s}: {t}", .{ name, e });
         };
@@ -185,7 +210,7 @@ pub const Job = struct {
         var killed = false;
         defer if (!killed) {
             j.group.store(0, .release);
-            killGroup(&child);
+            j.killGroup(&child);
             child.kill(j.io);
         };
         const limit = if (j.opts.any_exit) max_output else @min(max_output, @max(4096, j.input.len * max_growth));
@@ -210,7 +235,7 @@ pub const Job = struct {
         // feeder blocked on it) goes too: joining the feeder never waits
         // past the deadline. Killed while the leader, exited, is still
         // unreaped, so its pid (the group's id) can't be another's yet.
-        killGroup(&child);
+        j.killGroup(&child);
         const term = child.wait(j.io) catch |e| return j.fail("{s}: {t}", .{ name, e });
         killed = true;
         const err_text = multi.reader(1).buffered();
@@ -228,21 +253,44 @@ pub const Job = struct {
         if (!std.unicode.utf8ValidateSlice(out)) return j.fail("{s} wrote text that isn't UTF-8", .{name});
         return .{ .text = try j.arena.allocator().dupe(u8, out) };
     }
+
+    /// SIGKILL to `child`'s process group (its own, `pgid` 0), on Windows
+    /// its job ended, so what it started goes too and no one holds its
+    /// pipes.
+    fn killGroup(j: *const Job, child: *const std.process.Child) void {
+        switch (builtin.os.tag) {
+            .linux => {
+                const pid = child.id orelse return;
+                _ = std.os.linux.kill(-pid, .KILL);
+            },
+            .windows => if (j.job) |job| {
+                _ = win.TerminateJobObject(job, 1);
+            },
+            else => {},
+        }
+    }
 };
 
-/// SIGKILL to `child`'s process group (its own, `pgid` 0), so what it
-/// started goes too and no one holds its pipes.
-fn killGroup(child: *const std.process.Child) void {
-    if (builtin.os.tag != .linux) return;
-    const pid = child.id orelse return;
-    _ = std.os.linux.kill(-pid, .KILL);
-}
+/// The few Windows calls for a job object (#669), which std has none of.
+const win = if (builtin.os.tag == .windows) struct {
+    const HANDLE = std.os.windows.HANDLE;
+    extern "kernel32" fn CreateJobObjectW(attributes: ?*anyopaque, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn TerminateJobObject(job: HANDLE, code: c_uint) callconv(.winapi) c_int;
+} else struct {};
 
 /// Whether `child` has exited (not reaped: `wait` takes it at once) by
 /// `budget` ms from `started`.
-// ponytail: Linux only; elsewhere the wait isn't bounded (formatters and
-// linters run on Linux for now, as language servers do).
+// ponytail: Linux and Windows; elsewhere the wait isn't bounded.
 fn exitedBy(child: *const std.process.Child, io: std.Io, started: std.Io.Timestamp, budget: u32) bool {
+    if (builtin.os.tag == .windows) {
+        const w = std.os.windows;
+        const handle = child.id orelse return true;
+        const left = budget -| @as(u32, @intCast(@min(budget, started.untilNow(io, .awake).toMilliseconds())));
+        // Relative, in 100 ns units.
+        const timeout: w.LARGE_INTEGER = -@as(i64, left) * 10_000;
+        return w.ntdll.NtWaitForSingleObject(handle, .FALSE, &timeout) != .TIMEOUT;
+    }
     if (builtin.os.tag != .linux) return true;
     const linux = std.os.linux;
     const pid = child.id orelse return true;
