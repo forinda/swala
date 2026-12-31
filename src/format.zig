@@ -44,6 +44,11 @@ pub const Job = struct {
     errors: []const u8 = "",
     /// Its exit code, once it exited (`Options.any_exit` takes any).
     code: ?u8 = null,
+    /// Windows: its whole exit status (std keeps its low byte as `code`),
+    /// an exception's NTSTATUS for a crash (#672).
+    status: ?u32 = null,
+    /// It ran past `Options.timeout_ms` and was killed.
+    timed_out: bool = false,
     /// Owns the outcome's bytes.
     arena: std.heap.ArenaAllocator,
     wake: ?Wake,
@@ -135,6 +140,11 @@ pub const Job = struct {
         } };
         j.finished.store(true, .release);
         if (j.wake) |w| w.call(w.ctx);
+    }
+
+    fn late(j: *Job, name: []const u8, budget: u32) error{OutOfMemory}!Outcome {
+        j.timed_out = true;
+        return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
     }
 
     fn fail(j: *Job, comptime fmt: []const u8, args: anytype) error{OutOfMemory}!Outcome {
@@ -229,7 +239,7 @@ pub const Job = struct {
             // out: a program writing a byte now and then stops at the
             // deadline too (#669 review). Each step ends by the deadline.
             const spent: u64 = @intCast(@max(0, started.untilNow(j.io, .awake).toMilliseconds()));
-            if (spent >= budget) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
+            if (spent >= budget) return j.late(name, budget);
             const step: std.Io.Timeout = if (leader_gone) deadline else .{ .duration = .{ .raw = .fromMilliseconds(@intCast(@min(50, budget - spent))), .clock = .awake } };
             if (multi.fill(4096, step)) |_| {
                 if (multi.reader(0).buffered().len > limit) return j.fail("{s} wrote more than {d} bytes", .{ name, limit });
@@ -237,7 +247,7 @@ pub const Job = struct {
             } else |e| switch (e) {
                 error.EndOfStream => break,
                 error.Timeout => {
-                    if (started.untilNow(j.io, .awake).toMilliseconds() >= budget) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
+                    if (started.untilNow(j.io, .awake).toMilliseconds() >= budget) return j.late(name, budget);
                     if (exited(&child)) {
                         leader_gone = true;
                         j.killGroup(&child);
@@ -249,13 +259,17 @@ pub const Job = struct {
         multi.checkAnyError() catch |e| return j.fail("{s}'s output wasn't read ({t})", .{ name, e });
         // Its output closed, it may still run: its exit waited for to the
         // same deadline, then it's killed.
-        if (!exitedBy(&child, j.io, started, budget)) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
+        if (!exitedBy(&child, j.io, started, budget)) return j.late(name, budget);
         j.group.store(0, .release);
         // What it left running in its group (holding stdin unread, the
         // feeder blocked on it) goes too: joining the feeder never waits
         // past the deadline. Killed while the leader, exited, is still
         // unreaped, so its pid (the group's id) can't be another's yet.
         j.killGroup(&child);
+        if (builtin.os.tag == .windows) {
+            var status: u32 = 0;
+            if (win.GetExitCodeProcess(child.id.?, &status) != 0) j.status = status;
+        }
         const term = child.wait(j.io) catch |e| return j.fail("{s}: {t}", .{ name, e });
         killed = true;
         const err_text = multi.reader(1).buffered();
@@ -297,6 +311,7 @@ const win = if (builtin.os.tag == .windows) struct {
     extern "kernel32" fn CreateJobObjectW(attributes: ?*anyopaque, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
     extern "kernel32" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) callconv(.winapi) c_int;
     extern "kernel32" fn TerminateJobObject(job: HANDLE, code: c_uint) callconv(.winapi) c_int;
+    extern "kernel32" fn GetExitCodeProcess(process: HANDLE, code: *u32) callconv(.winapi) c_int;
 } else struct {};
 
 /// Whether `child` has exited (not reaped: `wait` takes it at once) by

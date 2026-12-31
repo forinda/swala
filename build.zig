@@ -241,8 +241,11 @@ pub fn build(b: *std.Build) void {
             wait_run.expectStdErrMatch(c[2]);
             test_step.dependOn(&wait_run.step);
         }
-        // `swala --plugin probe` (#362): swala itself as the grammar
-        // probe's child: a grammar that works, one too old (refused).
+    }
+    // `swala --plugin probe` (#362): swala itself as the grammar probe's
+    // child: a grammar that works, one too old (refused); on Windows too
+    // (#672), where swala is a windowed program writing to pipes.
+    if (target.result.os.tag == .linux or target.result.os.tag == .windows) {
         const probe_ok = b.addRunArtifact(swala);
         probe_ok.addArgs(&.{ "--plugin", "probe" });
         probe_ok.addFileArg(test_grammar.getEmittedBin());

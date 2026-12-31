@@ -8,9 +8,11 @@ const std = @import("std");
 const probe = @import("syntax/probe.zig");
 
 pub fn main(init: std.process.Init) !u8 {
-    // Probes run on Linux only (`probe.run`).
-    if (comptime @import("builtin").os.tag != .linux) return 1;
-    const args = init.minimal.args.vector;
+    // Probes run on Linux and Windows (`probe.run`, #672).
+    const os = @import("builtin").os.tag;
+    if (comptime os != .linux and os != .windows) return 1;
+    // Windows hands over one UTF-16 command line: split as UTF-8.
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 3) return 1;
-    return probe.childMain(init.gpa, init.io, std.mem.span(args[1]), std.mem.span(args[2]));
+    return probe.childMain(init.gpa, init.io, args[1], args[2]);
 }

@@ -489,13 +489,20 @@ pub fn main(init: std.process.Init) !u8 {
     // `--plugin probe`) before it's loaded here; answers kept in the cache
     // folder. Set before anything opens a file.
     var probe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (comptime builtin.os.tag == .linux and languages.Library.loads_grammars) {
+    // #672: on Windows the exe's own path (no /proc there).
+    var probe_exe: [std.fs.max_path_bytes]u8 = undefined;
+    var probe_argv: [3][]const u8 = .{ "/proc/self/exe", "--plugin", "probe" };
+    const probes = (builtin.os.tag == .linux or builtin.os.tag == .windows) and languages.Library.loads_grammars;
+    if (comptime builtin.os.tag == .windows) {
+        if (std.process.executablePath(io, &probe_exe)) |n| probe_argv[0] = probe_exe[0..n] else |_| probe_argv[0] = "";
+    }
+    if (comptime probes) if (probe_argv[0].len > 0) {
         const cache: ?[]const u8 = if (startup.cacheDir(&probe_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |d|
             std.fmt.bufPrint(probe_buf[d.len..], "{s}/grammars.txt", .{d}) catch null
         else
             null;
-        languages.prober = .{ .io = io, .argv = &.{ "/proc/self/exe", "--plugin", "probe" }, .cache = cache };
-    }
+        languages.prober = .{ .io = io, .argv = &probe_argv, .cache = cache };
+    };
     var s: Startup = undefined;
     s.init(gpa, io, env, &ui, path, phases, true) catch |e| switch (e) {
         error.CannotOpen => {
