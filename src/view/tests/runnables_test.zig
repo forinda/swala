@@ -55,6 +55,10 @@ const Rig = struct {
             if (r.h.view.editor.lenses.of(runnables.source).len > 0) break;
             std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
         }
+        // Lenses set in a frame are laid out (`geometry.lens_lines`) in
+        // the next: one more, so the tests don't depend on how many the
+        // parse took (#662: it failed under load).
+        try r.h.frame();
     }
 
     fn deinit(r: *Rig) void {
