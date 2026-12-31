@@ -6,7 +6,9 @@
 //! over a Unix socket, one request or reply per line, at `$SWALA_SOCKET`
 //! or `$XDG_RUNTIME_DIR/swala.sock`: the runtime directory is the user's
 //! alone (mode 0700, the XDG Base Directory spec), so only they can
-//! connect. The first swala to start serves it.
+//! connect. On Windows (#673) it's `%LOCALAPPDATA%\\swala\\swala.sock`
+//! (AF_UNIX, Windows 10 1803 and later), its DACL the user's alone. The
+//! first swala to start serves it.
 //!
 //! Methods:
 //!
@@ -76,6 +78,134 @@ pub fn socketPath(buf: []u8, swala_socket: ?[]const u8, runtime_dir: ?[]const u8
     if (dir.len == 0) return null;
     return std.fmt.bufPrint(buf, "{s}/swala.sock", .{dir}) catch null;
 }
+
+/// Where `Server.start` serves: Linux and Windows (#673).
+const served = builtin.os.tag == .linux or builtin.os.tag == .windows;
+
+/// The socket's path from the environment: `$SWALA_SOCKET`, else
+/// swala.sock in `$XDG_RUNTIME_DIR`; on Windows in `%LOCALAPPDATA%\\swala`.
+pub fn socketPathIn(buf: []u8, env: *const std.process.Environ.Map) ?[]const u8 {
+    if (builtin.os.tag != .windows) return socketPath(buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR"));
+    if (env.get("SWALA_SOCKET")) |p| if (p.len > 0) return p;
+    const local = env.get("LOCALAPPDATA") orelse return null;
+    if (local.len == 0) return null;
+    return std.fmt.bufPrint(buf, "{s}\\swala\\swala.sock", .{local}) catch null;
+}
+
+/// What's at a socket's path: nothing, a socket, or anything else.
+const There = enum { nothing, socket, other };
+
+fn there(io: Io, path: []const u8) There {
+    if (builtin.os.tag == .windows) {
+        // A socket is a reparse point std's stat can't follow: its tag
+        // says whether it's one (an unknown kind could be OneDrive's).
+        _ = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return .nothing;
+        return if (win.isSocket(path)) .socket else .other;
+    }
+    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return .nothing;
+    return if (st.kind == .unix_domain_socket) .socket else .other;
+}
+
+/// The socket file's identity for `stop` (stat that works on Windows').
+fn inodeOf(io: Io, path: []const u8) ?Io.File.INode {
+    const st = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = builtin.os.tag != .windows }) catch return null;
+    return st.inode;
+}
+
+/// Windows' side (#673): what tells a socket, and the socket made the
+/// user's alone. std's sockets there are AFD's, not Winsock's, so the
+/// peer's process can't be asked for (SIO_AF_UNIX_GETPEERPID): who may
+/// connect is the file's DACL, connecting needing write access to it.
+const win = struct {
+    const w = std.os.windows;
+    const HANDLE = w.HANDLE;
+    const AclSize = extern struct { count: u32, used: u32, free: u32 };
+    extern "kernel32" fn CreateFileW(name: [*:0]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?HANDLE) callconv(.winapi) HANDLE;
+    extern "kernel32" fn GetFileInformationByHandleEx(h: HANDLE, class: c_int, info: *anyopaque, len: u32) callconv(.winapi) c_int;
+    extern "kernel32" fn GetCurrentProcess() callconv(.winapi) HANDLE;
+    extern "advapi32" fn OpenProcessToken(process: HANDLE, access: u32, token: *HANDLE) callconv(.winapi) c_int;
+    extern "advapi32" fn GetTokenInformation(token: HANDLE, class: c_int, info: ?*anyopaque, len: u32, returned: *u32) callconv(.winapi) c_int;
+    extern "advapi32" fn GetLengthSid(sid: *anyopaque) callconv(.winapi) u32;
+    extern "advapi32" fn EqualSid(a: *anyopaque, b: *anyopaque) callconv(.winapi) c_int;
+    extern "advapi32" fn InitializeAcl(acl: *anyopaque, len: u32, revision: u32) callconv(.winapi) c_int;
+    extern "advapi32" fn AddAccessAllowedAce(acl: *anyopaque, revision: u32, mask: u32, sid: *anyopaque) callconv(.winapi) c_int;
+    extern "advapi32" fn SetSecurityInfo(h: HANDLE, kind: c_int, info: u32, owner: ?*anyopaque, group: ?*anyopaque, dacl: ?*anyopaque, sacl: ?*anyopaque) callconv(.winapi) u32;
+    extern "advapi32" fn GetSecurityInfo(h: HANDLE, kind: c_int, info: u32, owner: ?*anyopaque, group: ?*anyopaque, dacl: *?*anyopaque, sacl: ?*anyopaque, sd: *?*anyopaque) callconv(.winapi) u32;
+    extern "advapi32" fn GetAclInformation(acl: *anyopaque, info: *AclSize, len: u32, class: c_int) callconv(.winapi) c_int;
+    extern "advapi32" fn GetAce(acl: *anyopaque, index: u32, ace: **anyopaque) callconv(.winapi) c_int;
+    extern "kernel32" fn LocalFree(mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+
+    const read_control = 0x00020000;
+    const write_dac = 0x00040000;
+    const read_attributes = 0x80;
+    const open_reparse_point = 0x00200000;
+    const backup_semantics = 0x02000000;
+    const file_object = 1; // SE_FILE_OBJECT
+    const dacl_info = 0x4;
+    const protected_dacl = 0x80000000; // not inherited from the folder
+    const af_unix_tag = 0x80000023; // IO_REPARSE_TAG_AF_UNIX
+
+    /// The file at `path` itself (not what a link names), or null.
+    fn open(path: []const u8, access: u32) ?HANDLE {
+        var wide: [std.fs.max_path_bytes:0]u16 = undefined;
+        const n = std.unicode.wtf8ToWtf16Le(&wide, path) catch return null;
+        if (n >= wide.len) return null;
+        wide[n] = 0;
+        const h = CreateFileW(&wide, access, 7, null, 3, open_reparse_point | backup_semantics, null);
+        return if (h == w.INVALID_HANDLE_VALUE) null else h;
+    }
+
+    fn isSocket(path: []const u8) bool {
+        const h = open(path, read_attributes) orelse return false;
+        defer w.CloseHandle(h);
+        var info: extern struct { attributes: u32, tag: u32 } = undefined;
+        if (GetFileInformationByHandleEx(h, 9, &info, @sizeOf(@TypeOf(info))) == 0) return false; // FileAttributeTagInfo
+        return info.attributes & 0x400 != 0 and info.tag == af_unix_tag; // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+
+    /// The process's user's SID, in `buf`.
+    fn user(buf: *align(8) [256]u8) ?*anyopaque {
+        var token: HANDLE = undefined;
+        if (OpenProcessToken(GetCurrentProcess(), 0x0008, &token) == 0) return null; // TOKEN_QUERY
+        defer w.CloseHandle(token);
+        var n: u32 = 0;
+        if (GetTokenInformation(token, 1, buf, buf.len, &n) == 0) return null; // TokenUser
+        return @as(*const *anyopaque, @ptrCast(buf)).*;
+    }
+
+    /// The socket's DACL replaced by one entry: the user, all access.
+    fn makePrivate(path: []const u8) bool {
+        var sid_buf: [256]u8 align(8) = undefined;
+        const sid = user(&sid_buf) orelse return false;
+        var acl: [256]u8 align(8) = undefined;
+        const len = 8 + 8 + GetLengthSid(sid); // ACL, ACCESS_ALLOWED_ACE less its SidStart, the SID
+        if (len > acl.len) return false;
+        if (InitializeAcl(&acl, len, 2) == 0 or AddAccessAllowedAce(&acl, 2, 0x1F01FF, sid) == 0) return false; // FILE_ALL_ACCESS
+        const h = open(path, write_dac | read_control) orelse return false;
+        defer w.CloseHandle(h);
+        return SetSecurityInfo(h, file_object, dacl_info | protected_dacl, null, null, &acl, null) == 0;
+    }
+
+    /// Whether the DACL is one entry allowing the user alone (tests).
+    fn onlyUser(path: []const u8) !bool {
+        var sid_buf: [256]u8 align(8) = undefined;
+        const sid = user(&sid_buf) orelse return error.NoUser;
+        const h = open(path, read_control) orelse return error.CantOpen;
+        defer w.CloseHandle(h);
+        var dacl: ?*anyopaque = null;
+        var sd: ?*anyopaque = null;
+        if (GetSecurityInfo(h, file_object, dacl_info, null, null, &dacl, null, &sd) != 0) return error.NoDacl;
+        defer _ = LocalFree(sd);
+        var size: AclSize = undefined;
+        if (GetAclInformation(dacl orelse return false, &size, @sizeOf(AclSize), 2) == 0) return error.NoDacl; // AclSizeInformation
+        if (size.count != 1) return false;
+        var ace: *anyopaque = undefined;
+        if (GetAce(dacl.?, 0, &ace) == 0) return error.NoDacl;
+        const bytes: [*]u8 = @ptrCast(ace);
+        if (bytes[0] != 0) return false; // ACCESS_ALLOWED_ACE_TYPE
+        return EqualSid(bytes + 8, sid) != 0;
+    }
+};
 
 /// The reply to one request `line` (null for a notification), in `arena`.
 pub fn handle(arena: std.mem.Allocator, h: Handler, line: []const u8) error{OutOfMemory}!?[]const u8 {
@@ -183,34 +313,38 @@ pub const Server = struct {
 
     /// Listens at `path`, unless a running swala already does (`InUse`).
     /// A socket left by one that's gone is replaced.
-    // ponytail: Linux only (#615): elsewhere nothing checks who connects
-    // (`fromUs`) and Windows' socket isn't made the user's alone; a
-    // peer check there (GetNamedPipeClientProcessId, getpeereid) is the
-    // upgrade.
+    // ponytail: Linux and Windows only (#615, #673): on macOS nothing
+    // checks who connects (`fromUs`); getpeereid there is the upgrade.
     pub fn start(gpa: std.mem.Allocator, io: Io, path: []const u8, handler: Handler) StartError!*Server {
-        if (builtin.os.tag != .linux) return error.Unavailable;
+        if (!served) return error.Unavailable;
         const address = net.UnixAddress.init(path) catch return error.Unavailable;
-        // Anything at the path that isn't a socket is someone's file: left
-        // alone, and never connected to (macOS fails that with ENOTSOCK,
-        // which std takes for a bug and panics on in debug builds).
-        if (Io.Dir.cwd().statFile(io, path, .{})) |st| {
-            if (st.kind != .unix_domain_socket) {
+        switch (there(io, path)) {
+            .nothing => if (builtin.os.tag == .windows) {
+                // Its folder, %LOCALAPPDATA%\swala, made when it isn't there.
+                if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
+            },
+            // Anything at the path that isn't a socket is someone's file:
+            // left alone, and never connected to (macOS fails that with
+            // ENOTSOCK, which std takes for a bug and panics on in debug
+            // builds).
+            .other => {
                 log.warn("remote: {s} is not a socket; not serving", .{path});
                 return error.Unavailable;
-            }
-        } else |_| {}
-        if (address.connect(io)) |stream| {
-            stream.close(io);
-            return error.InUse;
-        } else |e| switch (e) {
-            error.FileNotFound => {},
-            // A socket no one listens at: left by a swala that's gone.
-            error.ConnectionRefused => {
-                const st = Io.Dir.cwd().statFile(io, path, .{}) catch return error.Unavailable;
-                if (st.kind != .unix_domain_socket) return error.Unavailable; // replaced meanwhile
-                Io.Dir.cwd().deleteFile(io, path) catch return error.Unavailable;
             },
-            else => return error.Unavailable,
+            .socket => if (address.connect(io)) |stream| {
+                stream.close(io);
+                return error.InUse;
+            } else |e| switch (e) {
+                error.FileNotFound => {},
+                // A socket no one listens at: left by a swala that's gone
+                // (Windows says Unexpected for a refusal).
+                error.ConnectionRefused, error.Unexpected => {
+                    if (e == error.Unexpected and builtin.os.tag != .windows) return error.Unavailable;
+                    if (there(io, path) != .socket) return error.Unavailable; // replaced meanwhile
+                    Io.Dir.cwd().deleteFile(io, path) catch return error.Unavailable;
+                },
+                else => return error.Unavailable,
+            },
         }
         const s = try gpa.create(Server);
         errdefer gpa.destroy(s);
@@ -233,9 +367,12 @@ pub const Server = struct {
                 return error.Unavailable;
             }
         }
-        if (Io.Dir.cwd().statFile(io, path, .{})) |st| {
-            s.inode = st.inode;
-        } else |_| {}
+        if (builtin.os.tag == .windows and !win.makePrivate(path)) {
+            log.warn("remote: can't make {s} private; not serving", .{path});
+            Io.Dir.cwd().deleteFile(io, path) catch {};
+            return error.Unavailable;
+        }
+        s.inode = inodeOf(io, path);
         s.thread = try std.Thread.spawn(.{}, serve, .{s});
         return s;
     }
@@ -253,9 +390,9 @@ pub const Server = struct {
         s.thread.join();
         s.listener.deinit(s.io);
         // Removed or replaced since (another swala's socket): left alone.
-        if (Io.Dir.cwd().statFile(s.io, s.path, .{})) |st| {
-            if (s.inode != null and st.inode == s.inode.?) Io.Dir.cwd().deleteFile(s.io, s.path) catch {};
-        } else |_| {}
+        if (inodeOf(s.io, s.path)) |inode| {
+            if (s.inode != null and inode == s.inode.?) Io.Dir.cwd().deleteFile(s.io, s.path) catch {};
+        }
         s.gpa.free(s.path);
         s.gpa.destroy(s);
     }
@@ -322,10 +459,13 @@ pub fn call(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8
 fn request(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: ?u32) ![]u8 {
     const address = try net.UnixAddress.init(path);
     // Never connect to what isn't a socket (see `Server.start`).
-    if (Io.Dir.cwd().statFile(io, path, .{})) |st| {
-        if (st.kind != .unix_domain_socket) return error.NotASocket;
-    } else |_| {}
-    const stream = try address.connect(io);
+    switch (there(io, path)) {
+        .other => return error.NotASocket,
+        // Windows answers nothing there, and a refusal, Unexpected.
+        .nothing => if (builtin.os.tag == .windows) return error.FileNotFound,
+        .socket => {},
+    }
+    const stream = address.connect(io) catch |e| return if (builtin.os.tag == .windows and e == error.Unexpected) error.ConnectionRefused else e;
     defer stream.close(io);
     var out: [4096]u8 = undefined;
     var writer = net.Stream.Writer.init(stream, io, &out);
@@ -333,7 +473,7 @@ fn request(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8,
     if (params) |p| try writer.interface.print(",\"params\":{f}", .{std.json.fmt(p, .{})});
     try writer.interface.writeAll("}\n");
     try writer.interface.flush();
-    if (timeout_ms) |ms| if (builtin.os.tag == .linux) return lineWithin(gpa, io, stream, ms);
+    if (timeout_ms) |ms| return if (builtin.os.tag == .linux) lineWithin(gpa, io, stream, ms) else lineWithinThread(gpa, io, stream, ms);
     const buf = try gpa.alloc(u8, 16 << 20);
     defer gpa.free(buf);
     var reader = net.Stream.Reader.init(stream, io, buf);
@@ -343,8 +483,8 @@ fn request(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8,
 
 /// `call`, given up on (`error.Timeout`) when the reply hasn't come
 /// within `timeout_ms` of sending: a swala stopped or busy doesn't hold
-/// the caller. Elsewhere than Linux, `call`.
-pub fn callWithin(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: u32) anyerror![]u8 { // anyerror: Timeout only where it can time out (Linux)
+/// the caller.
+pub fn callWithin(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8, params: ?std.json.Value, timeout_ms: u32) anyerror![]u8 {
     return request(gpa, io, path, method, params, timeout_ms);
 }
 
@@ -368,6 +508,54 @@ fn lineWithin(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u3
     }
 }
 
+/// `lineWithin` where there's no `poll` (Windows): the line read on a
+/// thread of its own, the connection shut down past `timeout_ms`, which
+/// ends that read.
+fn lineWithinThread(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u32) ![]u8 {
+    const Read = struct {
+        gpa: std.mem.Allocator,
+        io: Io,
+        stream: net.Stream,
+        line: anyerror![]u8 = error.NoReply,
+        done: std.atomic.Value(bool) = .init(false),
+        fn run(r: *@This()) void {
+            defer r.done.store(true, .release);
+            var line: std.ArrayList(u8) = .empty;
+            var buf: [4096]u8 = undefined;
+            var reader = net.Stream.Reader.init(r.stream, r.io, &buf);
+            while (true) {
+                const chunk = reader.interface.peekGreedy(1) catch |e| {
+                    line.deinit(r.gpa);
+                    r.line = if (e == error.EndOfStream) error.NoReply else e;
+                    return;
+                };
+                const got = appendLine(r.gpa, &line, chunk, max_reply) catch |e| {
+                    line.deinit(r.gpa);
+                    r.line = e;
+                    return;
+                };
+                reader.interface.toss(chunk.len);
+                if (got != null) {
+                    r.line = line.toOwnedSlice(r.gpa);
+                    return;
+                }
+            }
+        }
+    };
+    var r: Read = .{ .gpa = gpa, .io = io, .stream = stream };
+    const thread = try std.Thread.spawn(.{}, Read.run, .{&r});
+    const deadline = Io.Clock.awake.now(io).nanoseconds + @as(i96, timeout_ms) * std.time.ns_per_ms;
+    while (!r.done.load(.acquire) and Io.Clock.awake.now(io).nanoseconds < deadline) io.sleep(.fromMilliseconds(5), .awake) catch break;
+    const late = !r.done.load(.acquire);
+    if (late) stream.shutdown(io, .both) catch {};
+    thread.join();
+    if (late) {
+        if (r.line) |l| gpa.free(l) else |_| {}
+        return error.Timeout;
+    }
+    return r.line;
+}
+
 /// The most bytes of a reply line.
 const max_reply = 16 << 20;
 
@@ -385,7 +573,8 @@ fn appendLine(gpa: std.mem.Allocator, line: *std.ArrayList(u8), chunk: []const u
 }
 
 /// Whether the peer of `stream` runs as this process's user (Linux:
-/// SO_PEERCRED). Elsewhere the socket's mode is all there is.
+/// SO_PEERCRED). On Windows the socket's DACL is all there is
+/// (`win.makePrivate`).
 // ponytail: other systems (getpeereid) when swala runs there.
 fn fromUs(stream: net.Stream) bool {
     if (builtin.os.tag != .linux) return true;
@@ -515,7 +704,7 @@ test "the socket path: $SWALA_SOCKET, else the runtime directory's" {
 }
 
 test "a server answers over its socket; a second one finds it in use; stop is quick" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // see Server.start
+    if (!served) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -554,7 +743,7 @@ test "start never deletes a file that isn't a socket; stop works when the socket
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // see Server.start
+    if (!served) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -643,7 +832,7 @@ test "call refuses a path that isn't a socket without connecting to it" {
 }
 
 test "callWithin (#317): a swala that never answers is given up on in time" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!served) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -680,7 +869,52 @@ test "a reply's line (#317 review): its limit holds for the piece with the newli
     try testing.expectEqualStrings("abcd", (try appendLine(testing.allocator, &line, "cd\nrest", 4)).?);
 }
 
-test "remote (#615): not served off Linux, where no one checks who connects" {
-    if (builtin.os.tag == .linux) return error.SkipZigTest;
+test "remote (#615): not served off Linux and Windows, where no one checks who connects" {
+    if (served) return error.SkipZigTest;
     try std.testing.expectError(error.Unavailable, Server.start(std.testing.allocator, std.testing.io, "swala-test.sock", undefined));
+}
+
+test "remote on Windows (#673): the socket is the user's alone, its folder made; the path in %LOCALAPPDATA%" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}\\new\\swala.sock", .{dir});
+    if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
+    var t: TestHandler = .{};
+    defer t.ran.deinit(testing.allocator);
+    const s = try Server.start(testing.allocator, testing.io, path, t.handler());
+    defer s.stop();
+    try testing.expect(win.isSocket(path));
+    try testing.expect(try win.onlyUser(path));
+    // A file that isn't a socket isn't one.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "x" });
+    const notes = try std.fmt.bufPrint(dir_buf[dir.len..], "\\notes.txt", .{});
+    try testing.expect(!win.isSocket(dir_buf[0 .. dir.len + notes.len]));
+
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqual(null, socketPathIn(&buf, &env));
+    try env.put("LOCALAPPDATA", "C:\\Users\\a\\AppData\\Local");
+    try testing.expectEqualStrings("C:\\Users\\a\\AppData\\Local\\swala\\swala.sock", socketPathIn(&buf, &env).?);
+    try env.put("XDG_RUNTIME_DIR", "C:\\run");
+    try testing.expectEqualStrings("C:\\Users\\a\\AppData\\Local\\swala\\swala.sock", socketPathIn(&buf, &env).?);
+    try env.put("SWALA_SOCKET", "C:\\s.sock");
+    try testing.expectEqualStrings("C:\\s.sock", socketPathIn(&buf, &env).?);
+}
+
+test "the socket path from the environment (#673): $SWALA_SOCKET, else the runtime directory's" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // above
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try env.put("LOCALAPPDATA", "/l");
+    try testing.expectEqual(null, socketPathIn(&buf, &env));
+    try env.put("XDG_RUNTIME_DIR", "/run/user/1");
+    try testing.expectEqualStrings("/run/user/1/swala.sock", socketPathIn(&buf, &env).?);
+    try env.put("SWALA_SOCKET", "/s");
+    try testing.expectEqualStrings("/s", socketPathIn(&buf, &env).?);
 }

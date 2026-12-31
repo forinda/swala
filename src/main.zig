@@ -52,8 +52,8 @@ fn remoteMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Enviro
         return 2;
     }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = remote.socketPath(&buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse {
-        std.debug.print("swala: no socket: set XDG_RUNTIME_DIR or SWALA_SOCKET\n", .{});
+    const path = remote.socketPathIn(&buf, env) orelse {
+        std.debug.print("swala: no socket: set {s} or SWALA_SOCKET\n", .{if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR"});
         return 1;
     };
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -149,7 +149,7 @@ fn gather(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map,
         .shell_version = if (linux) shellVersion(a, io, env) else null,
     });
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = remote.socketPath(&path_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse return;
+    const path = remote.socketPathIn(&path_buf, env) orelse return;
     // A swala stopped or busy: its rows left out, the rest printed.
     const reply = remote.callWithin(a, io, path, "info", null, info_ms) catch return;
     const value = std.json.parseFromSliceLeaky(std.json.Value, a, reply, .{}) catch return;
@@ -318,7 +318,7 @@ fn waitMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.
         try paths.append(.{ .string = real });
     }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const socket = remote.socketPath(&buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse return null;
+    const socket = remote.socketPathIn(&buf, env) orelse return null;
     return waitRemote(gpa, io, socket, paths);
 }
 
@@ -766,7 +766,7 @@ pub fn main(init: std.process.Init) !u8 {
     // Commands from other programs (`swala --remote`, remote.zig): run on
     // the server's thread while no frame is being built.
     var remote_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const server: ?*remote.Server = if (remote.socketPath(&remote_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR"))) |p|
+    const server: ?*remote.Server = if (remote.socketPathIn(&remote_buf, env)) |p|
         remote.Server.start(gpa, io, p, app.handler(&ui)) catch |e| switch (e) {
             error.InUse => blk: {
                 std.log.info("remote: another swala serves {s}", .{p});
@@ -788,7 +788,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (std.process.executablePath(io, &exe_buf)) |n| {
             if (std.mem.indexOfScalar(u8, exe_buf[0..n], '\'') == null) if (std.fmt.bufPrint(&editor_buf, "'{s}' --wait", .{exe_buf[0..n]})) |cmd| {
                 app.view.git_editor = cmd;
-                app.view.remote_socket = remote.socketPath(&remote_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")).?;
+                app.view.remote_socket = remote.socketPathIn(&remote_buf, env).?;
             } else |_| {};
         } else |e| std.log.info("rebase: swala's own path unknown ({t}): no rebase from here", .{e});
     }
