@@ -25,7 +25,7 @@ you close it (its × or Escape in the text).
 
 ```sh
 swala                 # the Welcome tab, no folder open
-swala notes.md        # a file (several: the first, the rest named in the window)
+swala notes.md        # a file (several: each in a tab, the first shown)
 swala ~/code/app      # a folder: the project (File › Open Folder… changes it while swala runs)
 swala .               # the folder you're in, as the project
 swala -- -notes.md    # a file whose name starts with -
