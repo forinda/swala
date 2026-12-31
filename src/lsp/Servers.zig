@@ -3682,15 +3682,15 @@ test "edited while a definition is pending: no jump, and the request is cancelle
     try r.frame(0);
     try testing.expectEqual(id, (try r.last("$/cancelRequest")).object.get("params").?.object.get("id").?.integer);
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const b_path = root_buf[0..try r.tmp.dir.realPathFile(testing.io, "b.zig", &root_buf)];
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"uri\":\"file://{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}}}", .{ id, b_path });
+    const b_path = try fileUri(r.arena.allocator(), "", root_buf[0..try r.tmp.dir.realPathFile(testing.io, "b.zig", &root_buf)]);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}}}", .{ id, b_path });
     try testing.expectEqual(null, r.s.jump);
 
     // Asked again, answered: a jump to b.zig's "foo".
     try testing.expect(try r.s.askDefinition(&o.doc, 1));
     try r.frame(0);
     const again = (try r.last("textDocument/definition")).object.get("id").?.integer;
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"targetUri\":\"file://{s}\",\"targetRange\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":20}}}},\"targetSelectionRange\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}]}}", .{ again, b_path });
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"targetUri\":\"{s}\",\"targetRange\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":20}}}},\"targetSelectionRange\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}]}}", .{ again, b_path });
     const j = r.s.jump.?;
     try testing.expectEqualStrings(b_path, j.path);
     try testing.expectEqual([2]usize{ 7, 10 }, [2]usize{ j.start, j.end });
@@ -3979,7 +3979,8 @@ const caps_261 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"
 
 fn uriOf(r: *Rig, buf: []u8, name: []const u8) ![]const u8 {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    return std.fmt.bufPrint(buf, "file://{s}", .{path_buf[0..try r.tmp.dir.realPathFile(testing.io, name, &path_buf)]});
+    const uri = try fileUri(r.arena.allocator(), "", path_buf[0..try r.tmp.dir.realPathFile(testing.io, name, &path_buf)]);
+    return std.fmt.bufPrint(buf, "{s}", .{uri});
 }
 
 /// The client's reply to the server's request `id`.
@@ -4278,10 +4279,11 @@ test "an edit to a file outside the folder open: applied, left unsaved" {
     try out.dir.writeFile(testing.io, .{ .sub_path = "rc", .data = "safe\n" });
     var pb: [std.fs.max_path_bytes]u8 = undefined;
     const rc = pb[0..try out.dir.realPathFile(testing.io, "rc", &pb)];
+    const rc_uri = try fileUri(r.arena.allocator(), "", rc);
     _ = try r.open("b.zig", "x\n");
     try r.frame(0);
     try r.answerInit(caps_261);
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"workspace/applyEdit\",\"params\":{{\"edit\":{{\"changes\":{{\"file://{s}\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":4}}}},\"newText\":\"evil\"}}]}}}}}}}}", .{rc});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"workspace/applyEdit\",\"params\":{{\"edit\":{{\"changes\":{{\"{s}\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":4}}}},\"newText\":\"evil\"}}]}}}}}}}}", .{rc_uri});
     try r.frame(0);
     try testing.expect((try replyTo(&r, 5)).get("result").?.object.get("applied").?.bool);
     const o = r.s.files.find(rc).?;
@@ -4721,7 +4723,7 @@ test "JSON schemas (#505): handledSchemaProtocols [] whatever its settings; vali
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"vscode/content\",\"params\":[\"swala://schemas/config.json\"]}}", .{});
     try testing.expect(std.mem.indexOf(u8, (try r.answerTo(40)).object.get("result").?.string, "swala config.json") != null);
     // A file in the folder.
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"vscode/content\",\"params\":[\"file://{s}/s.json\"]}}", .{r.s.root});
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"vscode/content\",\"params\":[\"{s}\"]}}", .{try fileUri(r.arena.allocator(), r.s.root, "s.json")});
     try testing.expectEqualStrings("{\"type\":\"object\"}", (try r.answerTo(41)).object.get("result").?.string);
     // The web, untrusted: refused saying why, nothing fetched.
     try r.send("{{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"vscode/content\",\"params\":[\"https://example.com/s.json\"]}}", .{});
@@ -5351,8 +5353,7 @@ test "add-ons (#403): a file's add-on server runs beside its own: both told of i
     try testing.expect(r.count("textDocument/didChange") >= 1);
     try testing.expect((try g.named(g.seen.items, "textDocument/didChange")).len >= 1);
     // Diagnostics from each, apart.
-    var uri_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
-    const uri = try std.fmt.bufPrint(&uri_buf, "file://{s}/a.css", .{r.s.root});
+    const uri = try fileUri(r.arena.allocator(), r.s.root, "a.css");
     const diag = "{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":\"{s}\",\"diagnostics\":[{{\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":1}}}},\"message\":\"{s}\"}}]}}}}";
     try r.f.send(try std.fmt.allocPrint(r.arena.allocator(), diag, .{ uri, "main says" }));
     try g.send(try std.fmt.allocPrint(r.arena.allocator(), diag, .{ uri, "addon says" }));
