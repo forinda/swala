@@ -677,24 +677,33 @@ pub fn take(v: *View, downloaded: []const zui.Ui.Downloaded) !void {
             s.more = true;
             return;
         }
-        // Read once: the signature checked and the program unpacked on
-        // the same bytes, whatever happens to the file meanwhile.
         const gpa = v.editor.gpa;
-        const bytes = download.readDownload(gpa, io, bin, t.name) catch |e| return s.fail("it couldn't be read ({t})", .{e});
-        defer gpa.free(bytes);
-        if (dl.catalog) |c| minisign.verify(c.key, s.signature, bytes, s.found.?.file) catch |e| {
-            // Not this signature again: the next try asks afresh.
-            s.forgetCatalog();
-            var buf: [std.fs.max_name_bytes + 16]u8 = undefined;
-            if (std.fmt.bufPrint(&buf, ".{s}.download", .{nameOf(sv)})) |p| bin.deleteFile(io, p) catch {} else |_| {}
-            return s.fail("{s}", .{switch (e) {
-                error.WrongKey, error.BadSignature, error.Malformed => "its signature doesn't hold under the catalog's key",
-            }});
-        };
-        download.installFrom(gpa, io, bin, t.name, dl, bytes) catch |e| return switch (e) {
-            error.Checksum => s.fail("it isn't the file its plugin pins (its SHA-256 differs)", .{}),
-            else => s.fail("it couldn't be unpacked ({t})", .{e}),
-        };
+        if (dl.whole and dl.format == .tar_gz and dl.catalog == null) {
+            // #633: unpacked from the file as it's read, its sum checked
+            // on that read: a package past a gigabyte isn't held in memory.
+            download.install(gpa, io, bin, t.name, dl) catch |e| return switch (e) {
+                error.Checksum => s.fail("it isn't the file its plugin pins (its SHA-256 differs)", .{}),
+                else => s.fail("it couldn't be unpacked ({t})", .{e}),
+            };
+        } else {
+            // Read once: the signature checked and the program unpacked on
+            // the same bytes, whatever happens to the file meanwhile.
+            const bytes = download.readDownload(gpa, io, bin, t.name) catch |e| return s.fail("it couldn't be read ({t})", .{e});
+            defer gpa.free(bytes);
+            if (dl.catalog) |c| minisign.verify(c.key, s.signature, bytes, s.found.?.file) catch |e| {
+                // Not this signature again: the next try asks afresh.
+                s.forgetCatalog();
+                var buf: [std.fs.max_name_bytes + 16]u8 = undefined;
+                if (std.fmt.bufPrint(&buf, ".{s}.download", .{nameOf(sv)})) |p| bin.deleteFile(io, p) catch {} else |_| {}
+                return s.fail("{s}", .{switch (e) {
+                    error.WrongKey, error.BadSignature, error.Malformed => "its signature doesn't hold under the catalog's key",
+                }});
+            };
+            download.installFrom(gpa, io, bin, t.name, dl, bytes) catch |e| return switch (e) {
+                error.Checksum => s.fail("it isn't the file its plugin pins (its SHA-256 differs)", .{}),
+                else => s.fail("it couldn't be unpacked ({t})", .{e}),
+            };
+        }
         log.info("{s}: installed in {s}", .{ t.name, bin_path });
         // #603: the partial made its version whole, `current` moved; the
         // version running (an update's old one) kept.
