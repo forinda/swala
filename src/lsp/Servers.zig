@@ -2185,6 +2185,11 @@ fn sync(s: *Servers, sv: *Server, doc: *Document) error{OutOfMemory}!void {
         e.disk = doc.disk;
         return pull(sv, e);
     }
+    // A server behind by a whole text (a Windows pipe takes about
+    // 300 KB/s, #670) isn't sent another each frame: the edits wait in
+    // the log and go once it has caught up, newest only. A question
+    // sends them first anyway (`askDefinition`, …).
+    if (sv.client.unwritten() >= @max(b.len(), 64 << 10)) return;
     try sv.client.didChange(&e.lsp, b);
     if (!std.meta.eql(e.disk, doc.disk)) {
         e.disk = doc.disk;
@@ -2673,7 +2678,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                 const path = uriPath(l.uri, &buf) orelse continue;
                 var pl: Reference = .{ .path = try a.dupe(u8, path), .range = l.range, .encoding = sv.client.caps.encoding };
                 // The line, from an open file's text as the server has it.
-                for (sv.docs.items) |*e| if (std.mem.eql(u8, e.doc.target, path)) if (e.lsp.mirror) |*m| {
+                for (sv.docs.items) |*e| if (samePath(e.doc.target, path)) if (e.lsp.mirror) |*m| {
                     const at = position.offset(m, .{ .line = l.range.start.line, .character = 0 }, .utf8);
                     const end = @min(m.lineEndAt(at), at + 200);
                     pl.line_text = try Client.sanitize(a, std.mem.trim(u8, try m.dupe(a, at, end), " \t\r"));
@@ -3119,9 +3124,20 @@ pub fn fileUri(gpa: std.mem.Allocator, root: []const u8, path: []const u8) error
 
 /// `fileUri` as on `os` (#670): on Windows `C:\a b\x.zig` is
 /// `file:///C:/a%20b/x.zig` (RFC 8089's form), `\\host\share\x`
-/// `file://host/share/x`.
+/// `file://host/share/x`, `\\?\C:\x` as `C:\x`; no folder `file:///`.
 pub fn fileUriFor(gpa: std.mem.Allocator, os: std.Target.Os.Tag, root: []const u8, path: []const u8) error{OutOfMemory}![]u8 {
     if (os == .windows) {
+        const long = "\\\\?\\";
+        if (std.mem.startsWith(u8, path, long)) {
+            const unc = "UNC\\";
+            if (std.mem.startsWith(u8, path[long.len..], unc)) {
+                const p = try std.mem.concat(gpa, u8, &.{ "\\\\", path[long.len + unc.len ..] });
+                defer gpa.free(p);
+                return fileUriFor(gpa, os, root, p);
+            }
+            return fileUriFor(gpa, os, root, path[long.len..]);
+        }
+        if (path.len == 0 and (root.len == 0 or std.mem.eql(u8, root, "/"))) return gpa.dupe(u8, "file:///");
         const whole = if (std.fs.path.isAbsoluteWindows(path)) try gpa.dupe(u8, path) else try std.mem.concat(gpa, u8, &.{ root, if (root.len > 0 and root[root.len - 1] != '\\') "\\" else "", path });
         defer gpa.free(whole);
         std.mem.replaceScalar(u8, whole, '\\', '/');
@@ -3157,6 +3173,24 @@ pub fn uriPath(uri: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
 }
 
 pub fn uriPathFor(os: std.Target.Os.Tag, uri: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
+    if (os == .windows and std.mem.startsWith(u8, uri, "file://") and uri.len > 7 and uri[7] != '/') unc: {
+        // A share's: `file://host/share/x` is `\\host\share\x`.
+        const slash = std.mem.indexOfScalarPos(u8, uri, 7, '/') orelse return null;
+        const host = uri[7..slash];
+        if (std.ascii.eqlIgnoreCase(host, "localhost")) break :unc;
+        for (host) |c| if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '-' and c != '_') return null;
+        var local: [std.fs.max_path_bytes + 8]u8 = undefined;
+        const rest = std.fmt.bufPrint(&local, "file://{s}", .{uri[slash..]}) catch return null;
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const p = zui.portal.open_uri.filePath(rest, &path_buf) orelse return null;
+        if (p.len < 2 or 2 + host.len + p.len > buf.len) return null;
+        @memcpy(buf[0..2], "\\\\");
+        @memcpy(buf[2..][0..host.len], host);
+        @memcpy(buf[2 + host.len ..][0..p.len], p);
+        const out = buf[0 .. 2 + host.len + p.len];
+        std.mem.replaceScalar(u8, out, '/', '\\');
+        return out;
+    }
     const p = zui.portal.open_uri.filePath(uri, buf) orelse return null;
     return schemas.localPath(os, buf[0..p.len]);
 }
@@ -5855,13 +5889,16 @@ test "untrusted settings (#633 review): a ${download.<name>} or ${storage} left 
     }
 }
 
-test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a UNC host's refused coming back, either case of the drive" {
+test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a UNC share's both ways, either case of the drive" {
     const gpa = testing.allocator;
     const cases = [_]struct { root: []const u8, path: []const u8, uri: []const u8 }{
         .{ .root = "", .path = "C:\\Users\\a b\\x.zig", .uri = "file:///C:/Users/a%20b/x.zig" },
         .{ .root = "C:\\p", .path = "src\\m.zig", .uri = "file:///C:/p/src/m.zig" },
         .{ .root = "C:\\p\\", .path = "m.zig", .uri = "file:///C:/p/m.zig" },
         .{ .root = "", .path = "\\\\host\\share\\x", .uri = "file://host/share/x" },
+        .{ .root = "", .path = "\\\\?\\C:\\x", .uri = "file:///C:/x" },
+        .{ .root = "", .path = "\\\\?\\UNC\\host\\share\\x", .uri = "file://host/share/x" },
+        .{ .root = "/", .path = "", .uri = "file:///" },
     };
     for (cases) |c| {
         const uri = try fileUriFor(gpa, .windows, c.root, c.path);
@@ -5873,7 +5910,9 @@ test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a
     // VS Code's form: the drive lower case, its colon encoded.
     try testing.expectEqualStrings("c:\\p\\m.zig", uriPathFor(.windows, "file:///c%3A/p/m.zig", &buf).?);
     try testing.expectEqualStrings("C:\\", uriPathFor(.windows, "file:///C:", &buf).?);
-    try testing.expectEqual(null, uriPathFor(.windows, "file://host/share/x", &buf));
+    try testing.expectEqualStrings("\\\\host\\share\\x", uriPathFor(.windows, "file://host/share/x", &buf).?);
+    try testing.expectEqual(null, uriPathFor(.windows, "file://h%5Cx/share/x", &buf));
+    try testing.expectEqual(null, uriPathFor(.linux, "file://host/share/x", &buf));
     try testing.expectEqual(null, uriPathFor(.windows, "file:///usr/x", &buf));
     try testing.expectEqual(null, uriPathFor(.windows, "file:///C:x", &buf));
     // Elsewhere as it was.
@@ -5881,4 +5920,32 @@ test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a
     const linux_uri = try fileUriFor(gpa, .linux, "/p", "a b.zig");
     defer gpa.free(linux_uri);
     try testing.expectEqualStrings("file:///p/a%20b.zig", linux_uri);
+}
+
+test "#670 review: a full-sync server slow to read gets no more whole texts each frame until it has the last one; then the newest" {
+    var r: Rig = undefined;
+    try r.init(zls_config);
+    defer r.deinit();
+    const text = try testing.allocator.alloc(u8, 256 << 10);
+    defer testing.allocator.free(text);
+    @memset(text, 'a');
+    const o = try r.open("a.zig", text);
+    try r.frame(0);
+    try r.answerInit("{\"capabilities\":{\"textDocumentSync\":1}}");
+    const sv = r.s.servers.items[0];
+    // A server as slow as a Windows pipe: it reads nothing for a while.
+    sv.client.out_limit = 1 << 20;
+    r.f.deaf = true;
+    for (0..40) |_| {
+        try o.doc.editor.run(0, .{ .insert = .{ .text = "x" } });
+        try r.frame(16);
+    }
+    try testing.expectEqual(.ready, sv.client.state);
+    try testing.expect(sv.client.out.items.len - sv.client.written < 1 << 20);
+    // It reads again: the newest text reaches it.
+    r.f.deaf = false;
+    for (0..20) |_| try r.frame(16);
+    const last = try r.last("textDocument/didChange");
+    const changes = last.object.get("params").?.object.get("contentChanges").?.array.items;
+    try testing.expectEqual((256 << 10) + 40, changes[changes.len - 1].object.get("text").?.string.len);
 }

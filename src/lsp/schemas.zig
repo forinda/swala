@@ -128,6 +128,8 @@ pub fn filePath(buf: *[std.fs.max_path_bytes]u8, uri: []const u8) ?[]const u8 {
         if (buf[n] == 0) return null;
     }
     const path = buf[0..n];
+    // A backslash is a separator there: `%5C..%5C` is a `..` (#670).
+    if (builtin.os.tag == .windows and std.mem.indexOfScalar(u8, path, '\\') != null) return null;
     var parts = std.mem.splitScalar(u8, path[1..], '/');
     while (parts.next()) |p| if (std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..")) return null;
     return localPath(builtin.os.tag, path);
@@ -251,6 +253,7 @@ pub const Cache = struct {
 const testing = std.testing;
 
 test "decide (#505): own schemas, the web only when trusted, files inside the folder or swala's own, other schemes refused" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest; // POSIX paths; Windows's below
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const trusted: Ctx = .{ .root = "/code/app", .trusted = true, .share = &.{"/usr/share/swala"} };
     const untrusted: Ctx = .{ .root = "/code/app", .share = &.{"/usr/share/swala"} };
@@ -341,4 +344,29 @@ test "Cache (#505): kept by URL, fresh then stale by its time; past max_cached t
     const none: Cache = .{ .dir = null };
     none.write(testing.io, "https://a/s.json", "{}");
     try testing.expectEqual(null, try none.read(testing.allocator, testing.io, "https://a/s.json", now_s));
+}
+
+test "#670 review: on Windows a decoded backslash in a file: URI refused, so `%5C..%5C` is no way out" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expectEqual(null, filePath(&buf, "file:///C:/p/a%5C..%5C..%5CWindows%5Cx.json"));
+    try std.testing.expectEqualStrings("C:\\p\\s.json", filePath(&buf, "file:///C:/p/s.json").?);
+}
+
+test "#670: decide on Windows: a drive letter's file inside the folder in either case or form, outside or a share's refused" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const ctx: Ctx = .{ .root = "C:\\code\\app", .trusted = true, .share = &.{"C:\\swala\\share"} };
+    try testing.expectEqualStrings("C:\\code\\app\\s chema.json", decide(&buf, "file:///C:/code/app/s%20chema.json", ctx).file);
+    // vscode-uri's form: the drive lower case, its colon encoded.
+    try testing.expectEqualStrings("c:\\code\\app\\a.json", decide(&buf, "file:///c%3A/code/app/a.json", ctx).file);
+    try testing.expectEqualStrings("C:\\swala\\share\\x.json", decide(&buf, "file:///C:/swala/share/x.json", ctx).file);
+    for ([_][]const u8{
+        "file:///C:/Windows/win.ini",
+        "file:///C:/code/app2/a.json",
+        "file:///C:/code/app/../../Windows/win.ini",
+        "file:///C:/code/app/a%5C..%5C..%5Cx.json",
+        "file:///code/app/a.json",
+        "file://host/share/a.json",
+    }) |u| try testing.expect(decide(&buf, u, ctx) == .refused);
 }
