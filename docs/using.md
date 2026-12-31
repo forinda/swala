@@ -586,6 +586,17 @@ said too. A playing video pauses when you leave it: another tab shown, its tab c
 "Video: clip.webm, 64 by 48 pixels" and its state and time ("Paused, 0:00 of 0:01"). There's no sound yet, and a
 Matroska file's own subtitle tracks aren't offered.
 
+## Audio
+
+A WAV file plays in its tab: its name, the time, play and pause, a seek bar, mute and the volume. Nothing plays until
+asked; Space or K plays and pauses, J and L go 10 seconds back and on, Left and Right 5, Home and End go to the start
+and the end, Up and Down change the volume and M mutes. Sound goes to the desktop's sound server (PulseAudio, or
+PipeWire through pipewire-pulse); without one the page says so and Play is off. A playing sound pauses when you leave
+it. The status bar shows its length, sample rate, channels and the file's size; `audio_info` gives the same to agents.
+A damaged file, or one past what swala reads (256 MiB, about six minutes of stereo), is said so and shows the binary
+page. Screen readers hear "Audio: beep.wav, 0:02" and its state and time ("Paused, 0:00 of 0:02"). Other formats (Ogg,
+FLAC, MP3) come as zui decodes them.
+
 ## Notebooks
 
 A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's
