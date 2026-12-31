@@ -3173,24 +3173,11 @@ pub fn uriPath(uri: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
 }
 
 pub fn uriPathFor(os: std.Target.Os.Tag, uri: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
-    if (os == .windows and std.mem.startsWith(u8, uri, "file://") and uri.len > 7 and uri[7] != '/') unc: {
-        // A share's: `file://host/share/x` is `\\host\share\x`.
-        const slash = std.mem.indexOfScalarPos(u8, uri, 7, '/') orelse return null;
-        const host = uri[7..slash];
-        if (std.ascii.eqlIgnoreCase(host, "localhost")) break :unc;
-        for (host) |c| if (!std.ascii.isAlphanumeric(c) and c != '.' and c != '-' and c != '_') return null;
-        var local: [std.fs.max_path_bytes + 8]u8 = undefined;
-        const rest = std.fmt.bufPrint(&local, "file://{s}", .{uri[slash..]}) catch return null;
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const p = zui.portal.open_uri.filePath(rest, &path_buf) orelse return null;
-        if (p.len < 2 or 2 + host.len + p.len > buf.len) return null;
-        @memcpy(buf[0..2], "\\\\");
-        @memcpy(buf[2..][0..host.len], host);
-        @memcpy(buf[2 + host.len ..][0..p.len], p);
-        const out = buf[0 .. 2 + host.len + p.len];
-        std.mem.replaceScalar(u8, out, '/', '\\');
-        return out;
-    }
+    // A host's URI is refused, a share's too: opening `\\host\x` on
+    // Windows connects to that host and offers it the user's NTLM
+    // credentials, and the URI is the server's (#670 security review).
+    // ponytail: definitions and edits in a folder on a share fail;
+    // allow the folder's own host and share back when someone needs it.
     const p = zui.portal.open_uri.filePath(uri, buf) orelse return null;
     return schemas.localPath(os, buf[0..p.len]);
 }
@@ -5889,7 +5876,7 @@ test "untrusted settings (#633 review): a ${download.<name>} or ${storage} left 
     }
 }
 
-test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a UNC share's both ways, either case of the drive" {
+test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a UNC share's out but never back, either case of the drive" {
     const gpa = testing.allocator;
     const cases = [_]struct { root: []const u8, path: []const u8, uri: []const u8 }{
         .{ .root = "", .path = "C:\\Users\\a b\\x.zig", .uri = "file:///C:/Users/a%20b/x.zig" },
@@ -5910,8 +5897,11 @@ test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a
     // VS Code's form: the drive lower case, its colon encoded.
     try testing.expectEqualStrings("c:\\p\\m.zig", uriPathFor(.windows, "file:///c%3A/p/m.zig", &buf).?);
     try testing.expectEqualStrings("C:\\", uriPathFor(.windows, "file:///C:", &buf).?);
-    try testing.expectEqualStrings("\\\\host\\share\\x", uriPathFor(.windows, "file://host/share/x", &buf).?);
-    try testing.expectEqual(null, uriPathFor(.windows, "file://h%5Cx/share/x", &buf));
+    // A host's never: opening it would offer that host NTLM credentials.
+    try testing.expectEqual(null, uriPathFor(.windows, "file://host/share/x", &buf));
+    try testing.expectEqual(null, uriPathFor(.windows, "file://./pipe/x", &buf));
+    try testing.expectEqual(null, uriPathFor(.windows, "file:////host/share/x", &buf));
+    try testing.expectEqual(null, uriPathFor(.windows, "file:///%5C%5Chost/share/x", &buf));
     try testing.expectEqual(null, uriPathFor(.linux, "file://host/share/x", &buf));
     try testing.expectEqual(null, uriPathFor(.windows, "file:///usr/x", &buf));
     try testing.expectEqual(null, uriPathFor(.windows, "file:///C:x", &buf));
