@@ -6,6 +6,7 @@
 //! - `upper`: stdin to stdout, ASCII letters upper-cased;
 //! - `fail`: reads stdin, writes two lines on stderr, exits 2;
 //! - `hang`: never answers, gone after 30 s;
+//! - `trickle`: a byte every 10 ms, for 30 s;
 //! - `orphan`: starts a copy of itself that hangs holding stdin unread
 //!   (its own output to nowhere), says `ok` and exits 0.
 
@@ -19,6 +20,13 @@ pub fn main(init: std.process.Init) !u8 {
     var err = std.Io.File.stderr().writerStreaming(io, &.{});
     if (std.mem.eql(u8, mode, "hang")) {
         io.sleep(.fromSeconds(30), .awake) catch {};
+        return 0;
+    }
+    if (std.mem.eql(u8, mode, "trickle")) {
+        for (0..3000) |_| {
+            out.interface.writeAll("a") catch return 0;
+            io.sleep(.fromMilliseconds(10), .awake) catch {};
+        }
         return 0;
     }
     if (std.mem.eql(u8, mode, "orphan")) {
@@ -46,6 +54,6 @@ pub fn main(init: std.process.Init) !u8 {
         }
         return 0;
     }
-    try err.interface.writeAll("fake-tool: upper, fail, hang or orphan\n");
+    try err.interface.writeAll("fake-tool: upper, fail, hang, trickle or orphan\n");
     return 64;
 }

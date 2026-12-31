@@ -225,7 +225,12 @@ pub const Job = struct {
         // child inherits it) doesn't keep the read waiting (#669).
         var leader_gone = false;
         while (true) {
-            const step: std.Io.Timeout = if (leader_gone) deadline else .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } };
+            // The budget looked at every step, not only when a step times
+            // out: a program writing a byte now and then stops at the
+            // deadline too (#669 review). Each step ends by the deadline.
+            const spent: u64 = @intCast(@max(0, started.untilNow(j.io, .awake).toMilliseconds()));
+            if (spent >= budget) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
+            const step: std.Io.Timeout = if (leader_gone) deadline else .{ .duration = .{ .raw = .fromMilliseconds(@intCast(@min(50, budget - spent))), .clock = .awake } };
             if (multi.fill(4096, step)) |_| {
                 if (multi.reader(0).buffered().len > limit) return j.fail("{s} wrote more than {d} bytes", .{ name, limit });
                 if (multi.reader(1).buffered().len > max_stderr) return j.fail("{s} wrote too much on stderr", .{name});
@@ -677,6 +682,14 @@ test "formatters on every system (#669): a failure says the first line of stderr
 test "formatters on every system (#669): one that hangs is given up on at the timeout" {
     const started = std.Io.Timestamp.now(testing.io, .awake);
     const j = try fakeRun("hang", "x", .{ .timeout_ms = 300 });
+    defer j.deinit();
+    try testing.expect(std.mem.endsWith(u8, j.outcome.failed, "took longer than 0 s"));
+    try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 10_000);
+}
+
+test "formatters on every system (#669 review): one that writes a byte now and then is given up on at the timeout too" {
+    const started = std.Io.Timestamp.now(testing.io, .awake);
+    const j = try fakeRun("trickle", "x", .{ .timeout_ms = 300, .any_exit = true });
     defer j.deinit();
     try testing.expect(std.mem.endsWith(u8, j.outcome.failed, "took longer than 0 s"));
     try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 10_000);
