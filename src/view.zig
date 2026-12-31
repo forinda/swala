@@ -234,6 +234,14 @@ pub const View = struct {
     notes: ?@import("view/release_notes_page.zig").Notes = null,
     /// What's New's page given the keys when next drawn (#586 review).
     notes_focus: bool = false,
+    /// A video's player asked for fullscreen (#655 review): left when
+    /// Escape reaches the player or no video page is built in a frame.
+    video_fullscreen: bool = false,
+    /// A video page built this frame, while fullscreen.
+    video_built: bool = false,
+    /// How an audio page reaches the sound server (#659): set by main
+    /// from the environment; the test harness's zui's manual backend.
+    audio_options: zui.audio.Audio.Options = .{ .name = "swala", .app_id = "io.github.forinda.swala" },
     /// The Plugins view shows in the side bar (#348), in the explorer's
     /// place; the app draws it in `plugins_area` after the view.
     plugins_shown: bool = false,
@@ -1877,6 +1885,8 @@ pub const View = struct {
     }
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
+        defer @import("view/image_view.zig").afterBuild(v, f);
+        if (v.video_fullscreen and try @import("view/image_view.zig").buildFullscreen(v, f)) return;
         // The file shown may have changed by any path (a tab closed, a
         // link followed): the preview only for its own file (#394).
         v.syncPreview();
@@ -2545,6 +2555,7 @@ test {
     _ = @import("view/tests/ts_version_test.zig");
     _ = @import("view/image_view.zig");
     _ = @import("view/tests/image_test.zig");
+    _ = @import("view/tests/audio_test.zig");
     _ = @import("view/tests/drop_test.zig");
     _ = @import("view/tests/open_folder_test.zig");
     _ = @import("view/tests/new_window_test.zig");

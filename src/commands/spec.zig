@@ -29,6 +29,10 @@ pub const Error = Editor.Error || error{
     /// The file shown isn't an image (`image_info`, #499), or isn't an
     /// SVG (`image_toggle_text`).
     NotAnImage,
+    /// The file shown isn't a video (`video_info`, #655).
+    NotAVideo,
+    /// The file shown isn't a sound (`audio_info`, #659).
+    NotAudio,
 };
 
 /// Who may run a command other than the person at swala's window.

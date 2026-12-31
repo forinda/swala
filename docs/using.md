@@ -571,6 +571,32 @@ viewer: an SVG's text, another's binary page (Open Anyway). An image file change
 being typed into) shows as text. Images are decoded off the window's thread, and again when the file changes on disk. Screen readers hear "Image: logo.png, 512 by 512 pixels" and the zoom. Ctrl+Plus,
 Ctrl+Minus and Ctrl+0 still zoom the font, and there's no checkerboard under transparency yet.
 
+## Videos
+
+A video file plays in its tab: WebM and Matroska (VP8, VP9) and MP4 and QuickTime (VP9), told by what the file holds.
+It opens paused on its first picture (nothing plays until asked, so reduced motion is respected); Space or K plays and
+pauses, as does a click on the picture, J and L go 10 seconds back and on, Left and Right 5, Home and End go to the
+start and the end, F shows it fullscreen (the window fullscreen and the video over all of it, its picture centred in its
+own aspect on black; Escape or F leaves), and the bar along the bottom has the same controls, the time and a seek bar. Subtitle files beside it with its
+name (`clip.vtt`, `clip.en.srt`: WebVTT or SubRip) are offered in the bar's captions menu as "Captions" or "Captions
+(en)", off until chosen; C turns them on and off. The status bar shows its size in pixels, the file's size, its length
+and its codec; `video_info` gives the same to agents. A video whose codec swala doesn't decode (H.264, AV1) is said so,
+as is one that's damaged or larger than 256 MiB, and shows the binary page; one that stops decoding while it plays is
+said too. A playing video pauses when you leave it: another tab shown, its tab closed. Screen readers hear
+"Video: clip.webm, 64 by 48 pixels" and its state and time ("Paused, 0:00 of 0:01"). There's no sound yet, and a
+Matroska file's own subtitle tracks aren't offered.
+
+## Audio
+
+A WAV file plays in its tab: its name, the time, play and pause, a seek bar, mute and the volume. Nothing plays until
+asked; Space or K plays and pauses, J and L go 10 seconds back and on, Left and Right 5, Home and End go to the start
+and the end, Up and Down change the volume and M mutes. Sound goes to the desktop's sound server (PulseAudio, or
+PipeWire through pipewire-pulse); without one the page says so and Play is off. A playing sound pauses when you leave
+it. The status bar shows its length, sample rate, channels and the file's size; `audio_info` gives the same to agents.
+A damaged file, or one past what swala reads (256 MiB, about six minutes of stereo), is said so and shows the binary
+page. Screen readers hear "Audio: beep.wav, 0:02" and its state and time ("Paused, 0:00 of 0:02"). Other formats (Ogg,
+FLAC, MP3) come as zui decodes them.
+
 ## Notebooks
 
 A Jupyter notebook (`.ipynb`, nbformat 4) opens as its cells: code cells as editors colored in the notebook's

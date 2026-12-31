@@ -546,6 +546,10 @@ pub fn main(init: std.process.Init) !u8 {
     var schema_cache_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (startup.cacheDir(&schema_cache_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |c|
         servers.schema_cache = std.fmt.bufPrint(schema_cache_buf[c.len..], "{s}/schemas", .{c}) catch null;
+    // #633: `${storage}`, a plugin server's own folder per project.
+    var storage_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (@import("syntax/crash.zig").stateDir(&storage_buf, env.get("XDG_STATE_HOME"), env.get("HOME"))) |st|
+        servers.storage = std.fmt.bufPrint(storage_buf[st.len..], "{s}/storage", .{st}) catch null;
     var share_arena: std.heap.ArenaAllocator = .init(gpa);
     defer share_arena.deinit();
     {
@@ -709,6 +713,8 @@ pub fn main(init: std.process.Init) !u8 {
     var windows: @import("new_window.zig").Spawner = .{ .io = io, .gpa = gpa };
     defer windows.deinit();
     view.window_launcher = windows.launcher();
+    // Audio pages (#659) reach the sound server as the desktop's apps do.
+    view.audio_options.env = .{ .pulse_server = env.get("PULSE_SERVER"), .pulse_runtime_path = env.get("PULSE_RUNTIME_PATH"), .xdg_runtime_dir = env.get("XDG_RUNTIME_DIR"), .pulse_cookie = env.get("PULSE_COOKIE"), .xdg_config_home = env.get("XDG_CONFIG_HOME"), .home = env.get("HOME") };
     var app: App = .{ .windows = &windows, .gpa = gpa, .io = io, .view = view, .config = &s.config, .layers = s.layers.all(), .plugins = &s.plugins, .language = if (shown) |o| o.languageName() else null, .files = &s.files, .ui = &ui, .phases = &s.phases, .servers = &servers, .themes = &s.themes, .theme = &s.theme, .startup = &s, .user_path = s.layers.user_path, .penv = &penv, .probe = probe, .spawner = &spawner, .shell = env_probe.projectShell(env), .env = env };
     defer app.settings.deinit(gpa);
     defer if (app.families) |fs| gpa.free(fs);
@@ -1253,6 +1259,8 @@ const App = struct {
             error.NotSaved => "not saved (see swala's log)",
             error.Untitled => "untitled: not saved; swala's window asks where to save it",
             error.NotAnImage => "the file shown isn't an image (an SVG, for image_toggle_text)",
+            error.NotAVideo => "the file shown isn't a video",
+            error.NotAudio => "the file shown isn't a sound",
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",
