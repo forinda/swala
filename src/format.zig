@@ -565,3 +565,62 @@ test "a cancel before the program starts isn't lost: it never runs (security rev
     try testing.expect(j.outcome == .failed);
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "touched", .{}));
 }
+
+/// Runs the fake tool (`src/testdata/fake_tool.zig`) in `mode` until done.
+fn fakeRun(mode: []const u8, input: []const u8, opts: Job.Options) !*Job {
+    const j = try Job.start(testing.allocator, testing.io, &.{ @import("build_options").fake_tool, mode }, null, input, null, opts);
+    while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    return j;
+}
+
+test "formatters on every system (#669): stdin to stdout, a big input fed while its output is read" {
+    const j = try fakeRun("upper", "let x = 1;\n", .{});
+    defer j.deinit();
+    try testing.expectEqualStrings("LET X = 1;\n", j.outcome.text);
+    const big = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(big);
+    @memset(big, 'a');
+    const j2 = try fakeRun("upper", big, .{});
+    defer j2.deinit();
+    try testing.expectEqual(big.len, j2.outcome.text.len);
+    try testing.expectEqual('A', j2.outcome.text[big.len - 1]);
+}
+
+test "formatters on every system (#669): a failure says the first line of stderr" {
+    const j = try fakeRun("fail", "x", .{});
+    defer j.deinit();
+    try testing.expect(std.mem.startsWith(u8, j.outcome.failed, "fake-tool"));
+    try testing.expect(std.mem.endsWith(u8, j.outcome.failed, ": error: expected ; at 1:5"));
+}
+
+test "formatters on every system (#669): one that hangs is given up on at the timeout" {
+    const started = std.Io.Timestamp.now(testing.io, .awake);
+    const j = try fakeRun("hang", "x", .{ .timeout_ms = 300 });
+    defer j.deinit();
+    try testing.expect(std.mem.endsWith(u8, j.outcome.failed, "took longer than 0 s"));
+    try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 10_000);
+}
+
+test "formatters on every system (#669): a cancel ends a run at once" {
+    const started = std.Io.Timestamp.now(testing.io, .awake);
+    const j = try Job.start(testing.allocator, testing.io, &.{ @import("build_options").fake_tool, "hang" }, null, "x", null, .{ .timeout_ms = 20_000 });
+    defer j.deinit();
+    try testing.io.sleep(.fromMilliseconds(300), .awake);
+    j.cancel();
+    while (!j.done()) try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try testing.expect(j.outcome == .failed);
+    try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 10_000);
+}
+
+test "formatters on every system (#669): what it leaves holding stdin unread ends with it" {
+    // 4 MiB fills any pipe: the feeder waits until the copy holding stdin
+    // goes, which only the kill of what the run started does.
+    const big = try testing.allocator.alloc(u8, 4 << 20);
+    defer testing.allocator.free(big);
+    @memset(big, 'a');
+    const started = std.Io.Timestamp.now(testing.io, .awake);
+    const j = try fakeRun("orphan", big, .{ .timeout_ms = 20_000 });
+    defer j.deinit();
+    try testing.expectEqualStrings("ok", j.outcome.text);
+    try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 10_000);
+}

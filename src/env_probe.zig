@@ -384,3 +384,34 @@ test "env: which finds a program on the merged PATH" {
     try testing.expectEqualStrings("plain", which(&out, testing.io, &m, "plain"));
     try testing.expectEqualStrings("./x", which(&out, testing.io, &m, "./x"));
 }
+
+test "which on Windows (#669): PATH by ';', PATHEXT's extensions, relative entries skipped" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "a");
+    try tmp.dir.createDirPath(testing.io, "b");
+    // An extensionless copy (npm leaves a sh script beside its .cmd) is
+    // not what runs; the .cmd is.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/fmt", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/fmt.cmd", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b/lint.exe", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "planted.exe", .data = "" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try testing.allocator.dupe(u8, buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    defer testing.allocator.free(root);
+    var map: Map = .init(testing.allocator);
+    defer map.deinit();
+    const path = try std.fmt.allocPrint(testing.allocator, ".;;{s}\\a;{s}\\b", .{ root, root });
+    defer testing.allocator.free(path);
+    try map.put("Path", path);
+    try map.put("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expect(std.ascii.endsWithIgnoreCase(which(&out, testing.io, &map, "fmt"), "\\a\\fmt.cmd"));
+    try testing.expect(std.ascii.endsWithIgnoreCase(which(&out, testing.io, &map, "lint"), "\\b\\lint.exe"));
+    try testing.expect(std.ascii.endsWithIgnoreCase(which(&out, testing.io, &map, "lint.exe"), "\\b\\lint.exe"));
+    // In the folder open ("." on PATH) only: not found, the name back.
+    try testing.expectEqualStrings("planted", which(&out, testing.io, &map, "planted"));
+    // A path is taken as it is.
+    try testing.expectEqualStrings("C:\\x\\fmt", which(&out, testing.io, &map, "C:\\x\\fmt"));
+}

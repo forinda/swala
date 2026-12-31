@@ -61,6 +61,9 @@ pub fn build(b: *std.Build) void {
     // Windows).
     const fake_ssh = b.addExecutable(.{ .name = "fake-ssh", .root_module = b.createModule(.{ .root_source_file = b.path("src/git/testdata/fake_ssh.zig"), .target = target, .optimize = optimize }) });
     options.addOptionPath("fake_ssh", fake_ssh.getEmittedBin());
+    // A fake formatter for format.zig's tests on every system (#669).
+    const fake_tool = b.addExecutable(.{ .name = "fake-tool", .root_module = b.createModule(.{ .root_source_file = b.path("src/testdata/fake_tool.zig"), .target = target, .optimize = optimize }) });
+    options.addOptionPath("fake_tool", fake_tool.getEmittedBin());
     setUp(b, swala.root_module, options, target, optimize);
     // What the tests know of the build (#427): the built swala, for git
     // to run as its editor. The app's own module has none (it would
