@@ -205,8 +205,14 @@ pub const Job = struct {
             return j.fail("{s}: {t}", .{ name, e });
         };
         defer feeder.join();
-        // Killed before the feeder is joined (defers run last first): a
-        // write blocked on a child that doesn't read ends with it.
+        var streams_buf: std.Io.File.MultiReader.Buffer(2) = undefined;
+        var multi: std.Io.File.MultiReader = undefined;
+        multi.init(j.gpa, j.io, streams_buf.toStreams(), &.{ child.stdout.?, child.stderr.? });
+        defer multi.deinit();
+        // Killed before the reader's end and the feeder's join (defers run
+        // last first): a write blocked on a child that doesn't read ends
+        // with it, and on Windows a read waiting for its output does too
+        // (#669).
         var killed = false;
         defer if (!killed) {
             j.group.store(0, .release);
@@ -214,17 +220,26 @@ pub const Job = struct {
             child.kill(j.io);
         };
         const limit = if (j.opts.any_exit) max_output else @min(max_output, @max(4096, j.input.len * max_growth));
-        var streams_buf: std.Io.File.MultiReader.Buffer(2) = undefined;
-        var multi: std.Io.File.MultiReader = undefined;
-        multi.init(j.gpa, j.io, streams_buf.toStreams(), &.{ child.stdout.?, child.stderr.? });
-        defer multi.deinit();
-        while (multi.fill(4096, deadline)) |_| {
-            if (multi.reader(0).buffered().len > limit) return j.fail("{s} wrote more than {d} bytes", .{ name, limit });
-            if (multi.reader(1).buffered().len > max_stderr) return j.fail("{s} wrote too much on stderr", .{name});
-        } else |e| switch (e) {
-            error.EndOfStream => {},
-            error.Timeout => return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 }),
-            else => return j.fail("{s}'s output wasn't read ({t})", .{ name, e }),
+        // Read in steps: once the program itself has exited, what it left
+        // running is ended, so a copy holding its output (on Windows any
+        // child inherits it) doesn't keep the read waiting (#669).
+        var leader_gone = false;
+        while (true) {
+            const step: std.Io.Timeout = if (leader_gone) deadline else .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } };
+            if (multi.fill(4096, step)) |_| {
+                if (multi.reader(0).buffered().len > limit) return j.fail("{s} wrote more than {d} bytes", .{ name, limit });
+                if (multi.reader(1).buffered().len > max_stderr) return j.fail("{s} wrote too much on stderr", .{name});
+            } else |e| switch (e) {
+                error.EndOfStream => break,
+                error.Timeout => {
+                    if (started.untilNow(j.io, .awake).toMilliseconds() >= budget) return j.fail("{s} took longer than {d} s", .{ name, budget / 1000 });
+                    if (exited(&child)) {
+                        leader_gone = true;
+                        j.killGroup(&child);
+                    }
+                },
+                else => return j.fail("{s}'s output wasn't read ({t})", .{ name, e }),
+            }
         }
         multi.checkAnyError() catch |e| return j.fail("{s}'s output wasn't read ({t})", .{ name, e });
         // Its output closed, it may still run: its exit waited for to the
@@ -284,25 +299,42 @@ const win = if (builtin.os.tag == .windows) struct {
 // ponytail: Linux and Windows; elsewhere the wait isn't bounded.
 fn exitedBy(child: *const std.process.Child, io: std.Io, started: std.Io.Timestamp, budget: u32) bool {
     if (builtin.os.tag == .windows) {
-        const w = std.os.windows;
-        const handle = child.id orelse return true;
         const left = budget -| @as(u32, @intCast(@min(budget, started.untilNow(io, .awake).toMilliseconds())));
-        // Relative, in 100 ns units.
-        const timeout: w.LARGE_INTEGER = -@as(i64, left) * 10_000;
-        return w.ntdll.NtWaitForSingleObject(handle, .FALSE, &timeout) != .TIMEOUT;
+        return waitWindows(child, left);
     }
     if (builtin.os.tag != .linux) return true;
-    const linux = std.os.linux;
-    const pid = child.id orelse return true;
     while (true) {
-        var info = std.mem.zeroes(linux.siginfo_t);
-        const rc = linux.waitid(.PID, pid, &info, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
-        // Exited (or not ours to wait for: `wait` says so).
-        if (linux.errno(rc) != .SUCCESS) return true;
-        if (std.mem.readInt(i32, std.mem.asBytes(&info)[0..4], .little) != 0) return true;
+        if (exited(child)) return true;
         if (started.untilNow(io, .awake).toMilliseconds() >= budget) return false;
         io.sleep(.fromMilliseconds(5), .awake) catch return false;
     }
+}
+
+/// Whether `child` has exited, not waiting (not reaped). False where
+/// that can't be asked.
+fn exited(child: *const std.process.Child) bool {
+    switch (builtin.os.tag) {
+        .windows => return waitWindows(child, 0),
+        .linux => {
+            const linux = std.os.linux;
+            const pid = child.id orelse return true;
+            var info = std.mem.zeroes(linux.siginfo_t);
+            const rc = linux.waitid(.PID, pid, &info, linux.W.EXITED | linux.W.NOHANG | linux.W.NOWAIT, null);
+            // Exited (or not ours to wait for: `wait` says so).
+            if (linux.errno(rc) != .SUCCESS) return true;
+            return std.mem.readInt(i32, std.mem.asBytes(&info)[0..4], .little) != 0;
+        },
+        else => return false,
+    }
+}
+
+/// Windows: whether `child` exits within `ms`.
+fn waitWindows(child: *const std.process.Child, ms: u32) bool {
+    const w = std.os.windows;
+    const handle = child.id orelse return true;
+    // Relative, in 100 ns units.
+    const timeout: w.LARGE_INTEGER = -@as(i64, ms) * 10_000;
+    return w.ntdll.NtWaitForSingleObject(handle, .FALSE, &timeout) != .TIMEOUT;
 }
 
 /// What `argv` prints on stdout (owned), run as a `Job` with nothing
@@ -332,7 +364,8 @@ pub fn envFor(gpa: std.mem.Allocator, env: ?*const env_probe.Env, root: ?[]const
 /// `root` and config's `vars` merged in), relative PATH entries skipped,
 /// so a folder never supplies the program. Null: not found.
 pub fn program(buf: []u8, gpa: std.mem.Allocator, io: std.Io, env: ?*const env_probe.Env, root: ?[]const u8, vars: []const env_probe.Var, name: []const u8) ?[]const u8 {
-    if (std.mem.indexOfScalar(u8, name, '/') != null) return if (std.fs.path.isAbsolute(name)) name else null;
+    const has_sep = std.mem.indexOfScalar(u8, name, '/') != null or (builtin.os.tag == .windows and std.mem.indexOfScalar(u8, name, '\\') != null);
+    if (has_sep) return if (std.fs.path.isAbsolute(name)) name else null;
     const e = env orelse return null;
     var map = e.merged(gpa, root, vars) catch return null;
     defer map.deinit();
@@ -671,4 +704,11 @@ test "formatters on every system (#669): what it leaves holding stdin unread end
     defer j.deinit();
     try testing.expectEqualStrings("ok", j.outcome.text);
     try testing.expect(started.untilNow(testing.io, .awake).toMilliseconds() < 10_000);
+}
+
+test "formatters on Windows (#669): a path with backslashes is a path, a relative one refused" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqualStrings("C:\\tools\\fmt.exe", program(&out, testing.allocator, testing.io, null, null, &.{}, "C:\\tools\\fmt.exe").?);
+    try testing.expect(program(&out, testing.allocator, testing.io, null, null, &.{}, "tools\\fmt.exe") == null);
 }
