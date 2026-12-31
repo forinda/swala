@@ -38,10 +38,10 @@
 // that matters.
 // ponytail (#655): a video is read whole (256 MiB at most, zui's
 // `Video.open` takes bytes) and its frames decoded on the frame's thread
-// (zui's `Player.update`); no sound (zui decodes none yet); fullscreen
-// (F) makes the window fullscreen with the video still in its tab;
-// captions only from side files (`<name>.vtt`, `<name>.<lang>.srt`), not
-// a Matroska file's own text tracks.
+// (zui's `Player.update`); no sound (zui decodes none yet); captions
+// only from side files (`<name>.vtt`, `<name>.<lang>.srt`), not a
+// Matroska file's own text tracks; fullscreen builds nothing but the
+// player, so swala's own keys (Ctrl+W, Ctrl+Tab) wait until Escape.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -170,6 +170,9 @@ pub const Page = struct {
     video: bool = false,
     /// The player's failure mid-play said (#655 review).
     failed_said: bool = false,
+    /// The frame serial its player was last built in: a playing video
+    /// not built in a frame is paused (`afterBuild`).
+    built: u64 = 0,
 
     /// A decode still running is left to finish alone.
     pub fn deinit(p: *Page) void {
@@ -381,7 +384,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.
 /// group): asked for it, held by it, or held by nothing; never from the
 /// explorer or the tabs.
 fn takeKeys(v: *View, f: *zui.Ui.Frame, view_id: zui.Id, text_id: ?zui.Id) void {
-    const tid = text_id orelse return;
+    const tid = text_id orelse {
+        // Fullscreen: nothing else is built; the player has the keys.
+        if (v.video_fullscreen) f.focus(view_id);
+        return;
+    };
     const now = f.input.?.focused;
     if (now == tid or now == .none or v.focus_text or v.focus_text_now) f.focus(view_id);
 }
@@ -410,6 +417,7 @@ fn buildVideo(v: *View, p: *Page, f: *zui.Ui.Frame, area: zui.DrawList.Rect, vid
     const res = try zui.widgets.videoPlayer(f, here, area, &p.player.?, .{ .label = label, .captions = tracks });
     if (res.fullscreen) |on| v.video_fullscreen = on;
     v.video_built = true;
+    p.built = f.serial;
     // Its keys said: its node is begun with its id.
     for (f.semantics.nodes.items) |*n| if (n.id == view_id) {
         n.description = if (tracks.len > 0) keys ++ ", C captions" else keys;
@@ -425,12 +433,35 @@ fn buildVideo(v: *View, p: *Page, f: *zui.Ui.Frame, area: zui.DrawList.Rect, vid
 
 /// Called once a frame after the view is built (#655 review): a
 /// fullscreen a video asked for left when no video page was built.
+/// A playing video whose page wasn't built (its tab not shown, the
+/// window showing something else) is paused.
 pub fn afterBuild(v: *View, f: *zui.Ui.Frame) void {
     defer v.video_built = false;
     if (v.video_fullscreen and !v.video_built) {
         f.window_request = .unfullscreen;
         v.video_fullscreen = false;
     }
+    const files = v.files orelse return;
+    for (files.list.items) |o| {
+        const p = o.image orelse continue;
+        const pl = if (p.player) |*x| x else continue;
+        if (pl.playing() and p.built != f.serial) pl.player.pause(f.time_ms * std.time.ns_per_ms);
+    }
+}
+
+/// Fullscreen (#655 follow-up): the shown video over the whole window,
+/// its picture fitted in its aspect and centred, on black, nothing else
+/// built; false when no video shows (the view builds as usual).
+pub fn buildFullscreen(v: *View, f: *zui.Ui.Frame) !bool {
+    if (!shown(v)) return false;
+    const p = pageOf(v) orelse return false;
+    const m = if (p.media) |*m| m else return false;
+    if (m.value != .video) return false;
+    const rect: zui.DrawList.Rect = .{ .x = 0, .y = 0, .w = f.width, .h = f.height };
+    try f.draw(.{ .rect = .{ .bounds = rect, .color = zui.Color.hex(0x000000) } });
+    const name = try std.fmt.allocPrint(f.arena, "{f}", .{std.unicode.fmtUtf8(std.fs.path.basename(v.document.?.path))});
+    try buildVideo(v, p, f, rect, &m.value.video, name, null);
+    return true;
 }
 
 /// "0:07", "12:30", "1:02:03": a length as players show it.
