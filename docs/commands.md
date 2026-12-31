@@ -69,6 +69,7 @@ with its description and a JSON Schema of its arguments.
 | `markdown_preview_toggle` | The shown Markdown file's preview in the text's place, its tab named "Preview <file>", or the text again |
 | `image_toggle_text` | The SVG image shown as its text (its source, colored), or as its picture again; other images have no text. In the palette as "Image: Open as Text" while an SVG shows; the image's Open as Text button |
 | `image_info` | The image shown, as JSON: its format, width and height, bytes, zoom, whether it's fitted or still decoding, and why it can't be shown; for agents, not in the palette |
+| `audio_info` | The sound shown, as JSON: its format, sample rate and channels, bytes, length and position in milliseconds, whether it's playing, whether there's a sound server, whether it's still reading, and why it can't be played; for agents, not in the palette |
 | `video_info` | The video shown, as JSON: its format and codec, width and height, bytes, length and position in milliseconds, whether it's playing, its caption files, whether it's still reading, and why it can't be played; for agents, not in the palette |
 | `notebook_toggle_json` | The shown notebook (`.ipynb`) as its cells, or as its JSON text; in the palette as "Notebook: Show as JSON or Cells" |
 | `notebook_cells` | The shown notebook's cells as JSON: `kind`, `id`, `source`, `execution_count`, `run`, `outputs` (`kind`, stream `name`, `text`, `image` type), and `selected` and `editing` |

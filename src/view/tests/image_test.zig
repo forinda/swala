@@ -93,7 +93,7 @@ test "image viewer (#499 review): a damaged file and one too large said, then sh
     }
 }
 
-test "image viewer (zui v0.19): a WAV sound zui's media now reads isn't taken for an image: the binary page" {
+test "image viewer (zui v0.19, #659): a WAV isn't taken for an image: it plays as audio, no image node" {
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
@@ -110,9 +110,9 @@ test "image viewer (zui v0.19): a WAV sound zui's media now reads isn't taken fo
     try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/beep.wav", .{h.view.project.root})));
     try h.w.resize(800, 600, 1);
     try shownDecoded(&h);
-    try std.testing.expect(iv.kindOf(h.view.document.?) == null);
+    try std.testing.expect(iv.isAudio(iv.kindOf(h.view.document.?)));
     try std.testing.expect(harness.nodeOf(&h.ui, .image, "") == null);
-    try std.testing.expect(nodeWith(&h.ui, .region, "binary file") != null);
+    try std.testing.expect(nodeWith(&h.ui, .group, "Audio: beep.wav") != null);
 }
 
 test "video player (#655): a WebM and an MP4 shown in zui's player, paused, as an image node naming the video" {

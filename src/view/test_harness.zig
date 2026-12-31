@@ -86,6 +86,7 @@ pub const Harness = struct {
         h.view.scm_on_open = false;
         h.view.suggestion.by_file = true; // #615: the same tests on Windows
         h.view.status_bar_shown = false;
+        h.view.audio_options.backend = .manual;
         // Blame (#575) reads the repository a test's folder is in (the
         // checkout's, for temporary ones): its own tests turn it on.
         h.view.options.inline_blame = false;

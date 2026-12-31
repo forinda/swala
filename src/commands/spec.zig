@@ -31,6 +31,8 @@ pub const Error = Editor.Error || error{
     NotAnImage,
     /// The file shown isn't a video (`video_info`, #655).
     NotAVideo,
+    /// The file shown isn't a sound (`audio_info`, #659).
+    NotAudio,
 };
 
 /// Who may run a command other than the person at swala's window.

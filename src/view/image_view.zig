@@ -49,6 +49,7 @@ const View = @import("../view.zig").View;
 const Document = @import("../Document.zig");
 const Rope = @import("../rope.zig").Rope;
 const tabs = @import("tabs.zig");
+const audio_view = @import("audio_view.zig");
 
 /// What `media.load` is given: zui's budget.
 pub const options: zui.media.LoadOptions = .{};
@@ -66,9 +67,9 @@ pub fn kindOf(d: *const Document) ?zui.media.Kind {
     const kind = zui.media.sniff(got) orelse return null;
     const ext = std.fs.path.extension(d.path);
     return switch (kind) {
-        // Documents and sounds (zui v0.19) aren't pictures. Videos
-        // (#655) play, in a binary file (or one named as an image).
-        .pdf, .xps, .wav => null,
+        // Documents aren't pictures. Videos (#655) and sounds (#659)
+        // play, in a binary file (or one named as an image).
+        .pdf, .xps => null,
         .svg => if (std.ascii.eqlIgnoreCase(ext, ".svg")) kind else null,
         .bmp, .ico => if (named(ext)) kind else null,
         else => if (d.binary() or named(ext)) kind else null,
@@ -81,6 +82,11 @@ pub fn isVideo(kind: ?zui.media.Kind) bool {
         .test_video, .webm, .matroska, .mp4, .quicktime => true,
         else => false,
     };
+}
+
+/// Whether `kind` is a sound's (#659): played in `audio_view`.
+pub fn isAudio(kind: ?zui.media.Kind) bool {
+    return kind == .wav;
 }
 
 /// The names image files go by: what `media.load` reads.
@@ -173,12 +179,19 @@ pub const Page = struct {
     /// The frame serial its player was last built in: a playing video
     /// not built in a frame is paused (`afterBuild`).
     built: u64 = 0,
+    /// A sound's playback (#659), made once its media is in; it reads
+    /// `media`'s samples. Retired with it.
+    play: ?*audio_view.Play = null,
+    retired_play: ?*audio_view.Play = null,
+    /// A sound: its refusals worded for one (#659).
+    audio: bool = false,
 
     /// A decode still running is left to finish alone.
     pub fn deinit(p: *Page) void {
         p.drop();
         p.freeRetired();
         if (p.player) |*pl| pl.deinit();
+        if (p.play) |pl| pl.destroy();
         if (p.media) |*m| m.deinit(p.gpa);
         freeCaptions(p.gpa, p.captions);
         p.* = undefined;
@@ -187,6 +200,8 @@ pub const Page = struct {
     /// The media replaced earlier freed: its player first (it borrows
     /// the video), then the media, then its captions.
     fn freeRetired(p: *Page) void {
+        if (p.retired_play) |pl| pl.destroy();
+        p.retired_play = null;
         if (p.retired_player) |*pl| pl.deinit();
         p.retired_player = null;
         if (p.retired) |*m| m.deinit(p.gpa);
@@ -220,15 +235,26 @@ pub const Page = struct {
             p.freeRetired(); // from an earlier frame: drawn and gone
             p.retired = m;
             p.retired_player = p.player;
+            p.retired_play = p.play;
             p.retired_captions = p.captions;
             p.retired_at = serial;
         }
         p.media = null;
         p.player = null;
+        p.play = null;
         p.captions = j.captions;
         p.said = false;
         p.failed_said = false;
         p.media = j.result catch |e| {
+            if (p.audio) {
+                p.why = switch (e) {
+                    error.TooLarge => "It's too large: more than 256 MiB, or longer than swala reads (about 6 minutes of stereo).",
+                    error.Malformed => "It's damaged: it can't be read as the format it says it is.",
+                    error.Unsupported => "Its format isn't one swala plays yet (it plays WAV).",
+                    error.OutOfMemory => "There wasn't the memory to read it.",
+                };
+                return;
+            }
             if (p.video) {
                 p.why = switch (e) {
                     error.TooLarge => "It's too large: more than 256 MiB.",
@@ -258,6 +284,7 @@ pub const Page = struct {
         p.read_at = at;
         p.why = "";
         p.video = isVideo(kindOf(d));
+        p.audio = isAudio(kindOf(d));
         const j = p.gpa.create(Job) catch {
             p.why = "There wasn't the memory to read it.";
             return;
@@ -319,7 +346,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.
     const name = try std.fmt.allocPrint(f.arena, "{f}", .{std.unicode.fmtUtf8(std.fs.path.basename(d.path))});
     if (p.why.len > 0) {
         // Shown as it would be without the viewer from the next frame.
-        if (!p.said) v.say(.warning, "{s} can't be {s}. {s}", .{ name, if (p.video) "played" else "shown as an image", p.why });
+        if (!p.said) v.say(.warning, "{s} can't be {s}. {s}", .{ name, if (p.video or p.audio) "played" else "shown as an image", p.why });
         p.said = true;
         f.redrawIn(0);
         return;
@@ -352,6 +379,16 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.
     }
     const sz = m.size();
     if (m.value == .video) return buildVideo(v, p, f, area, &m.value.video, name, text_id);
+    if (m.value == .sound) {
+        if (p.play == null) p.play = audio_view.Play.create(p.gpa, m.value.sound, v.audio_options) catch |e| {
+            p.why = if (e == error.OutOfMemory) "There wasn't the memory to play it." else "It's damaged: it can't be read as the format it says it is.";
+            f.redrawIn(0);
+            return;
+        };
+        p.built = f.serial;
+        takeKeys(v, f, try audio_view.build(v, f, area, p.play.?, name, clockText), text_id);
+        return;
+    }
     const label = try std.fmt.allocPrint(f.arena, "Image: {s}, {d} by {d} pixels", .{ name, whole(sz.w), whole(sz.h) });
     const what: zui.widgets.ImageSource = switch (m.value) {
         .image => |i| .{ .still = .{ .pixels = i.pixels, .width = i.width, .height = i.height } },
@@ -444,8 +481,10 @@ pub fn afterBuild(v: *View, f: *zui.Ui.Frame) void {
     const files = v.files orelse return;
     for (files.list.items) |o| {
         const p = o.image orelse continue;
+        if (p.built == f.serial) continue;
+        if (p.play) |pl| pl.pause();
         const pl = if (p.player) |*x| x else continue;
-        if (pl.playing() and p.built != f.serial) pl.player.pause(f.time_ms * std.time.ns_per_ms);
+        if (pl.playing()) pl.player.pause(f.time_ms * std.time.ns_per_ms);
     }
 }
 
@@ -465,7 +504,7 @@ pub fn buildFullscreen(v: *View, f: *zui.Ui.Frame) !bool {
 }
 
 /// "0:07", "12:30", "1:02:03": a length as players show it.
-fn clockText(a: std.mem.Allocator, ns: i64) ![]const u8 {
+fn clockText(a: std.mem.Allocator, ns: i64) error{OutOfMemory}![]const u8 {
     const t: u64 = @intCast(@divFloor(@max(0, ns) + std.time.ns_per_s / 2, std.time.ns_per_s));
     if (t >= 3600) return std.fmt.allocPrint(a, "{d}:{d:0>2}:{d:0>2}", .{ t / 3600, t / 60 % 60, t % 60 });
     return std.fmt.allocPrint(a, "{d}:{d:0>2}", .{ t / 60, t % 60 });
@@ -499,6 +538,17 @@ pub fn statusItems(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
     const m = if (p.media) |*m| m else return try a.dupe([]const u8, &.{bytes});
     const sz = m.size();
     const dims = try std.fmt.allocPrint(a, "{d} × {d} pixels", .{ whole(sz.w), whole(sz.h) });
+    if (m.value == .sound) {
+        const pcm = m.value.sound;
+        const length = try std.fmt.allocPrint(a, "Length {s}", .{try clockText(a, @intCast(pcm.durationMs() * std.time.ns_per_ms))});
+        const hz = try std.fmt.allocPrint(a, "{d} Hz", .{pcm.rate});
+        const chans = switch (pcm.channels) {
+            1 => "Mono",
+            2 => "Stereo",
+            else => try std.fmt.allocPrint(a, "{d} channels", .{pcm.channels}),
+        };
+        return try a.dupe([]const u8, &.{ bytes, length, hz, chans, m.kind.name() });
+    }
     if (m.value == .video) {
         const length = try std.fmt.allocPrint(a, "Length {s}", .{try clockText(a, m.value.video.duration_ns)});
         return try a.dupe([]const u8, &.{ dims, bytes, length, try codecName(a, &m.value.video) });
@@ -520,7 +570,7 @@ pub fn toggleText(v: *View) error{ OutOfMemory, NotAnImage }!void {
 pub fn info(v: *View, a: std.mem.Allocator) error{ OutOfMemory, NotAnImage }![]const u8 {
     const d = v.document orelse return error.NotAnImage;
     const kind = kindOf(d) orelse return error.NotAnImage;
-    if (isVideo(kind)) return error.NotAnImage;
+    if (isVideo(kind) or isAudio(kind)) return error.NotAnImage;
     const p = pageOf(v) orelse return error.OutOfMemory;
     p.finish(false, std.math.maxInt(u64)); // between frames
     var out: std.Io.Writer.Allocating = .init(a);
@@ -636,6 +686,32 @@ pub fn videoInfo(v: *View, a: std.mem.Allocator) error{ OutOfMemory, NotAVideo }
         .position_ms = if (p.player) |*pl| @divFloor(pl.player.shown_pts, ms) else 0,
         .playing = if (p.player) |*pl| pl.playing() else false,
         .captions = labels,
+        .decoding = p.job != null,
+        .why = p.why,
+    }) catch return error.OutOfMemory;
+    return out.written();
+}
+
+/// `audio_info`'s answer (#659): the sound shown, as JSON.
+pub fn audioInfo(v: *View, a: std.mem.Allocator) error{ OutOfMemory, NotAudio }![]const u8 {
+    const d = v.document orelse return error.NotAudio;
+    const kind = kindOf(d) orelse return error.NotAudio;
+    if (!isAudio(kind)) return error.NotAudio;
+    const p = pageOf(v) orelse return error.OutOfMemory;
+    p.finish(false, std.math.maxInt(u64)); // between frames
+    const pcm: ?audio_view.Pcm = if (p.media) |m| (if (m.value == .sound) m.value.sound else null) else null;
+    var out: std.Io.Writer.Allocating = .init(a);
+    var s: std.json.Stringify = .{ .writer = &out.writer };
+    const ms = std.time.ns_per_ms;
+    s.write(.{
+        .kind = kind.name(),
+        .rate = if (pcm) |x| x.rate else 0,
+        .channels = if (pcm) |x| x.channels else 0,
+        .bytes = d.editor.buffer.text.len(),
+        .duration_ms = if (pcm) |x| x.durationMs() else 0,
+        .position_ms = if (p.play) |pl| @divFloor(pl.positionNs(), ms) else 0,
+        .playing = if (p.play) |pl| pl.playing() else false,
+        .sound_server = if (p.play) |pl| pl.available() else true,
         .decoding = p.job != null,
         .why = p.why,
     }) catch return error.OutOfMemory;
