@@ -373,6 +373,18 @@ pub fn tarFile(tar: []const u8, want: []const u8) Error!?[]const u8 {
 /// A ustar header's name: `prefix/name`, the prefix only with the magic
 /// (POSIX's, as npm writes paths past 100 bytes, #359); a joined one is
 /// made in `names`.
+/// `headerName` into `buf`, kept by no one past the entry (the stream).
+fn joinedName(h: *const [512]u8, buf: *[155 + 1 + 100]u8) []const u8 {
+    const name = std.mem.sliceTo(h[0..100], 0);
+    if (!std.mem.eql(u8, h[257..263], "ustar\x00")) return name;
+    const prefix = std.mem.sliceTo(h[345..500], 0);
+    if (prefix.len == 0) return name;
+    @memcpy(buf[0..prefix.len], prefix);
+    buf[prefix.len] = '/';
+    @memcpy(buf[prefix.len + 1 ..][0..name.len], name);
+    return buf[0 .. prefix.len + 1 + name.len];
+}
+
 fn headerName(gpa: std.mem.Allocator, h: *const [512]u8, names: *std.ArrayList([]u8)) Error![]const u8 {
     const name = std.mem.sliceTo(h[0..100], 0);
     if (!std.mem.eql(u8, h[257..263], "ustar\x00")) return name;
@@ -1053,17 +1065,21 @@ pub fn readZip(gpa: std.mem.Allocator, zip: []const u8, limits: Limits) Error!Ar
 /// memory stays small however large the package. Paths, kinds and
 /// limits as `readWith` checks them. Returns the one folder every entry
 /// is under (its name in `top_buf`), whose contents are the package,
-/// or null when there's none (`limits.flat`; else `Outside`).
-pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: std.Io.Dir, limits: Limits, o: UnpackOptions, top_buf: []u8) !?[]const u8 {
+/// or null when there's none (`limits.flat`; else `Outside`). Every
+/// header's bytes counted against `limits.unpacked` plus 1 KiB an entry
+/// (links passed over and extended headers too); it allocates nothing.
+pub fn unpackTarGz(io: std.Io, in: *std.Io.Reader, dir: std.Io.Dir, limits: Limits, o: UnpackOptions, top_buf: []u8) !?[]const u8 {
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var dec: std.compress.flate.Decompress = .init(in, .gzip, &window);
     const r = &dec.reader;
-    var names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (names.items) |n| gpa.free(n);
-        names.deinit(gpa);
-    }
     var long_buf: [max_path + 1]u8 = undefined;
+    // A POSIX entry's prefix and name joined, for that entry alone.
+    var join_buf: [155 + 1 + 100]u8 = undefined;
+    // Security review of #633: every header and what follows it counted
+    // (links passed over, PAX and long names too), as `readWith` bounds
+    // the tar it holds: past it `TooLarge`.
+    const budget = limits.unpacked +| (@as(u64, limits.entries) + 2) * 1024;
+    var tar_read: u64 = 0;
     var long: ?[]const u8 = null;
     var pax_size: ?u64 = null;
     var count: usize = 0;
@@ -1085,6 +1101,8 @@ pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: 
         const size = if (!extended and pax_size != null) pax_size.? else try octal(h[124..136]);
         if (size > limits.unpacked) return error.TooLarge;
         const pad = std.mem.alignForward(u64, size, 512) - size;
+        tar_read +|= 512 + size + pad;
+        if (tar_read > budget) return error.TooLarge;
         if (kind == 'L') { // GNU long name: the next entry's
             if (long != null or size > max_path + 1) return error.Malformed;
             r.readSliceAll(long_buf[0..@intCast(size)]) catch |e| return streamError(e, &dec);
@@ -1111,7 +1129,7 @@ pub fn unpackTarGz(gpa: std.mem.Allocator, io: std.Io, in: *std.Io.Reader, dir: 
             continue;
         }
         pax_size = null;
-        const name = long orelse try headerName(gpa, &h, &names);
+        const name = long orelse joinedName(&h, &join_buf);
         long = null;
         const entry_kind: enum { file, dir } = switch (kind) {
             '0', 0 => .file,
@@ -1199,7 +1217,6 @@ test "stream (#633): a tar.gz unpacked as it's read, its one top folder named; f
         .{ .name = "kotlin-server/jbr/legal/LICENSE", .kind = '2' },
     });
     defer gpa.free(gz);
-    var counting: @import("bench/stats.zig").Counting = .{ .child = gpa };
     var top_buf: [256]u8 = undefined;
     {
         try tmp.dir.createDir(io, "a", .default_dir);
@@ -1208,11 +1225,11 @@ test "stream (#633): a tar.gz unpacked as it's read, its one top folder named; f
         var r: std.Io.Reader = .fixed(gz);
         var limits = server_limits;
         limits.skip_links = true;
-        const top = try unpackTarGz(counting.allocator(), io, &r, d, limits, .{ .executables = .anywhere }, &top_buf);
+        const top = try unpackTarGz(io, &r, d, limits, .{ .executables = .anywhere }, &top_buf);
         try testing.expectEqualStrings("kotlin-server", top.?);
     }
-    // The file's bytes never all held at once.
-    try testing.expect(counting.peak < 1 << 20);
+    // The file's bytes never all held at once: it takes no allocator,
+    // and its buffers are on its stack.
     var buf: [16]u8 = undefined;
     try testing.expectEqualStrings("#!/bin/sh", try tmp.dir.readFile(io, "a/kotlin-server/kotlin-lsp.sh", &buf));
     try testing.expect((try tmp.dir.statFile(io, "a/kotlin-server/kotlin-lsp.sh", .{})).permissions.toMode() & 0o111 != 0);
@@ -1244,9 +1261,9 @@ test "stream (#633): a tar.gz unpacked as it's read, its one top folder named; f
         defer d.close(io);
         var r: std.Io.Reader = .fixed(c[0]);
         if (c[2]) |want| {
-            try testing.expectError(want, unpackTarGz(gpa, io, &r, d, c[1], .{}, &top_buf));
+            try testing.expectError(want, unpackTarGz(io, &r, d, c[1], .{}, &top_buf));
         } else {
-            try testing.expect(try unpackTarGz(gpa, io, &r, d, c[1], .{}, &top_buf) == null);
+            try testing.expect(try unpackTarGz(io, &r, d, c[1], .{}, &top_buf) == null);
             try testing.expectEqualStrings("c", try d.readFile(io, "config_linux/c", &buf));
         }
     }
@@ -1258,7 +1275,7 @@ test "stream (#633): a tar.gz unpacked as it's read, its one top folder named; f
             tmp.dir.deleteTree(io, "p") catch {};
         }
         var r: std.Io.Reader = .fixed(flat[0..n]);
-        if (unpackTarGz(gpa, io, &r, d, server_limits, .{}, &top_buf)) |_| return error.TestUnexpectedResult else |_| {}
+        if (unpackTarGz(io, &r, d, server_limits, .{}, &top_buf)) |_| return error.TestUnexpectedResult else |_| {}
     }
 }
 
@@ -1268,6 +1285,42 @@ fn paxRecord(comptime key: []const u8, comptime value: []const u8) []const u8 {
     comptime var n = body.len + 1;
     inline while (std.fmt.comptimePrint("{d}", .{n}).len + body.len != n) n += 1;
     return std.fmt.comptimePrint("{d}", .{n}) ++ body;
+}
+
+test "stream (#633 security review): every header counted against the budget, links passed over too; no name kept per header" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // A POSIX name past 100 bytes: its folder in the header's prefix.
+    const long = "top/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll";
+    var many: std.ArrayList(TestEntry) = .empty;
+    defer many.deinit(gpa);
+    for (0..40) |_| try many.append(gpa, .{ .name = long, .kind = '2', .posix = true });
+    try many.append(gpa, .{ .name = "top/a", .data = "a" });
+    const gz = try testArchive(gpa, many.items);
+    defer gpa.free(gz);
+    var limits: Limits = .{ .archive = 1 << 20, .unpacked = 4096, .entries = 4, .flat = true, .skip_links = true };
+    var top_buf: [256]u8 = undefined;
+    try tmp.dir.createDir(io, "a", .default_dir);
+    {
+        var d = try tmp.dir.openDir(io, "a", .{});
+        defer d.close(io);
+        var r: std.Io.Reader = .fixed(gz);
+        // 40 links' headers are 20 KiB of tar: past 4 KiB + 6 × 1 KiB.
+        try testing.expectError(error.TooLarge, unpackTarGz(io, &r, d, limits, .{ .executables = .anywhere }, &top_buf));
+    }
+    // A few, within it: unpacked (it takes no allocator: no joined name
+    // kept per header).
+    const few = try testArchive(gpa, &.{ .{ .name = long, .kind = '2', .posix = true }, .{ .name = long, .kind = '2', .posix = true }, .{ .name = "top/a", .data = "a" } });
+    defer gpa.free(few);
+    limits.entries = 8;
+    try tmp.dir.createDir(io, "b", .default_dir);
+    var d = try tmp.dir.openDir(io, "b", .{});
+    defer d.close(io);
+    var r: std.Io.Reader = .fixed(few);
+    try testing.expectEqualStrings("top", (try unpackTarGz(io, &r, d, limits, .{ .executables = .anywhere }, &top_buf)).?);
 }
 
 test "pax (#633): extended headers' path and size taken, other keys and global headers passed over, bad records refused; read whole and as a stream" {
@@ -1296,7 +1349,7 @@ test "pax (#633): extended headers' path and size taken, other keys and global h
     var top_buf: [64]u8 = undefined;
     {
         var r: std.Io.Reader = .fixed(gz);
-        try testing.expectEqualStrings("kotlin-server", (try unpackTarGz(gpa, io, &r, tmp.dir, server_limits, .{}, &top_buf)).?);
+        try testing.expectEqualStrings("kotlin-server", (try unpackTarGz(io, &r, tmp.dir, server_limits, .{}, &top_buf)).?);
         var buf: [8]u8 = undefined;
         try testing.expectEqualStrings("jar", try tmp.dir.readFile(io, long, &buf));
     }
@@ -1320,7 +1373,7 @@ test "pax (#633): extended headers' path and size taken, other keys and global h
         var d = try tmp.dir.createDirPathOpen(io, try std.fmt.bufPrint(&name_buf, "b{d}", .{i}), .{});
         defer d.close(io);
         var r: std.Io.Reader = .fixed(tgz);
-        try testing.expect(if (unpackTarGz(gpa, io, &r, d, server_limits, .{}, &top_buf)) |_| false else |_| true);
+        try testing.expect(if (unpackTarGz(io, &r, d, server_limits, .{}, &top_buf)) |_| false else |_| true);
     }
     // A size the extended header gives is the entry's.
     const sized = try testArchive(gpa, &.{ .{ .name = "x", .kind = 'x', .data = comptime paxRecord("size", "3") }, .{ .name = "t/a", .data = "abc" } });

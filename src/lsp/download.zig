@@ -249,7 +249,7 @@ fn unxz(gpa: std.mem.Allocator, bytes: []const u8) Error![]u8 {
 /// Takes the program out of `bin/.<name>.download` and puts it in place as
 /// `bin/<name>`, executable; the download is deleted either way.
 pub fn install(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download) !void {
-    if (dl.whole and dl.format == .tar_gz) return installStreamed(gpa, io, bin, name, dl);
+    if (dl.whole and dl.format == .tar_gz) return installStreamed(io, bin, name, dl);
     const bytes = try readDownload(gpa, io, bin, name);
     defer gpa.free(bytes);
     return installFrom(gpa, io, bin, name, dl, bytes);
@@ -304,7 +304,7 @@ fn installWhole(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []con
 /// same read and checked before the package is put in place (the file
 /// may have changed since the download was checked). The download is
 /// deleted either way.
-fn installStreamed(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download) !void {
+fn installStreamed(io: std.Io, bin: std.Io.Dir, name: []const u8, dl: Download) !void {
     var dl_buf: [std.fs.max_name_bytes + 16]u8 = undefined;
     const got = try std.fmt.bufPrint(&dl_buf, ".{s}.download", .{name});
     defer bin.deleteFile(io, got) catch {};
@@ -318,7 +318,7 @@ fn installStreamed(gpa: std.mem.Allocator, io: std.Io, bin: std.Io.Dir, name: []
     var hashed = fr.interface.hashed(std.crypto.hash.sha2.Sha256.init(.{}), &hash_buf);
     var pkg_buf: [std.fs.max_name_bytes + 8]u8 = undefined;
     const pkg = try std.fmt.bufPrint(&pkg_buf, "{s}.pkg", .{name});
-    try putTreeFrom(gpa, io, bin, pkg, &hashed.reader, dl.program, .{ .hashed = &hashed, .want = dl.sha256 });
+    try putTreeFrom(io, bin, pkg, &hashed.reader, dl.program, .{ .hashed = &hashed, .want = dl.sha256 });
     return linkProgram(io, bin, name, pkg, dl.program);
 }
 
@@ -354,7 +354,7 @@ const Verify = struct {
 /// `.<sub>.new` and swapped in as `putTree` does. With `verify`, nothing
 /// is put in place unless the bytes read are the ones pinned: a failure
 /// on bytes that aren't is `Checksum`.
-fn putTreeFrom(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8, in: *std.Io.Reader, program: []const u8, verify: ?Verify) !void {
+fn putTreeFrom(io: std.Io, dir: std.Io.Dir, sub: []const u8, in: *std.Io.Reader, program: []const u8, verify: ?Verify) !void {
     // #633: a package's links passed over, never written (a JRE's
     // `legal/` copies of its licenses, kotlin-server's).
     var limits = archive.server_limits;
@@ -373,7 +373,7 @@ fn putTreeFrom(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const
     const top = top: {
         var d = try dir.openDir(io, raw, .{});
         defer d.close(io);
-        break :top archive.unpackTarGz(gpa, io, in, d, limits, .{ .executables = .anywhere }, &top_buf) catch |e| {
+        break :top archive.unpackTarGz(io, in, d, limits, .{ .executables = .anywhere }, &top_buf) catch |e| {
             if (verify) |v| if (!v.holds()) return error.Checksum;
             return e;
         };
@@ -420,7 +420,7 @@ fn putTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub: []const u8,
     // unpacks to is never held whole.
     if (format != .zip) {
         var r: std.Io.Reader = .fixed(bytes);
-        return putTreeFrom(gpa, io, dir, sub, &r, program, null);
+        return putTreeFrom(io, dir, sub, &r, program, null);
     }
     var limits = archive.server_limits;
     limits.skip_links = true;
