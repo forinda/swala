@@ -45,20 +45,16 @@ at the top of the next one.
 - **Breaking:** **A plugin's `"catalog": "zigtools"` is no longer read**: a language server's `catalog` given by name is refused (warned, the server found on `PATH` alone). Write the catalog object in its place, as the plugins guide (docs/plugins.md) shows. ([#629](https://github.com/forinda/swala/pull/629))
 - **Breaking:** **Language support comes only from plugins**: swala no longer ships the `typescript`, `emmet`, `json`, `zig` and `claude` plugins, nor runs `zls` by itself for Zig files. Install them from the Plugins view, the suggestion bar opening a file offers, or `swala --plugin install typescript` (and `emmet`, `json`, `zig`, `claude`). What swala downloaded for them in `~/.local/share/swala/servers/` is kept and used. swala still colors JSON, Markdown and Zig. A `language_servers.zig` with only a `binary` and no plugin below it no longer runs `zls`: install the zig plugin or give it a `command`. If you unpacked an archive over an older one, delete its `share/swala/plugins/` folder, or the old copies keep loading. ([#624](https://github.com/forinda/swala/pull/624))
 - **explorer:** showing the side bar again keeps its tree, not walking the folder each time ([#630](https://github.com/forinda/swala/pull/630))
+- Built on zui v0.20.0 ([#654](https://github.com/forinda/swala/pull/654))
 
 ### Fixed
 
-- CodeRabbit's findings on the v0.12 batch: a bounded tail after tar's end, variables filled in one pass, a saturated video length ([#662](https://github.com/forinda/swala/pull/662))
+- **plugins:** a damaged or hostile server download can no longer freeze swala on what follows its archive, nor grow its variables without end; a broken MP4's length no longer crashes the status bar ([#662](https://github.com/forinda/swala/pull/662))
 - **plugins:** a streamed tar.gz's every header counted against its limits, and no name kept per header ([#658](https://github.com/forinda/swala/pull/658))
 - **hover:** code blocks as each language server writes them ([#632](https://github.com/forinda/swala/pull/632))
 - Reload Plugins tries grammars a crash flag turned off again; Copy All, Clear and the terminal menu's Copy, Clear say what they did ([#606](https://github.com/forinda/swala/pull/606))
 - **view:** the side bar's title button brings back the view it hid, and with no folder open shows the explorer's Open Folder page ([#610](https://github.com/forinda/swala/pull/610))
 - swala.exe compiles for Windows up to zui's window ([#616](https://github.com/forinda/swala/pull/616))
-
-### Other
-
-- v0.12 batch: Java server archives, pull diagnostics, video and audio previews, zui v0.20 ([#661](https://github.com/forinda/swala/pull/661))
-- v0.11 batch: code lenses, runnables, tasks, tests, blame, git history, auto save, Save All, Windows builds ([#650](https://github.com/forinda/swala/pull/650))
 
 ## [0.10.1] - 2026-12-28
 
