@@ -24,8 +24,9 @@
 // ponytail: here, not in zui: zui's `Sources.spawn` puts no child on a
 // pseudo-console, and its pipe reader is private (and reads 4 KiB a
 // tick, forinda/z-ui#1111), so the reader is a copy of its Windows
-// child stream. A zui child on a pseudo-terminal (a Linux pty and
-// ConPTY) is the upgrade; until it's filed, none tracks it.
+// child stream (forinda/z-ui#1114 would share it). A zui child on a
+// pseudo-terminal, a Linux pty and ConPTY (forinda/z-ui#1115), is the
+// upgrade.
 
 const std = @import("std");
 const builtin = @import("builtin");

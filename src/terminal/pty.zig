@@ -20,7 +20,7 @@
 // ponytail: Linux here, Windows in `conpty.zig` (#671, `Pty` picks);
 // macOS (posix_openpt) wants its own. zui's `Sources.spawn` makes no
 // session or controlling terminal, so the fork stays here; a zui child on
-// a pseudo-terminal is the upgrade (not filed yet), its exit watching
+// a pseudo-terminal is the upgrade (forinda/z-ui#1115), its exit watching
 // (pidfd) replacing `reap`'s polling.
 
 const std = @import("std");
