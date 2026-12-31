@@ -83,6 +83,6 @@ offered).
 
 That puts swala in your desktop's app launcher with its logo (`share/applications/io.github.forinda.swala.desktop`,
 `share/icons/hicolor/scalable/apps/io.github.forinda.swala.svg`), and its windows show the logo in the task bar.
-Started from the launcher with no file, swala opens an untitled document; Ctrl+S asks where to save it (the
-desktop's save dialog, through xdg-desktop-portal). Opening several files from a file manager opens the first: swala
-edits one file at a time for now, and says in the window which files it didn't open.
+Started from the launcher with no file, swala shows its Welcome tab (from v0.3.0; before, an untitled document).
+Opening several files from a file manager opens them all in tabs, the first shown, and says in the window which it
+couldn't open (from v0.2.0; v0.1.0 opened the first).

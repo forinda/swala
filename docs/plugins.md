@@ -6,7 +6,7 @@ A plugin is a folder holding a `plugin.json`, named for its id: `~/.local/share/
 plugins](#installing-plugins)), or add the folder yourself and start swala again. A plugin brings language servers, debuggers, grammars, file types, themes and icon
 sets for now (formatters and linters come later):
 
-```jsonc
+```jsonc [~/.local/share/swala/plugins/rust/plugin.json]
 {
   "schema": 1,
   "id": "rust",                        // the folder's name: a-z, 0-9 and -
@@ -258,8 +258,10 @@ plugin's, for ZLS, picks the build that matches the Zig on `PATH`:
 
 A catalog described wrong is left out, warned with what's wrong, and the server is found on `PATH` alone. When the
 `ask` program isn't there, the catalog has no build, or its answer doesn't read, the bar says so. Try Again after a
-signature that didn't hold, or didn't come, asks the catalog afresh. A catalog given by name, as the old
-`"catalog": "zigtools"`, is refused the same way: write the object out.
+signature that didn't hold, or didn't come, asks the catalog afresh.
+
+> [!WARNING]
+> A catalog given by name, as the old `"catalog": "zigtools"`, is refused the same way: write the object out.
 
 A linter runs when a file opens, when it's saved, or both. Each line of its output (stdout, then stderr) that its
 `pattern` matches is a problem, shown in the Problems panel, the gutter and as an underline like a language server's.
@@ -424,7 +426,8 @@ index now:
   get swala's schemas ([Configuring › JSON schemas](configuring.md#json-schemas)).
 - **Zig** (`zig`): ZLS for `.zig` and `.zon` files. The `zls` on `PATH` is used first.
   Otherwise swala offers to download the ZLS build that matches your Zig from zigtools, checked by its signature.
-  From swala 0.11.0, no ZLS runs without the plugin, even one on `PATH`.
+  From swala 0.11.0, no ZLS runs without the plugin, even one on `PATH`, unless your own `language_servers`
+  sets one (`"zig": { "command": ["zls"] }`, [Configuring](configuring.md)).
 - **Claude** (`claude`), off by default: Claude as a composer, through Claude's Agent Client Protocol adapter
   (`claude-agent-acp`, from npm: `npm install -g @agentclientprotocol/claude-agent-acp@0.119.2`, Node.js 22 or
   later). Turn it on with its switch in the Plugins view, or `"plugins": { "enabled": ["claude"] }`. A
@@ -437,15 +440,17 @@ release from npm, with TypeScript 5.9.3 for projects that have none, and then No
 with npm (`npm install -g @olrtg/emmet-language-server`, `npm install -g vscode-langservers-extracted`), as their
 install hints say, and need Node.js and npm on `PATH`.
 
-What swala downloaded for these before they moved, in `~/.local/share/swala/servers/<id>/`, is kept: install the
+What swala downloaded for these before they moved, in `$XDG_DATA_HOME/swala/servers/<id>/` (else
+`~/.local/share/swala/servers/<id>/`), is kept: install the
 plugin again from the index and it uses that download until swala fetches the version the plugin pins.
 
 ### Distribution plugins
 
 A distribution may still ship plugins in `share/swala/plugins/` (each folder of `$XDG_DATA_DIRS`); a plugin of the
 same id in your plugins folder replaces one. `swala --plugin check --shipped <folder>` checks one as a
-distribution's. An archive of an older swala unpacked over the same prefix leaves its `share/swala/plugins/` behind:
-delete it, or those old copies keep loading.
+distribution's. A newer swala's archive unpacked over an older one's prefix leaves the older one's
+`share/swala/plugins/` behind: delete it, or those old copies keep loading (swala notices the folder go, as it
+notices any plugin folder come or go).
 
 ## Installing plugins
 
