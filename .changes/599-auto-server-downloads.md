@@ -1,1 +1,0 @@
-**Plugin language servers download by themselves**: in a trusted folder, the first file of a language whose plugin pins a server swala doesn't find downloads it (and Node.js when one needs it), its progress in the status bar, pressed to cancel; `swala --plugin install` and `update` download them too. `"plugins": { "download_servers": false }` in config.json asks first, as before.

@@ -10,6 +10,52 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-31
+
+### Added
+
+- **view:** audio files played in their tab ([#660](https://github.com/forinda/swala/pull/660))
+- **view:** a video's fullscreen fills the window in its aspect; a video left pauses ([#657](https://github.com/forinda/swala/pull/657))
+- **lsp:** pull diagnostics (textDocument/diagnostic), so servers that only answer when asked show their problems ([#653](https://github.com/forinda/swala/pull/653))
+- **plugins:** a server's package unpacked whole from a zip or an archive without a top folder, and ${storage} ([#651](https://github.com/forinda/swala/pull/651))
+- **view:** videos played in their tab with zui's video player ([#656](https://github.com/forinda/swala/pull/656))
+- **release:** a Windows zip in each release: swala.exe for x86_64-windows, what isn't there yet said (#615) ([#635](https://github.com/forinda/swala/pull/635))
+- **git:** a file's or folder's history, each revision's change, compared or restored ([#648](https://github.com/forinda/swala/pull/648))
+- **git:** blame annotations in the gutter and a selection's line history, as git log -L ([#647](https://github.com/forinda/swala/pull/647))
+- **git:** git lenses above each symbol, its latest change and its authors ([#646](https://github.com/forinda/swala/pull/646))
+- **git:** blame, inline at the caret's line and in the status bar, with Open Commit (#575) ([#645](https://github.com/forinda/swala/pull/645))
+- **run:** tasks.json, Run Task, Run Build Task and task lenses on scripts and targets (#574) ([#644](https://github.com/forinda/swala/pull/644))
+- **debug:** Run Test and Debug Test on tests, with results and reruns (#573) ([#643](https://github.com/forinda/swala/pull/643))
+- **run:** Run File and Run Selection in a terminal, per language ([#642](https://github.com/forinda/swala/pull/642))
+- **debug:** Run and Debug on entry points, with run configurations ([#641](https://github.com/forinda/swala/pull/641))
+- **lsp:** code lenses above lines, run by a press or from a menu ([#640](https://github.com/forinda/swala/pull/640))
+- **files:** auto save after a delay, on focus change or on window change ([#639](https://github.com/forinda/swala/pull/639))
+- **files:** Save As, Save All and Close Folder ([#638](https://github.com/forinda/swala/pull/638))
+- **lsp:** "runtime": "java" runs Java and Kotlin's servers on JAVA_HOME's or PATH's Java 21, else swala's own Temurin JRE ([#634](https://github.com/forinda/swala/pull/634))
+- **plugins:** a server's catalog described in its plugin's manifest ([#623](https://github.com/forinda/swala/pull/623))
+- **view:** drag a tab or file to a side of the editor for a new group; groups stack in rows ([#621](https://github.com/forinda/swala/pull/621))
+- **files:** open files changed on disk are read again ([#618](https://github.com/forinda/swala/pull/618))
+- **view:** move views between the side bars and the panel ([#619](https://github.com/forinda/swala/pull/619))
+- **tabs:** page tabs get the tab menu: close, close others, to the right, all, split right, move to group ([#620](https://github.com/forinda/swala/pull/620))
+- **lsp:** downloaded servers kept per version, updates offered beside the one running ([#613](https://github.com/forinda/swala/pull/613))
+- **Plugin language servers download by themselves**: in a trusted folder, the first file of a language whose plugin pins a server swala doesn't find downloads it (and Node.js when one needs it), its progress in the status bar, pressed to cancel; `swala --plugin install` and `update` download them too. `"plugins": { "download_servers": false }` in config.json asks first, as before. ([#617](https://github.com/forinda/swala/pull/617))
+
+### Changed
+
+- **Breaking:** **A plugin's `"catalog": "zigtools"` is no longer read**: a language server's `catalog` given by name is refused (warned, the server found on `PATH` alone). Write the catalog object in its place, as the plugins guide (docs/plugins.md) shows. ([#629](https://github.com/forinda/swala/pull/629))
+- **Breaking:** **Language support comes only from plugins**: swala no longer ships the `typescript`, `emmet`, `json`, `zig` and `claude` plugins, nor runs `zls` by itself for Zig files. Install them from the Plugins view, the suggestion bar opening a file offers, or `swala --plugin install typescript` (and `emmet`, `json`, `zig`, `claude`). What swala downloaded for them in `~/.local/share/swala/servers/` is kept and used. swala still colors JSON, Markdown and Zig. A `language_servers.zig` with only a `binary` and no plugin below it no longer runs `zls`: install the zig plugin or give it a `command`. If you unpacked an archive over an older one, delete its `share/swala/plugins/` folder, or the old copies keep loading. ([#624](https://github.com/forinda/swala/pull/624))
+- **explorer:** showing the side bar again keeps its tree, not walking the folder each time ([#630](https://github.com/forinda/swala/pull/630))
+- Built on zui v0.20.0 ([#654](https://github.com/forinda/swala/pull/654))
+
+### Fixed
+
+- **plugins:** a damaged or hostile server download can no longer freeze swala on what follows its archive, nor grow its variables without end; a broken MP4's length no longer crashes the status bar ([#662](https://github.com/forinda/swala/pull/662))
+- **plugins:** a streamed tar.gz's every header counted against its limits, and no name kept per header ([#658](https://github.com/forinda/swala/pull/658))
+- **hover:** code blocks as each language server writes them ([#632](https://github.com/forinda/swala/pull/632))
+- Reload Plugins tries grammars a crash flag turned off again; Copy All, Clear and the terminal menu's Copy, Clear say what they did ([#606](https://github.com/forinda/swala/pull/606))
+- **view:** the side bar's title button brings back the view it hid, and with no folder open shows the explorer's Open Folder page ([#610](https://github.com/forinda/swala/pull/610))
+- swala.exe compiles for Windows up to zui's window ([#616](https://github.com/forinda/swala/pull/616))
+
 ## [0.10.1] - 2026-12-28
 
 ### Fixed
@@ -488,7 +534,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/forinda/swala/releases/tag/v0.11.0
 [0.10.1]: https://github.com/forinda/swala/releases/tag/v0.10.1
 [0.10.0]: https://github.com/forinda/swala/releases/tag/v0.10.0
 [0.9.0]: https://github.com/forinda/swala/releases/tag/v0.9.0

@@ -1,1 +1,0 @@
-**A plugin's `"catalog": "zigtools"` is no longer read**: a language server's `catalog` given by name is refused (warned, the server found on `PATH` alone). Write the catalog object in its place, as the plugins guide (docs/plugins.md) shows.
