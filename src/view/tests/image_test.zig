@@ -134,6 +134,9 @@ test "video player (#655): a WebM and an MP4 shown in zui's player, paused, as a
             return error.TestUnexpectedResult;
         };
         try std.testing.expect(std.mem.startsWith(u8, node.value, "Paused"));
+        // Review of #655: its keys in its description, captions only when there are some.
+        try std.testing.expect(std.mem.indexOf(u8, node.description, "Space") != null);
+        try std.testing.expect(std.mem.indexOf(u8, node.description, "captions") == null);
         try std.testing.expect(nodeWith(&h.ui, .region, "binary file") == null);
         try std.testing.expect(!iv.pageOf(&h.view).?.player.?.playing());
     }
@@ -210,14 +213,97 @@ test "video player (#655): a subtitle file beside it offered as captions; video_
     defer arena.deinit();
     const local = @import("../../Buffer.zig").local;
     const json = (try commands.run(&h.view, arena.allocator(), local, "video_info", null)).?;
-    try std.testing.expect(std.mem.indexOf(u8, json, "\"captions\":[\"clip.en.vtt\",\"clip.srt\"]") != null);
+    // Review of #655: labelled by language, "Captions" when none.
+    try std.testing.expect(std.mem.indexOf(u8, json, "\"captions\":[\"Captions\",\"Captions (en)\"]") != null);
+    const node = harness.nodeOf(&h.ui, .image, "Video: clip.webm, 64 by 48 pixels").?;
+    try std.testing.expect(std.mem.indexOf(u8, node.description, "C captions") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"codec\":\"VP8\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, json, "\"playing\":false") != null);
     try std.testing.expectError(error.NotAnImage, commands.run(&h.view, arena.allocator(), local, "image_info", null));
     // The status bar: size, bytes, length, codec.
     try std.testing.expect(nodeWith(&h.ui, .label, "64 × 48") != null);
-    try std.testing.expect(nodeWith(&h.ui, .label, "0:01") != null);
+    try std.testing.expect(nodeWith(&h.ui, .label, "Length 0:01") != null);
     try std.testing.expect(nodeWith(&h.ui, .label, "VP8") != null);
+}
+
+test "video player (#655 review): a codec swala doesn't decode (H.264) said as the codec, not the format" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "h264.mp4");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "h264.mp4 can't be played. Its video codec isn't one swala decodes yet") != null);
+    try std.testing.expect(nodeWith(&h.ui, .region, "binary file") != null);
+}
+
+test "video player (#655 review): a damaged video's decode taken in by video_info between frames is still said" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    try p.init(&h);
+    defer p.deinit();
+    try p.withFiles(&h);
+    defer h.view.show(&h.editor, null, null) catch {};
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "src/testdata/image/clip.webm", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(bytes);
+    try p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cut.webm", .data = bytes[0..300] });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/cut.webm", .{h.view.project.root})));
+    try h.w.resize(800, 600, 1);
+    try h.frame(); // the decode started
+    iv.wait(&h.view);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try commands.run(&h.view, arena.allocator(), @import("../../Buffer.zig").local, "video_info", null);
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "can't be played") != null);
+}
+
+test "video player (#655 review): a video that stops decoding while playing is said once" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "clip.webm");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    iv.pageOf(&h.view).?.player.?.player.state = .failed;
+    try h.frame();
+    try std.testing.expect(std.mem.indexOf(u8, h.view.notice.text(), "clip.webm stopped playing") != null);
+}
+
+test "video player (#655 review): fullscreen asked by F is left by Escape, and by switching away from the video" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "clip.webm");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.view.focus_text_now = true;
+    try h.frame();
+    try h.frame();
+    h.key(.f, .{});
+    try h.frame();
+    try std.testing.expect(h.view.video_fullscreen);
+    h.key(.escape, .{});
+    try h.frame();
+    try std.testing.expect(!h.view.video_fullscreen);
+    h.key(.f, .{});
+    try h.frame();
+    try std.testing.expect(h.view.video_fullscreen);
+    // Another file shown: the video page isn't built; fullscreen left.
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/a.txt", .{h.view.project.root})));
+    try h.frame();
+    try std.testing.expect(!h.view.video_fullscreen);
 }
 
 test "video player (#655): video_info refused on an image" {

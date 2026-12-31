@@ -576,11 +576,13 @@ Ctrl+Minus and Ctrl+0 still zoom the font, and there's no checkerboard under tra
 A video file plays in its tab: WebM and Matroska (VP8, VP9) and MP4 and QuickTime (VP9), told by what the file holds.
 It opens paused on its first picture (nothing plays until asked, so reduced motion is respected); Space or K plays and
 pauses, as does a click on the picture, J and L go 10 seconds back and on, Left and Right 5, Home and End go to the
-start and the end, F makes the window fullscreen, and the bar along the bottom has the same controls, the time and a
-seek bar. Subtitle files beside it with its name (`clip.vtt`, `clip.en.srt`: WebVTT or SubRip) are offered as captions
-in the bar's captions menu, and C turns them on and off. The status bar shows its size in pixels, the file's size, its
-length and its codec; `video_info` gives the same to agents. A video whose codec swala doesn't decode (H.264, AV1),
-one that's damaged, or one larger than 256 MiB is said in a notice and shows the binary page. Screen readers hear
+start and the end, F makes the window fullscreen (the video stays in its tab; Escape, or showing another file, leaves
+it), and the bar along the bottom has the same controls, the time and a seek bar. Subtitle files beside it with its
+name (`clip.vtt`, `clip.en.srt`: WebVTT or SubRip) are offered in the bar's captions menu as "Captions" or "Captions
+(en)", off until chosen; C turns them on and off. The status bar shows its size in pixels, the file's size, its length
+and its codec; `video_info` gives the same to agents. A video whose codec swala doesn't decode (H.264, AV1) is said so,
+as is one that's damaged or larger than 256 MiB, and shows the binary page; one that stops decoding while it plays is
+said too. Screen readers hear
 "Video: clip.webm, 64 by 48 pixels" and its state and time ("Paused, 0:00 of 0:01"). There's no sound yet, and a
 Matroska file's own subtitle tracks aren't offered.
 

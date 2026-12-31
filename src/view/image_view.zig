@@ -166,6 +166,10 @@ pub const Page = struct {
     /// A video's side subtitle files (#655), read with it.
     captions: []Caption = &.{},
     retired_captions: []Caption = &.{},
+    /// A video: its refusals worded for one (#655 review).
+    video: bool = false,
+    /// The player's failure mid-play said (#655 review).
+    failed_said: bool = false,
 
     /// A decode still running is left to finish alone.
     pub fn deinit(p: *Page) void {
@@ -220,7 +224,17 @@ pub const Page = struct {
         p.player = null;
         p.captions = j.captions;
         p.said = false;
+        p.failed_said = false;
         p.media = j.result catch |e| {
+            if (p.video) {
+                p.why = switch (e) {
+                    error.TooLarge => "It's too large: more than 256 MiB.",
+                    error.Malformed => "It's damaged: it can't be read as the format it says it is.",
+                    error.Unsupported => "Its video codec isn't one swala decodes yet (it plays VP8 and VP9).",
+                    error.OutOfMemory => "There wasn't the memory to read it.",
+                };
+                return;
+            }
             p.why = switch (e) {
                 error.TooLarge => "It's too large: more than 256 MiB, or more than 64 million pixels.",
                 error.Malformed => "It's damaged: it can't be read as the format it says it is.",
@@ -240,6 +254,7 @@ pub const Page = struct {
         p.drop();
         p.read_at = at;
         p.why = "";
+        p.video = isVideo(kindOf(d));
         const j = p.gpa.create(Job) catch {
             p.why = "There wasn't the memory to read it.";
             return;
@@ -301,7 +316,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, rect: zui.DrawList.Rect, text_id: ?zui.
     const name = try std.fmt.allocPrint(f.arena, "{f}", .{std.unicode.fmtUtf8(std.fs.path.basename(d.path))});
     if (p.why.len > 0) {
         // Shown as it would be without the viewer from the next frame.
-        if (!p.said) v.say(.warning, "{s} can't be {s}. {s}", .{ name, if (isVideo(kindOf(d))) "played" else "shown as an image", p.why });
+        if (!p.said) v.say(.warning, "{s} can't be {s}. {s}", .{ name, if (p.video) "played" else "shown as an image", p.why });
         p.said = true;
         f.redrawIn(0);
         return;
@@ -384,13 +399,38 @@ fn buildVideo(v: *View, p: *Page, f: *zui.Ui.Frame, area: zui.DrawList.Rect, vid
     const label = try std.fmt.allocPrint(f.arena, "Video: {s}, {d} by {d} pixels", .{ name, vid.width, vid.height });
     const here = @src();
     const view_id = f.id(here, 0);
-    _ = try zui.widgets.videoPlayer(f, here, area, &p.player.?, .{ .label = label, .captions = tracks });
-    // Its keys said: the node is the one named for it.
-    for (f.semantics.nodes.items) |*n| if (n.role == .image and n.label.ptr == label.ptr) {
-        n.description = "Space or K plays and pauses, J and L go 10 seconds back and on, Left and Right 5, Home and End the start and the end, C captions, F fullscreen";
+    const keys = "Space or K plays and pauses, J and L go 10 seconds back and on, Left and Right 5, Home and End the start and the end, F fullscreen";
+    // Escape to the player leaves fullscreen (before the player sees it).
+    // ponytail: zui's player doesn't take Escape yet; then drop this.
+    if (v.video_fullscreen) for (f.events, 0..) |e, n| if (e == .key and e.key.pressed and e.key.sym == .escape and f.targets[n] == view_id and !f.escape_taken) {
+        f.escape_taken = true;
+        f.window_request = .unfullscreen;
+        v.video_fullscreen = false;
+    };
+    const res = try zui.widgets.videoPlayer(f, here, area, &p.player.?, .{ .label = label, .captions = tracks });
+    if (res.fullscreen) |on| v.video_fullscreen = on;
+    v.video_built = true;
+    // Its keys said: its node is begun with its id.
+    for (f.semantics.nodes.items) |*n| if (n.id == view_id) {
+        n.description = if (tracks.len > 0) keys ++ ", C captions" else keys;
         break;
     };
+    const pl = &p.player.?.player;
+    if (pl.state == .failed and !p.failed_said) {
+        p.failed_said = true;
+        v.say(.warning, "{s} stopped playing: a frame couldn't be decoded.", .{name});
+    }
     takeKeys(v, f, view_id, text_id);
+}
+
+/// Called once a frame after the view is built (#655 review): a
+/// fullscreen a video asked for left when no video page was built.
+pub fn afterBuild(v: *View, f: *zui.Ui.Frame) void {
+    defer v.video_built = false;
+    if (v.video_fullscreen and !v.video_built) {
+        f.window_request = .unfullscreen;
+        v.video_fullscreen = false;
+    }
 }
 
 /// "0:07", "12:30", "1:02:03": a length as players show it.
@@ -428,7 +468,10 @@ pub fn statusItems(v: *View, a: std.mem.Allocator) !?[]const []const u8 {
     const m = if (p.media) |*m| m else return try a.dupe([]const u8, &.{bytes});
     const sz = m.size();
     const dims = try std.fmt.allocPrint(a, "{d} × {d} pixels", .{ whole(sz.w), whole(sz.h) });
-    if (m.value == .video) return try a.dupe([]const u8, &.{ dims, bytes, try clockText(a, m.value.video.duration_ns), try codecName(a, &m.value.video) });
+    if (m.value == .video) {
+        const length = try std.fmt.allocPrint(a, "Length {s}", .{try clockText(a, m.value.video.duration_ns)});
+        return try a.dupe([]const u8, &.{ dims, bytes, length, try codecName(a, &m.value.video) });
+    }
     const zoom = try std.fmt.allocPrint(a, "{s}{d}%", .{ if (p.fitted) "Fit " else "", whole(p.zoom * 100) });
     return try a.dupe([]const u8, &.{ dims, bytes, zoom, m.kind.name() });
 }
@@ -475,7 +518,8 @@ pub const max_captions = 8;
 
 /// The subtitle files beside the video at `path` (`clip.vtt`,
 /// `clip.en.srt`: zui's `subtitles.sideFile`), parsed within zui's
-/// limits, by name; one that can't be read or parsed left out, as is a
+/// limits, labelled "Captions" or "Captions (en)" by their language
+/// (a second of one label numbered: "Captions 2"), by label; one that can't be read or parsed left out, as is a
 /// name that isn't UTF-8. The caller frees them (`freeCaptions`).
 pub fn readCaptions(gpa: std.mem.Allocator, io: std.Io, path: []const u8) error{OutOfMemory}![]Caption {
     const subs = zui.media.subtitles;
@@ -493,7 +537,7 @@ pub fn readCaptions(gpa: std.mem.Allocator, io: std.Io, path: []const u8) error{
     while (list.items.len < max_captions) {
         const e = (it.next(io) catch break) orelse break;
         if (e.kind != .file or !std.unicode.utf8ValidateSlice(e.name)) continue;
-        if (subs.sideFile(path, e.name) == null) continue;
+        const lang = subs.sideFile(path, e.name) orelse continue;
         const limits: subs.Limits = .{};
         const bytes = dir.readFileAlloc(io, e.name, gpa, .limited(limits.max_bytes)) catch |er| switch (er) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -505,7 +549,7 @@ pub fn readCaptions(gpa: std.mem.Allocator, io: std.Io, path: []const u8) error{
             else => continue,
         };
         errdefer track.deinit();
-        const label = try gpa.dupe(u8, e.name);
+        const label = if (lang.len == 0) try gpa.dupe(u8, "Captions") else try std.fmt.allocPrint(gpa, "Captions ({s})", .{lang});
         errdefer gpa.free(label);
         try list.append(gpa, .{ .label = label, .track = track });
     }
@@ -514,6 +558,18 @@ pub fn readCaptions(gpa: std.mem.Allocator, io: std.Io, path: []const u8) error{
             return std.mem.lessThan(u8, x.label, y.label);
         }
     }.lt);
+    // Two with one label (clip.vtt and clip.srt): numbered after the first.
+    var i: usize = 1;
+    while (i < list.items.len) : (i += 1) {
+        if (!std.mem.eql(u8, list.items[i].label, list.items[i - 1].label)) continue;
+        var k = i;
+        while (k < list.items.len and std.mem.eql(u8, list.items[k].label, list.items[i - 1].label)) : (k += 1) {
+            const old = list.items[k].label;
+            list.items[k].label = try std.fmt.allocPrint(gpa, "{s} {d}", .{ old, k - i + 2 });
+            gpa.free(old);
+        }
+        i = k;
+    }
     return list.toOwnedSlice(gpa);
 }
 
