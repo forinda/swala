@@ -148,11 +148,15 @@ const win = struct {
 
     /// The file at `path` itself (not what a link names), or null.
     fn open(path: []const u8, access: u32) ?HANDLE {
+        return openWith(path, access, open_reparse_point | backup_semantics);
+    }
+
+    fn openWith(path: []const u8, access: u32, flags: u32) ?HANDLE {
         var wide: [std.fs.max_path_bytes:0]u16 = undefined;
         const n = std.unicode.wtf8ToWtf16Le(&wide, path) catch return null;
         if (n >= wide.len) return null;
         wide[n] = 0;
-        const h = CreateFileW(&wide, access, 7, null, 3, open_reparse_point | backup_semantics, null);
+        const h = CreateFileW(&wide, access, 7, null, 3, flags, null);
         return if (h == w.INVALID_HANDLE_VALUE) null else h;
     }
 
@@ -214,7 +218,12 @@ const win = struct {
         if (CreateWellKnownSid(22, null, &system, &len) == 0) return false; // WinLocalSystemSid
         len = admins.len;
         if (CreateWellKnownSid(26, null, &admins, &len) == 0) return false; // WinBuiltinAdministratorsSid
-        const h = open(dir, read_control) orelse return false;
+        var owner: [68]u8 align(8) = undefined;
+        len = owner.len;
+        if (CreateWellKnownSid(3, null, &owner, &len) == 0) return false; // WinCreatorOwnerSid
+        // Followed through a junction or link: the folder the socket is
+        // made in is the one checked.
+        const h = openWith(dir, read_control, backup_semantics) orelse return false;
         defer w.CloseHandle(h);
         var dacl: ?*anyopaque = null;
         var sd: ?*anyopaque = null;
@@ -227,10 +236,20 @@ const win = struct {
             var ace: *anyopaque = undefined;
             if (GetAce(acl, @intCast(i), &ace) == 0) return false;
             const bytes: [*]u8 = @ptrCast(ace);
-            if (bytes[0] != 0) continue; // not an allow
-            if (bytes[1] & 0x08 != 0) continue; // INHERIT_ONLY_ACE
+            switch (bytes[0]) {
+                0, 9 => {}, // ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+                1, 6, 10, 12 => continue, // denies only take access away
+                else => return false, // an allow of another shape: not read, not trusted
+            }
+            const inherit_only = bytes[1] & 0x08 != 0;
+            // An inherit-only entry that objects don't inherit (OBJECT_INHERIT_ACE)
+            // never reaches the socket.
+            if (inherit_only and bytes[1] & 0x01 == 0) continue;
             const sid = bytes + 8;
-            if (EqualSid(sid, me) == 0 and EqualSid(sid, &system) == 0 and EqualSid(sid, &admins) == 0) return false;
+            if (EqualSid(sid, me) != 0 or EqualSid(sid, &system) != 0 or EqualSid(sid, &admins) != 0) continue;
+            // CREATOR OWNER becomes whoever makes the file: this user.
+            if (inherit_only and EqualSid(sid, &owner) != 0) continue;
+            return false;
         }
         return true;
     }
@@ -977,6 +996,8 @@ test "remote on Windows (#673 review): an elevated swala doesn't serve; nor in a
     var t: TestHandler = .{};
     defer t.ran.deinit(testing.allocator);
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var inherit_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var junction_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (win.elevated()) {
         refuse_elevated = true;
         try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, try std.fmt.bufPrint(&path_buf, "{s}\\e.sock", .{d.path}), t.handler()));
@@ -990,6 +1011,18 @@ test "remote on Windows (#673 review): an elevated swala doesn't serve; nor in a
     _ = try child.wait(testing.io);
     try testing.expect(!win.folderPrivate(open_dir));
     try testing.expect(win.folderPrivate(d.path));
+    // Everyone given what's made inside (inherit-only, objects): the
+    // socket would be theirs too (#673 review).
+    const inherit_dir = try std.fmt.bufPrint(&inherit_buf, "{s}\\inherit", .{d.path});
+    try Io.Dir.cwd().createDirPath(testing.io, inherit_dir);
+    var grant = try std.process.spawn(testing.io, .{ .argv = &.{ "icacls", inherit_dir, "/grant", "*S-1-1-0:(OI)(IO)(F)" }, .stdout = .ignore, .stderr = .ignore });
+    _ = try grant.wait(testing.io);
+    try testing.expect(!win.folderPrivate(inherit_dir));
+    // A junction to the open folder is checked as where it leads.
+    const junction = try std.fmt.bufPrint(&junction_buf, "{s}\\j", .{d.path});
+    var link = try std.process.spawn(testing.io, .{ .argv = &.{ "cmd", "/c", "mklink", "/J", junction, open_dir }, .stdout = .ignore, .stderr = .ignore });
+    _ = try link.wait(testing.io);
+    try testing.expect(!win.folderPrivate(junction));
     const sock = try std.fmt.bufPrint(grant_buf[0..], "{s}\\s.sock", .{open_dir});
     try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, sock, t.handler()));
     try testing.expectEqual(There.nothing, there(testing.io, sock));
