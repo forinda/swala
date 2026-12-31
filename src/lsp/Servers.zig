@@ -3280,9 +3280,7 @@ const Rig = struct {
         fr.time_ms = r.clock;
         fr.sources = &r.ui.sources;
         fr.timers = heard.timers;
-        var fds: std.ArrayList(zui.Sources.Fd) = .empty;
-        for (r.s.servers.items) |sv| if (sv.watched_from >= 0) try fds.append(r.arena.allocator(), .{ .fd = sv.watched_from, .ready = .{ .readable = true } });
-        fr.fds = fds.items;
+        // No fds heard: `poll` reads every server whatever the frame heard (#670).
         fr.fetched = r.fetched;
         r.fetched = &.{};
         try r.s.poll(&fr);
