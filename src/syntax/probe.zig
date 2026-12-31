@@ -415,7 +415,7 @@ test "probe (#362): answers kept per library; not probed again until it changes;
     try testing.expectEqual(.works, std.meta.activeTag(check(a, testing.io, gone, lib, "tree_sitter_testgrammar", ts.highlights_json, "", &why)));
     // Changed (another size): probed again.
     {
-        const f = try std.Io.Dir.cwd().openFile(testing.io, lib, .{ .mode = .write_only });
+        const f = try std.Io.Dir.cwd().openFile(testing.io, lib, .{ .mode = .read_write });
         defer f.close(testing.io);
         try f.writePositionalAll(testing.io, "x", (try f.stat(testing.io)).size);
     }
