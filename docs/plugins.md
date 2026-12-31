@@ -178,6 +178,12 @@ log; config.json picks one). A server that says `"role": "add-on"` runs beside i
 most 4 a file): it's told of the file and its edits, its diagnostics are kept apart from the main server's and its completions are merged with the main server's; hover, definitions, references, renames, formatting and
 code actions only ever go to the main server. One picked in config.json as a language's own server
 (`"css": "emmet:emmet-language-server-css"`) runs as that alone, and one whose plugin is turned off stops.
+
+A server's diagnostics come either way LSP allows: pushed by the server (`textDocument/publishDiagnostics`) or pulled
+by swala (`textDocument/diagnostic`, for a server that offers `diagnosticProvider`, as JetBrains' kotlin-lsp does).
+swala asks once for each text it sends, an ask for an older text cancelled; an answer for a text changed since is
+dropped and asked again, and `workspace/diagnostic/refresh` asks every open file again. Other files' reports in an
+answer are shown on those files when they're open.
 `"role": "main"` is the default.
 
 A server that says `"json_schemas": true` is VS Code's JSON language server (`vscode-json-language-server`): swala
