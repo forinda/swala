@@ -274,10 +274,17 @@ pub const Breakpoints = struct {
         }
         f.since = b.log.items.len;
         const known = b.text.linesKnown();
+        // Lines counted on from the one before, the starts being in order:
+        // the text read once, not up to a block per breakpoint.
+        var prev: usize = 0;
+        var prev_line: usize = 0;
         for (f.list.items, f.starts.items) |*bp, *st| {
             st.* = b.text.lineStartAt(st.*);
             if (!known) continue;
-            const line: u32 = @intCast(@min(b.text.lineOf(st.*) orelse bp.line, std.math.maxInt(u32)));
+            const here = if (st.* >= prev) prev_line + b.text.newlinesBetween(prev, st.*) else b.text.lineOf(st.*) orelse bp.line;
+            prev = st.*;
+            prev_line = here;
+            const line: u32 = @intCast(@min(here, std.math.maxInt(u32)));
             if (line != bp.line) {
                 bp.line = line;
                 bs.generation += 1;

@@ -494,6 +494,20 @@ pub const Rope = struct {
         return @intCast(lines);
     }
 
+    /// The newlines in `from`..`to` (clamped), read leaf by leaf.
+    pub fn newlinesBetween(r: *const Rope, from: usize, to: usize) usize {
+        var at = @min(from, r.len());
+        const end = @min(to, r.len());
+        var n: usize = 0;
+        while (at < end) {
+            const bytes, const start = r.leafAt(at);
+            const part = bytes[at - start .. @min(bytes.len, end - start)];
+            n += std.mem.count(u8, part, "\n");
+            at += part.len;
+        }
+        return n;
+    }
+
     /// A new rope with `from`..`to` replaced by `text`, sharing all but the
     /// O(log n) nodes on the edit's path with `r`, which is unchanged.
     /// Allocates with `r`'s allocator: shared nodes are freed by whichever
@@ -921,6 +935,10 @@ test "random edits agree with a plain byte array" {
             const at = rand.uintLessThan(usize, want.items.len);
             const want_start = if (std.mem.lastIndexOfScalar(u8, want.items[0..at], '\n')) |i| i + 1 else 0;
             try testing.expectEqual(want_start, r.lineStartAt(at));
+            const at2 = rand.uintAtMost(usize, want.items.len);
+            const lo = @min(at, at2);
+            const hi = @max(at, at2);
+            try testing.expectEqual(std.mem.count(u8, want.items[lo..hi], "\n"), r.newlinesBetween(lo, hi));
         }
     }
     const got = try testText(&r);
