@@ -875,7 +875,6 @@ const Rig = struct {
 };
 
 test "acp (#512): initialize as ACP 1 with files and terminals; the agent's capabilities and sign-in methods" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -916,7 +915,6 @@ test "acp (#512): initialize as ACP 1 with files and terminals; the agent's capa
 }
 
 test "acp (#512): an agent of another protocol version, or refusing to start, ends it, said" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -936,7 +934,6 @@ test "acp (#512): an agent of another protocol version, or refusing to start, en
 }
 
 test "acp (#512): a session, a prompt's updates in order, its end; two lines in one read, one across reads" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -980,7 +977,6 @@ test "acp (#512): a session, a prompt's updates in order, its end; two lines in 
 }
 
 test "acp (#512): cancel tells the agent and answers its permission questions cancelled; the turn ends cancelled" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1028,7 +1024,6 @@ test "acp (#512): cancel tells the agent and answers its permission questions ca
 }
 
 test "acp (#512): the agent's requests heard and answered; others refused; a refused request said with its code" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1085,7 +1080,6 @@ test "acp (#512): the agent's requests heard and answered; others refused; a ref
 }
 
 test "acp (#512): an agent that never answers: requests given up and their late answers dropped; initialize ends it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1112,7 +1106,6 @@ test "acp (#512): an agent that never answers: requests given up and their late 
 }
 
 test "acp (#512): what isn't ACP ends the session, said, never swala; so does the agent going away or not reading" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1188,7 +1181,6 @@ test "acp (#512): what isn't ACP ends the session, said, never swala; so does th
 }
 
 test "acp (#512): a large message to an agent that reads isn't the agent not reading; a write to one gone fails the request, once" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1260,7 +1252,6 @@ test "acp (#512): a large message to an agent that reads isn't the agent not rea
 }
 
 test "acp (#512): an answer with neither a result nor an error isn't taken for success: it ends the session" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;

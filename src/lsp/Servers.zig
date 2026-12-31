@@ -3212,7 +3212,6 @@ const fake = @import("test_server.zig");
 const zls_config = "{\"language_servers\":{\"zig\":{\"command\":[\"zls\"]}}}";
 
 test "no built-in server (#612): a Zig file without the zig plugin starts none and says nothing" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{}");
     defer r.deinit();
@@ -3350,7 +3349,6 @@ fn only(d: *const decoration.Decorations, source: []const u8) []const decoration
 }
 
 test "a Zig file starts zls; didOpen waits for initialized; diagnostics become decorations that follow edits" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3386,7 +3384,6 @@ test "a Zig file starts zls; didOpen waits for initialized; diagnostics become d
 }
 
 test "Save As: the server closes the old file and opens the new one" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3401,7 +3398,6 @@ test "Save As: the server closes the old file and opens the new one" {
 }
 
 test "asked before the server is ready: said it's starting; with none set, said so" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3419,7 +3415,6 @@ test "a crash clears the server's decorations and restarts it with back-off; fiv
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3459,7 +3454,6 @@ test "a crash clears the server's decorations and restarts it with back-off; fiv
 }
 
 test "a server gone before it read initialize (EPIPE) is restarted too" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3473,7 +3467,6 @@ test "a server gone before it read initialize (EPIPE) is restarted too" {
 }
 
 test "a server that runs three minutes starts its count of deaths again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3491,7 +3484,6 @@ test "a server that runs three minutes starts its count of deaths again" {
 }
 
 test "config (#298 review): the zig plugin disabled, a server set for Zig still runs" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var o: Rig = undefined;
     try o.init("{\"plugins\":{\"disabled\":[\"zig\"]},\"language_servers\":{\"zig\":{\"command\":[\"my-zls\"]}}}");
     defer o.deinit();
@@ -3504,7 +3496,6 @@ test "config: a server for other files by file_types, \"zig\": null over one tur
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{\"language_servers\":{\"zig\":{\"command\":[\"zls\"]},\"rust\":{\"command\":[\"rust-analyzer\"],\"file_types\":[\".rs\"]}}}");
     defer r.deinit();
@@ -3539,7 +3530,6 @@ test "config: a server for other files by file_types, \"zig\": null over one tur
 }
 
 test "a plugin's server not installed (#212): its install hint said once, not tried again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var m: Rig = undefined;
     try m.init("{\"language_servers\":{\"python\":{\"command\":[\"pyright-langserver\"],\"file_types\":[\".py\"]}}}");
     defer m.deinit();
@@ -3567,7 +3557,6 @@ test "a plugin's server not installed (#212): its install hint said once, not tr
 }
 
 test "a plugin's server not installed (#600 review): two missing at once, each said in turn; two programs of one name apart" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var m: Rig = undefined;
     try m.init("{\"language_servers\":{\"python\":{\"command\":[\"/one/bin/server\"],\"file_types\":[\".py\"]},\"ruby\":{\"command\":[\"/two/bin/server\"],\"file_types\":[\".rb\"]}}}");
     defer m.deinit();
@@ -3596,7 +3585,6 @@ test "a plugin's server not installed (#600 review): two missing at once, each s
 }
 
 test "restart (#182): servers started under settings no longer in force stop, and start again only as the settings now say" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{ \"language_servers\": { \"zig\": { \"command\": [\"folder-zls\"] } } }");
     defer r.deinit();
@@ -3639,13 +3627,11 @@ fn switchWith(held: bool) !void {
 }
 
 test "a folder switch (#182): a server held, or not, starts with the new folder's settings" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     try switchWith(true);
     try switchWith(false);
 }
 
 test "a file over the size limit isn't sent" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3659,7 +3645,6 @@ test "a file over the size limit isn't sent" {
 }
 
 test "typed, then asked for the definition in one frame: the change goes first, the position in the new text" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3735,7 +3720,6 @@ test "edited while a definition is pending: no jump, and the request is cancelle
 }
 
 test "hover: replies out of order, a newer question makes the older reply unused; the text is for the text asked" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3765,7 +3749,6 @@ test "hover: replies out of order, a newer question makes the older reply unused
 }
 
 test "completion (#226): an older answer unused; ranges follow typing since; triggers" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3823,7 +3806,6 @@ fn diagnoseOnce(gpa: std.mem.Allocator, b: *Buffer, d: *decoration.Decorations) 
 }
 
 test "out of memory anywhere while mapping diagnostics: an error, nothing leaked" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var b = try Buffer.init(testing.allocator, 0, "abcd\nef\n");
     defer b.deinit();
     var d: decoration.Decorations = .init(testing.allocator);
@@ -3832,7 +3814,6 @@ test "out of memory anywhere while mapping diagnostics: an error, nothing leaked
 }
 
 test "a new root (Open Folder): the servers stop, their decorations go, and they start again for the new folder" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3853,7 +3834,6 @@ test "a new root (Open Folder): the servers stop, their decorations go, and they
 }
 
 test "a file closed (its tab): didClose sent, a definition asked about it dropped, not opened again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3873,7 +3853,6 @@ test "a file closed (its tab): didClose sent, a definition asked about it droppe
 }
 
 test "held while the environment is read (#150): a server starts only once released, then as usual" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -3926,7 +3905,6 @@ test "a server starts in the merged environment, found on its PATH (#150)" {
 }
 
 test "binary (#151): a folder's laid over your server: its path and arguments run; a path that isn't a program said, not fallen back from" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(
         \\{ "language_servers": { "rust": { "command": ["rust-analyzer", "--stdio"], "file_types": [".rs"] } } }
@@ -3950,7 +3928,6 @@ test "binary (#151): a folder's laid over your server: its path and arguments ru
 }
 
 test "binary (#151): a path that isn't a program is said in the window and not started again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -3970,7 +3947,6 @@ test "binary (#151): a path that isn't a program is said in the window and not s
 }
 
 test "binary (#151, #612): one with the zig plugin's zls runs it its way" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(
         \\{ "language_servers": { "zig": { "command": ["zls"], "binary": { "args": ["--enable-debug-log"] } } } }
@@ -3984,7 +3960,6 @@ test "binary (#151, #612): one with the zig plugin's zls runs it its way" {
 }
 
 test "binary (#151): the status bar's item: the program run, its state, the layer that set it and its variables" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(
         \\{ "language_servers": { "rust": { "command": ["ra"], "file_types": [".rs"], "binary": { "path": "/opt/sdk/ra", "env": { "RA_LOG": "info", "OLD": null } } } } }
@@ -4020,7 +3995,6 @@ fn idOf(r: *Rig, method: []const u8) !i64 {
 }
 
 test "find references: places across files, by file then place; an open file's line kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4055,7 +4029,6 @@ test "find references: places across files, by file then place; an open file's l
 }
 
 test "find references (#298 review): an empty or refused answer, or a new folder, leaves no old places listed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4092,7 +4065,6 @@ test "inlay hints (#298 review): a server that died and came back is asked again
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4112,7 +4084,6 @@ test "inlay hints (#298 review): a server that died and came back is asked again
 }
 
 test "rename: prepared, then the edit applied across files, a file not open opened, edited and saved" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4152,7 +4123,6 @@ test "rename: prepared, then the edit applied across files, a file not open open
 }
 
 test "rename (#298 review): a reply for text since edited is refused, nothing renamed in the wrong place" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4177,7 +4147,6 @@ test "rename (#298 review): a reply for text since edited is refused, nothing re
 }
 
 test "rename refused by the server: its words said, nothing changed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4192,7 +4161,6 @@ test "rename refused by the server: its words said, nothing changed" {
 }
 
 test "workspace/applyEdit: a stale version refused whole, answered not applied; a current one applied" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4221,7 +4189,6 @@ test "workspace/applyEdit: a stale version refused whole, answered not applied; 
 }
 
 test "code actions (#298 review): the text edited after they were offered, or while one resolves, none applied" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4258,7 +4225,6 @@ test "code actions (#298 review): the text edited after they were offered, or wh
 }
 
 test "code actions: one with an edit applied, one with a command sent, one resolved first" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4306,7 +4272,6 @@ test "code actions: one with an edit applied, one with a command sent, one resol
 }
 
 test "an edit to a file outside the folder open: applied, left unsaved" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4330,7 +4295,6 @@ test "an edit to a file outside the folder open: applied, left unsaved" {
 }
 
 test "a server without references, rename or code actions: each says so" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4349,7 +4313,6 @@ test "a server without references, rename or code actions: each says so" {
 const caps_262 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\"],\"retriggerCharacters\":[\",\"]},\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"inlayHintProvider\":{},\"documentFormattingProvider\":true,\"documentRangeFormattingProvider\":true}}";
 
 test "signature help: the active signature's label, its parameter bold from UTF-16 offsets; none hides it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4376,7 +4339,6 @@ test "signature help: the active signature's label, its parameter bold from UTF-
 }
 
 test "signature help (#298 review): hidden while a question waits, its late answer doesn't show it again; the question cancelled" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4394,7 +4356,6 @@ test "signature help (#298 review): hidden while a question waits, its late answ
 }
 
 test "symbols: a document's nested ones flattened with their depth; the workspace's asked per query, the older cancelled" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4431,7 +4392,6 @@ test "symbols: a document's nested ones flattened with their depth; the workspac
 }
 
 test "inlay hints: the lines asked once, shown as hints after their place, following edits; off drops them" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4456,7 +4416,6 @@ test "inlay hints: the lines asked once, shown as hints after their place, follo
 }
 
 test "formatting: the server's edits applied in one step; a selection formats its range; edited meanwhile, not applied" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4489,7 +4448,6 @@ test "formatting: the server's edits applied in one step; a selection formats it
 }
 
 test "formatting (#298 review): asked by another author, its edits are that author's to undo, not the person's" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4509,7 +4467,6 @@ test "formatting (#298 review): asked by another author, its edits are that auth
 }
 
 test "progress: begin, reports, end in the status bar's words; another token's report ignored" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4529,7 +4486,6 @@ test "progress: begin, reports, end in the status bar's words; another token's r
 }
 
 test "progress (#298 review): token 7 and token \"7\" are two tasks; a token too long to keep is left out, not cut" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4547,7 +4503,6 @@ test "progress (#298 review): token 7 and token \"7\" are two tasks; a token too
 }
 
 test "files changed outside: didChangeWatchedFiles with each kind, only those in the folder" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -4565,7 +4520,6 @@ test "files changed outside: didChangeWatchedFiles with each kind, only those in
 }
 
 test "server downloads (#99): a plugin's server not found, with a download, is offered; Not now holds for the run; installed, it starts" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -4601,7 +4555,6 @@ test "server downloads (#99): a plugin's server not found, with a download, is o
 }
 
 test "server downloads (#99): Not now: not offered again; a server with no download says its install hint" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -4625,7 +4578,6 @@ test "server downloads (#99): Not now: not offered again; a server with no downl
 }
 
 test "built-in plugins (#105): one program for several languages, downloaded once, starts each server waiting for it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -4679,7 +4631,6 @@ test "a server's stderr (#361): taken each frame into its Output channel, \"<pro
 }
 
 test "untrusted settings (#547): a plugin server's untrusted_settings laid over its settings while the folder isn't trusted; trusted, its own" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -4724,7 +4675,6 @@ test "untrusted settings (#547): a plugin server's untrusted_settings laid over 
 }
 
 test "JSON schemas (#505): handledSchemaProtocols [] whatever its settings; validation and swala's own schemas pushed; vscode/content from swala's own, a file in the folder, the web only when trusted (cached)" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -4823,7 +4773,6 @@ test "JSON schemas (#505): handledSchemaProtocols [] whatever its settings; vali
 }
 
 test "JSON schemas (#556 review): a relative Location followed; one deadline across redirects; a file from outside the folder opened while one waits stops it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -4889,7 +4838,6 @@ test "JSON schemas (#556 review): a relative Location followed; one deadline acr
 }
 
 test "a server's packages (#359): ${download:<name>} in its settings is that package's folder beside its program" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -4913,7 +4861,6 @@ test "a server's packages (#359): ${download:<name>} in its settings is that pac
 }
 
 test "a server's packages (#379 review): binary.path set: ${download:<name>} is still beside the plugin's own copy, where the download put it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -5012,7 +4959,6 @@ test "untrusted settings (#547): a package they name not installed: not started 
 }
 
 test "untrusted settings (#547): a ${download:...} left unfilled (no download to fill it) keeps the server from starting in an untrusted folder" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -5154,7 +5100,6 @@ test "java runtime (#604 review): its copy not downloaded yet, a program of its 
 }
 
 test "java runtime (#604): JAVA_HOME's Java first when new enough, then PATH's; a relative JAVA_HOME ignored" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -5365,7 +5310,6 @@ const TwoFakes = struct {
 };
 
 test "add-ons (#403): a file's add-on server runs beside its own: both told of it and its edits, diagnostics kept apart, completions merged; hover only the main's; one dying leaves the other" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -5464,7 +5408,6 @@ test "add-ons (#403): a file's add-on server runs beside its own: both told of i
 }
 
 test "add-ons (#481 review): two plugins' add-ons of the same server name are two servers" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{\"language_servers\":{\"css\":null}}");
     defer r.deinit();
@@ -5485,7 +5428,6 @@ test "add-ons (#481 review): two plugins' add-ons of the same server name are tw
 }
 
 test "add-ons (#481 review): one no longer among a file's add-ons lets the file go" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init("{\"language_servers\":{\"css\":null}}");
     defer r.deinit();
@@ -5507,7 +5449,6 @@ test "add-ons (#481 review): one no longer among a file's add-ons lets the file 
 }
 
 test "shownFor (#537): typescript-language-server's tsserver version and where it comes from" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(
         \\{ "language_servers": { "typescript": { "command": ["tls"], "file_types": [".ts"] } } }
@@ -5526,7 +5467,6 @@ test "shownFor (#537): typescript-language-server's tsserver version and where i
 }
 
 test "reconfigure (#537): a server whose command or settings changed starts again with them; unchanged, it's left running" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(
         \\{ "language_servers": { "typescript": { "command": ["tls"], "file_types": [".ts"], "settings": { "tsserver": { "fallbackPath": "/a" } } } } }
@@ -5553,7 +5493,6 @@ test "reconfigure (#537): a server whose command or settings changed starts agai
 }
 
 test "shownFor (#537): the typescript plugin's tsc7 is TypeScript 7" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(
         \\{ "language_servers": { "typescript": { "command": ["/opt/tsc7", "--lsp", "--stdio"], "file_types": [".ts"] } } }
@@ -5569,7 +5508,6 @@ test "shownFor (#537): the typescript plugin's tsc7 is TypeScript 7" {
 }
 
 test "reconfigure (#537 review): a Zig server unchanged runs on, turned off stops" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -5611,7 +5549,6 @@ test "jsonSettings (#505 review): validate and format on unless turned off, thei
 const caps_570 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"codeLensProvider\":{\"resolveProvider\":true},\"referencesProvider\":true,\"executeCommandProvider\":{\"commands\":[\"zls.run\"]}}}";
 
 test "code lens (#570): asked once per text; the answer lands on its lines through edits made meanwhile; an edit or a refresh asks again; off drops them" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -5645,7 +5582,6 @@ test "code lens (#570): asked once per text; the answer lands on its lines throu
 }
 
 test "code lens (#570): unresolved lenses in range resolved, at most max_resolving at once; a resolve for a set replaced since dropped" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -5685,7 +5621,6 @@ test "code lens (#570): unresolved lenses in range resolved, at most max_resolvi
 }
 
 test "code lens (#570): runLens sends the command to the server; showReferences finds references there; unresolved says so; a refusal is said" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -5717,7 +5652,6 @@ test "code lens (#570): a server's death clears its lenses; a closed file's go w
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -5741,7 +5675,6 @@ test "code lens (#570): a server's death clears its lenses; a closed file's go w
 const caps_652 = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true},\"diagnosticProvider\":{\"interFileDependencies\":true,\"workspaceDiagnostics\":false}}}";
 
 test "pull diagnostics (#652): asked once per text sent, a newer text cancelling the older; full replaces, unchanged keeps; a late answer dropped; refresh and retrigger ask again; related files decorated" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const level = testing.log_level;
     defer testing.log_level = level;
     testing.log_level = .err; // the refusal is logged on purpose
@@ -5820,7 +5753,6 @@ test "pull diagnostics (#652): asked once per text sent, a newer text cancelling
 }
 
 test "pull diagnostics (#652): a server without the capability isn't asked" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     try r.init(zls_config);
     defer r.deinit();
@@ -5832,7 +5764,6 @@ test "pull diagnostics (#652): a server without the capability isn't asked" {
 }
 
 test "storage (#633): ${storage} in a plugin server's command and settings, a folder of its own per plugin and project, made when it starts" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -5863,7 +5794,6 @@ test "storage (#633): ${storage} in a plugin server's command and settings, a fo
 }
 
 test "download vars (#633): ${download.<name>} in a server's command and settings, this system's value" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -5905,7 +5835,6 @@ test "fillText (#661 review): a value's own ${...} is left as written, never exp
 }
 
 test "untrusted settings (#633 review): a ${download.<name>} or ${storage} left unfilled keeps the server from starting in an untrusted folder" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;

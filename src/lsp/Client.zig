@@ -2006,7 +2006,6 @@ const Rig = struct {
 };
 
 test "a server's settings go as initializationOptions" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2020,7 +2019,6 @@ test "a server's settings go as initializationOptions" {
 }
 
 test "initialize's capabilities are JSON objects, never empty arrays (zls and marksman refuse those)" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2046,7 +2044,6 @@ test "initialize's capabilities are JSON objects, never empty arrays (zls and ma
 }
 
 test "initialize offers UTF-8 and UTF-16; the server's pick is used, UTF-16 without one" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2092,7 +2089,6 @@ fn apply(gpa: std.mem.Allocator, text: *std.ArrayList(u8), change: std.json.Valu
 }
 
 test "edits go as incremental changes the server can apply: insert, a multi-cursor delete, undo; versions go up" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2143,7 +2139,6 @@ test "edits go as incremental changes the server can apply: insert, a multi-curs
 }
 
 test "selection commands at many cursors reach the server as changes it can apply, their undo too (#3)" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2181,7 +2176,6 @@ test "selection commands at many cursors reach the server as changes it can appl
 }
 
 test "a character typed a byte at a time reaches the server whole: the edit that completes it sends the whole text" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const gpa = testing.allocator;
     var r: Rig = undefined;
     r.init();
@@ -2215,7 +2209,6 @@ test "a character typed a byte at a time reaches the server whole: the edit that
 }
 
 test "a server syncing whole documents gets the whole text; so does one past 256 ops" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const gpa = testing.allocator;
     for ([_][]const u8{ "{\"capabilities\":{\"textDocumentSync\":1}}", incremental }) |caps| {
         var r: Rig = undefined;
@@ -2241,7 +2234,6 @@ test "a server syncing whole documents gets the whole text; so does one past 256
 }
 
 test "completion (#226): asked with its trigger; a list or a CompletionList read; hostile items left out" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2297,7 +2289,6 @@ test "completion (#226): asked with its trigger; a list or a CompletionList read
 }
 
 test "replies out of order are each matched; unknown ids and string ids are ignored" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2347,7 +2338,6 @@ test "replies out of order are each matched; unknown ids and string ids are igno
 }
 
 test "definition replies: a list of links takes its first; null and junk are no place" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2377,7 +2367,6 @@ test "definition replies: a list of links takes its first; null and junk are no 
 }
 
 test "hostile diagnostics: huge lines clamped, bad ranges skipped, unknown severities errors, too many cut" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2409,7 +2398,6 @@ test "hostile diagnostics: huge lines clamped, bad ranges skipped, unknown sever
 }
 
 test "the server's requests: configuration gets a null per item, unknown methods -32601" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2439,7 +2427,6 @@ test "the server's requests: configuration gets a null per item, unknown methods
 }
 
 test "plugin settings (#268): configuration answered per section from them; a change sent as didChangeConfiguration" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2465,7 +2452,6 @@ test "plugin settings (#268): configuration answered per section from them; a ch
 }
 
 test "JSON schemas (#505): settings pushed once ready; vscode/content heard (a string or [string]), answered or refused by its id; json/schemaContent" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2511,7 +2497,6 @@ test "JSON schemas (#505): settings pushed once ready; vscode/content heard (a s
 }
 
 test "JSON schemas (#505): a server not taking swala's schemas gets -32601 for vscode/content and no settings pushed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2529,7 +2514,6 @@ test "a body that isn't JSON-RPC closes the server" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     for ([_][]const u8{ "not json", "[1,2]", "{\"id\":1,\"result\":null}", "{\"jsonrpc\":\"1.0\"}" }) |bad| {
         var r: Rig = undefined;
         r.init();
@@ -2543,7 +2527,6 @@ test "a body that isn't JSON-RPC closes the server" {
 }
 
 test "a server that crashes: dead, its pipes closed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2558,7 +2541,6 @@ test "a server that stops reading is killed once too much waits" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2622,7 +2604,6 @@ test "every prefix and byte flip of a good stream from a server: no panic" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const stream = "Content-Length: 58\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"a\":1}}}" ++
         "Content-Length: 150\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2}}}]}}" ++
         "Content-Length: 98\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"uri\":\"file:///a\",\"range\":{\"start\":{\"line\":0,\"character\":0}}}]}";
@@ -2660,7 +2641,6 @@ fn takeAll(gpa: std.mem.Allocator) !void {
 }
 
 test "out of memory anywhere while taking messages in: an error, nothing leaked" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     try testing.checkAllAllocationFailures(testing.allocator, takeAll, .{});
 }
 
@@ -2824,7 +2804,6 @@ test "inlay hints (#298 review): a long label is cut before a character, not in 
 }
 
 test "initialize (#317): the server's name and version from serverInfo, whole characters on one line" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2836,7 +2815,6 @@ test "initialize (#317): the server's name and version from serverInfo, whole ch
 }
 
 test "$/typescriptVersion (#537): the version and where it comes from, on one line, bounded; a new initialize forgets it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2863,7 +2841,6 @@ test "$/typescriptVersion (#537): the version and where it comes from, on one li
 }
 
 test "code lens (#570): offered with refresh; asked for a document; lenses read with their line, title, command and the lens itself; hostile ones left out" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2914,7 +2891,6 @@ test "code lens (#570): offered with refresh; asked for a document; lenses read 
 }
 
 test "code lens (#570): workspace/codeLens/refresh is answered null and heard" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2955,7 +2931,6 @@ test "code lens (#570): every prefix and byte flip of a reply reads without a cr
 }
 
 test "pull diagnostics (#652): offered; asked with the previous result; full, unchanged and related reports read; a refusal and a retrigger heard" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -3016,7 +2991,6 @@ test "pull diagnostics (#652): offered; asked with the previous result; full, un
 }
 
 test "pull diagnostics (#652): not asked of a server without the capability; workspace/diagnostic/refresh answered null and heard" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();

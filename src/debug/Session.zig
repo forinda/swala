@@ -1030,7 +1030,6 @@ pub fn json(s: *const Session, arena: std.mem.Allocator) error{OutOfMemory}![]co
 }
 
 test "debug session (#484 review): out of memory setting watches while paused: the list set stays whole, nothing leaks or is freed twice" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1051,7 +1050,6 @@ test "debug session (#484 review): out of memory setting watches while paused: t
 }
 
 test "debug session (#484 review): a step answered or a restart clears the stop's reason; a stop come before the restart's answer kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1200,7 +1198,6 @@ const Rig = struct {
 const full_caps = "{\"supportsConfigurationDoneRequest\":true,\"supportTerminateDebuggee\":true,\"supportsConditionalBreakpoints\":true}";
 
 test "debug session (#325): initialize, launch, then on initialized each file's breakpoints and configurationDone; answers verify them" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1257,7 +1254,6 @@ test "debug session (#325): initialize, launch, then on initialized each file's 
 }
 
 test "debug session (#325): a breakpoint toggled while it runs sent again for that file alone; a file emptied sent empty; two toggles one request" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1288,7 +1284,6 @@ test "debug session (#325): a breakpoint toggled while it runs sent again for th
 }
 
 test "debug session (#325): launch refused said once and ended; the adapter going away said; stop asks the debuggee to end; one at a time" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1360,7 +1355,6 @@ test "debug session (#325): over a loopback port: connected, initialize sent" {
 }
 
 test "debug session (#325 review): a setBreakpoints given up or refused is sent again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1410,7 +1404,6 @@ fn running(r: *Rig) !void {
 }
 
 test "debug session (#326): a stop asks threads and the stack; the first frame with a file shown, its scopes asked, the first cheap scope's variables" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1450,7 +1443,6 @@ test "debug session (#326): a stop asks threads and the stack; the first frame w
 }
 
 test "debug session (#326): steps: sent with the thread, the pause dropped once answered; one at a time; refused said; pause while running" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1489,7 +1481,6 @@ test "debug session (#326): steps: sent with the thread, the pause dropped once 
 }
 
 test "debug session (#326): two pauses: the older one's answers dropped; continued drops the pause; a timed-out stack said" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1509,7 +1500,6 @@ test "debug session (#326): two pauses: the older one's answers dropped; continu
 }
 
 test "debug session (#326): watches evaluated in the frame shown, again in another frame; set while running, at the next stop; opened ones kept across steps" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1553,7 +1543,6 @@ test "debug session (#326): watches evaluated in the frame shown, again in anoth
 }
 
 test "debug session (#326): restart: the adapter's own with the launch arguments, else Unsupported" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1567,7 +1556,6 @@ test "debug session (#326): restart: the adapter's own with the launch arguments
 }
 
 test "debug session (#326): out of memory taking a stack answer: no leak, and a later end still ends it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1588,7 +1576,6 @@ test "debug session (#326): out of memory taking a stack answer: no leak, and a 
 }
 
 test "debug session (#326): an answer for the frame shown before, or for a watch list changed since, dropped" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1610,7 +1597,6 @@ test "debug session (#326): an answer for the frame shown before, or for a watch
 }
 
 test "debug session (#327): a console evaluation in the frame shown, echoed and answered in the console in order with the output; kept for agents; refused idle, too long, a hover without the adapter's support" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1655,7 +1641,6 @@ test "debug session (#327): a console evaluation in the frame shown, echoed and 
 }
 
 test "debug session (#327): a hover's value for its pause and frame only; a console answer written after a step" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();

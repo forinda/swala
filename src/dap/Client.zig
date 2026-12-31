@@ -867,7 +867,6 @@ const Rig = struct {
 const full_caps = "{\"supportsConfigurationDoneRequest\":true,\"supportTerminateDebuggee\":true,\"supportsConditionalBreakpoints\":true}";
 
 test "dap (#323): initialize, then the adapter's capabilities; launch, initialized, configurationDone, events, disconnect" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -948,7 +947,6 @@ test "dap (#323): initialize, then the adapter's capabilities; launch, initializ
 }
 
 test "dap (#323): an adapter that never answers never holds the frames: requests given up, initialize and disconnect end it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err; // given up: warned
@@ -996,7 +994,6 @@ test "dap (#323): an adapter that never answers never holds the frames: requests
 }
 
 test "dap (#323): what isn't DAP ends the session, said; the adapter going away too" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -1053,7 +1050,6 @@ test "dap (#323): what isn't DAP ends the session, said; the adapter going away 
 }
 
 test "dap (#323): the adapter's own requests refused; output cut at a character; too many requests refused" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1134,7 +1130,6 @@ test "dap (#323): over TCP: connected without blocking, initialize sent; a port 
 }
 
 test "dap (#353 review): a restarted session says no old failure; what was written dropped before more is queued" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
