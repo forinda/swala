@@ -130,7 +130,7 @@ const win = struct {
     extern "advapi32" fn InitializeAcl(acl: *anyopaque, len: u32, revision: u32) callconv(.winapi) c_int;
     extern "advapi32" fn AddAccessAllowedAce(acl: *anyopaque, revision: u32, mask: u32, sid: *anyopaque) callconv(.winapi) c_int;
     extern "advapi32" fn SetSecurityInfo(h: HANDLE, kind: c_int, info: u32, owner: ?*anyopaque, group: ?*anyopaque, dacl: ?*anyopaque, sacl: ?*anyopaque) callconv(.winapi) u32;
-    extern "advapi32" fn GetSecurityInfo(h: HANDLE, kind: c_int, info: u32, owner: ?*anyopaque, group: ?*anyopaque, dacl: *?*anyopaque, sacl: ?*anyopaque, sd: *?*anyopaque) callconv(.winapi) u32;
+    extern "advapi32" fn GetSecurityInfo(h: HANDLE, kind: c_int, info: u32, owner: ?*?*anyopaque, group: ?*anyopaque, dacl: *?*anyopaque, sacl: ?*anyopaque, sd: *?*anyopaque) callconv(.winapi) u32;
     extern "advapi32" fn GetAclInformation(acl: *anyopaque, info: *AclSize, len: u32, class: c_int) callconv(.winapi) c_int;
     extern "advapi32" fn GetAce(acl: *anyopaque, index: u32, ace: **anyopaque) callconv(.winapi) c_int;
     extern "kernel32" fn LocalFree(mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
@@ -142,6 +142,7 @@ const win = struct {
     const open_reparse_point = 0x00200000;
     const backup_semantics = 0x02000000;
     const file_object = 1; // SE_FILE_OBJECT
+    const owner_info = 0x1;
     const dacl_info = 0x4;
     const protected_dacl = 0x80000000; // not inherited from the folder
     const af_unix_tag = 0x80000023; // IO_REPARSE_TAG_AF_UNIX
@@ -209,37 +210,51 @@ const win = struct {
     /// DACL is set (std listens as it binds), so no one else can connect
     /// meanwhile. An entry only for what's made inside it (inherit-only)
     /// or one denying access doesn't count.
-    fn folderPrivate(dir: []const u8) bool {
+    fn holdPrivate(dir: []const u8) ?HANDLE {
         var sid_buf: [256]u8 align(8) = undefined;
-        const me = user(&sid_buf) orelse return false;
+        const me = user(&sid_buf) orelse return null;
         var system: [68]u8 align(8) = undefined;
         var admins: [68]u8 align(8) = undefined;
         var len: u32 = system.len;
-        if (CreateWellKnownSid(22, null, &system, &len) == 0) return false; // WinLocalSystemSid
+        if (CreateWellKnownSid(22, null, &system, &len) == 0) return null; // WinLocalSystemSid
         len = admins.len;
-        if (CreateWellKnownSid(26, null, &admins, &len) == 0) return false; // WinBuiltinAdministratorsSid
+        if (CreateWellKnownSid(26, null, &admins, &len) == 0) return null; // WinBuiltinAdministratorsSid
         var owner: [68]u8 align(8) = undefined;
         len = owner.len;
-        if (CreateWellKnownSid(3, null, &owner, &len) == 0) return false; // WinCreatorOwnerSid
-        // Followed through a junction or link: the folder the socket is
-        // made in is the one checked.
-        const h = openWith(dir, read_control, backup_semantics) orelse return false;
-        defer w.CloseHandle(h);
+        if (CreateWellKnownSid(3, null, &owner, &len) == 0) return null; // WinCreatorOwnerSid
+        // Not followed: a junction or link is refused, never checked as
+        // where it leads now. Shared for reading and writing but not
+        // deleting, so it can't be renamed away while held.
+        var wide: [std.fs.max_path_bytes:0]u16 = undefined;
+        const n = std.unicode.wtf8ToWtf16Le(&wide, dir) catch return null;
+        if (n >= wide.len) return null;
+        wide[n] = 0;
+        const h = CreateFileW(&wide, read_control | read_attributes, 3, null, 3, open_reparse_point | backup_semantics, null);
+        if (h == w.INVALID_HANDLE_VALUE) return null;
+        var keep = false;
+        defer if (!keep) w.CloseHandle(h);
+        var info: extern struct { attributes: u32, tag: u32 } = undefined;
+        if (GetFileInformationByHandleEx(h, 9, &info, @sizeOf(@TypeOf(info))) == 0) return null; // FileAttributeTagInfo
+        if (info.attributes & 0x400 != 0 or info.attributes & 0x10 == 0) return null; // a reparse point, or not a folder
+        var owner_sid: ?*anyopaque = null;
         var dacl: ?*anyopaque = null;
         var sd: ?*anyopaque = null;
-        if (GetSecurityInfo(h, file_object, dacl_info, null, null, &dacl, null, &sd) != 0) return false;
+        if (GetSecurityInfo(h, file_object, owner_info | dacl_info, &owner_sid, null, &dacl, null, &sd) != 0) return null;
         defer _ = LocalFree(sd);
-        const acl = dacl orelse return false; // no DACL: everyone
+        // Its owner can rewrite its DACL.
+        const o = owner_sid orelse return null;
+        if (EqualSid(o, me) == 0 and EqualSid(o, &system) == 0 and EqualSid(o, &admins) == 0) return null;
+        const acl = dacl orelse return null; // no DACL: everyone
         var size: AclSize = undefined;
-        if (GetAclInformation(acl, &size, @sizeOf(AclSize), 2) == 0) return false;
+        if (GetAclInformation(acl, &size, @sizeOf(AclSize), 2) == 0) return null;
         for (0..size.count) |i| {
             var ace: *anyopaque = undefined;
-            if (GetAce(acl, @intCast(i), &ace) == 0) return false;
+            if (GetAce(acl, @intCast(i), &ace) == 0) return null;
             const bytes: [*]u8 = @ptrCast(ace);
             switch (bytes[0]) {
                 0, 9 => {}, // ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE
                 1, 6, 10, 12 => continue, // denies only take access away
-                else => return false, // an allow of another shape: not read, not trusted
+                else => return null, // an allow of another shape: not read, not trusted
             }
             const inherit_only = bytes[1] & 0x08 != 0;
             // An inherit-only entry that objects don't inherit (OBJECT_INHERIT_ACE)
@@ -249,9 +264,10 @@ const win = struct {
             if (EqualSid(sid, me) != 0 or EqualSid(sid, &system) != 0 or EqualSid(sid, &admins) != 0) continue;
             // CREATOR OWNER becomes whoever makes the file: this user.
             if (inherit_only and EqualSid(sid, &owner) != 0) continue;
-            return false;
+            return null;
         }
-        return true;
+        keep = true;
+        return h;
     }
 
     /// Whether the DACL is one entry allowing the user alone (tests).
@@ -374,8 +390,8 @@ pub const Server = struct {
     listener: net.Server,
     handler: Handler,
     thread: std.Thread = undefined,
-    /// On Windows `serve` runs as an Io task, which `stop` cancels: a
-    /// shutdown there doesn't wake a waiting accept.
+    /// On Windows `serve` runs as an Io task: a shutdown there wakes
+    /// neither accept nor a read (see `stop`).
     task: if (builtin.os.tag == .windows) Io.Future(void) else void = undefined,
     quit: std.atomic.Value(bool) = .init(false),
     /// The socket file made, so `stop` removes it only if it's still ours.
@@ -397,18 +413,21 @@ pub const Server = struct {
             return error.Unavailable;
         }
         const address = net.UnixAddress.init(path) catch return error.Unavailable;
+        // On Windows its folder, %LOCALAPPDATA%\swala, made when it isn't
+        // there (taking %LOCALAPPDATA%'s permissions), and only one others
+        // can't reach into, before anything at the path is touched; held
+        // until the socket is the user's alone.
+        const folder: if (builtin.os.tag == .windows) std.os.windows.HANDLE else void = if (builtin.os.tag == .windows) held: {
+            const d = std.fs.path.dirname(path) orelse return error.Unavailable;
+            Io.Dir.cwd().createDirPath(io, d) catch {};
+            break :held win.holdPrivate(d) orelse {
+                log.warn("remote: others can reach into {s}; not serving", .{d});
+                return error.Unavailable;
+            };
+        } else {};
+        defer if (builtin.os.tag == .windows) std.os.windows.CloseHandle(folder);
         switch (there(io, path)) {
-            .nothing => if (builtin.os.tag == .windows) {
-                // Its folder, %LOCALAPPDATA%\swala, made when it isn't there
-                // (taking %LOCALAPPDATA%'s permissions), and only one
-                // others can't reach into.
-                const d = std.fs.path.dirname(path) orelse return error.Unavailable;
-                Io.Dir.cwd().createDirPath(io, d) catch {};
-                if (!win.folderPrivate(d)) {
-                    log.warn("remote: others can reach into {s}; not serving", .{d});
-                    return error.Unavailable;
-                }
-            },
+            .nothing => {},
             // Anything at the path that isn't a socket is someone's file:
             // left alone, and never connected to (macOS fails that with
             // ENOTSOCK, which std takes for a bug and panics on in debug
@@ -470,7 +489,23 @@ pub const Server = struct {
     pub fn stop(s: *Server) void {
         s.quit.store(true, .release);
         if (builtin.os.tag == .windows) {
-            s.task.cancel(s.io);
+            // A cancel that lands in accept with a connection half taken
+            // has std print a trace, so accept is woken by a connection of
+            // our own; a client being served (a read) is cancelled.
+            s.client_lock.lockUncancelable(s.io);
+            const serving = s.client != null;
+            s.client_lock.unlock(s.io);
+            const woke = !serving and wake: {
+                // Only to our own socket: anything else there may refuse,
+                // which std prints a trace for too.
+                const ours = inodeOf(s.io, s.path) orelse break :wake false;
+                if (s.inode == null or ours != s.inode.?) break :wake false;
+                const address = net.UnixAddress.init(s.path) catch break :wake false;
+                const stream = address.connect(s.io) catch break :wake false;
+                stream.close(s.io);
+                break :wake true;
+            };
+            if (woke) s.task.await(s.io) else s.task.cancel(s.io);
         } else {
             s.client_lock.lockUncancelable(s.io);
             if (s.client) |c| c.shutdown(s.io, .both) catch {};
@@ -1009,23 +1044,44 @@ test "remote on Windows (#673 review): an elevated swala doesn't serve; nor in a
     var grant_buf: [std.fs.max_path_bytes]u8 = undefined;
     var child = try std.process.spawn(testing.io, .{ .argv = &.{ "icacls", try std.fmt.bufPrint(&grant_buf, "{s}", .{open_dir}), "/grant", "*S-1-1-0:(F)" }, .stdout = .ignore, .stderr = .ignore });
     _ = try child.wait(testing.io);
-    try testing.expect(!win.folderPrivate(open_dir));
-    try testing.expect(win.folderPrivate(d.path));
+    try testing.expect(win.holdPrivate(open_dir) == null);
+    std.os.windows.CloseHandle(win.holdPrivate(d.path) orelse return error.TestUnexpectedResult);
     // Everyone given what's made inside (inherit-only, objects): the
     // socket would be theirs too (#673 review).
     const inherit_dir = try std.fmt.bufPrint(&inherit_buf, "{s}\\inherit", .{d.path});
     try Io.Dir.cwd().createDirPath(testing.io, inherit_dir);
     var grant = try std.process.spawn(testing.io, .{ .argv = &.{ "icacls", inherit_dir, "/grant", "*S-1-1-0:(OI)(IO)(F)" }, .stdout = .ignore, .stderr = .ignore });
     _ = try grant.wait(testing.io);
-    try testing.expect(!win.folderPrivate(inherit_dir));
-    // A junction to the open folder is checked as where it leads.
+    try testing.expect(win.holdPrivate(inherit_dir) == null);
+    // A junction to the open folder: refused.
     const junction = try std.fmt.bufPrint(&junction_buf, "{s}\\j", .{d.path});
     var link = try std.process.spawn(testing.io, .{ .argv = &.{ "cmd", "/c", "mklink", "/J", junction, open_dir }, .stdout = .ignore, .stderr = .ignore });
     _ = try link.wait(testing.io);
-    try testing.expect(!win.folderPrivate(junction));
+    try testing.expect(win.holdPrivate(junction) == null);
+    // A junction is refused even to a private folder: what it leads to
+    // can change after the check (#673 review).
+    const private_dir = try std.fmt.bufPrint(&inherit_buf, "{s}\\private", .{d.path});
+    try Io.Dir.cwd().createDirPath(testing.io, private_dir);
+    std.os.windows.CloseHandle(win.holdPrivate(private_dir) orelse return error.TestUnexpectedResult);
+    const to_private = try std.fmt.bufPrint(&junction_buf, "{s}\\jp", .{d.path});
+    var link2 = try std.process.spawn(testing.io, .{ .argv = &.{ "cmd", "/c", "mklink", "/J", to_private, private_dir }, .stdout = .ignore, .stderr = .ignore });
+    _ = try link2.wait(testing.io);
+    try testing.expect(win.holdPrivate(to_private) == null);
     const sock = try std.fmt.bufPrint(grant_buf[0..], "{s}\\s.sock", .{open_dir});
     try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, sock, t.handler()));
     try testing.expectEqual(There.nothing, there(testing.io, sock));
+    // A stale socket in a folder others reach into: refused before it's
+    // touched, not deleted and served (#673 review).
+    const stale_dir = try std.fmt.bufPrint(&inherit_buf, "{s}\\stale", .{d.path});
+    try Io.Dir.cwd().createDirPath(testing.io, stale_dir);
+    const stale = try std.fmt.bufPrint(&junction_buf, "{s}\\s.sock", .{stale_dir});
+    var left = try (try net.UnixAddress.init(stale)).listen(testing.io, .{});
+    left.deinit(testing.io);
+    try testing.expectEqual(There.socket, there(testing.io, stale));
+    var grant2 = try std.process.spawn(testing.io, .{ .argv = &.{ "icacls", stale_dir, "/grant", "*S-1-1-0:(F)" }, .stdout = .ignore, .stderr = .ignore });
+    _ = try grant2.wait(testing.io);
+    try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, stale, t.handler()));
+    try testing.expectEqual(There.socket, there(testing.io, stale));
 }
 
 test "remote on Windows (#673): the socket is the user's alone, its folder made; the path in %LOCALAPPDATA%" {
