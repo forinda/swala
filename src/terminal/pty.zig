@@ -17,10 +17,11 @@
 //!
 //! `std.process.spawn` makes no session or controlling terminal, hence the
 //! fork here. https://man7.org/linux/man-pages/man7/pty.7.html
-// ponytail: Linux only; macOS (posix_openpt) and Windows (ConPTY) want
-// their own. zui's `Sources.spawn` (forinda/z-ui#633) makes no session
-// or controlling terminal, so the fork stays here; its exit watching
-// (pidfd) could replace `reap`'s polling.
+// ponytail: Linux here, Windows in `conpty.zig` (#671, `Pty` picks);
+// macOS (posix_openpt) wants its own. zui's `Sources.spawn` makes no
+// session or controlling terminal, so the fork stays here; a zui child on
+// a pseudo-terminal is the upgrade (not filed yet), its exit watching
+// (pidfd) replacing `reap`'s polling.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -29,15 +30,16 @@ const linux = std.os.linux;
 /// The terminal's size in cells and pixels.
 pub const Size = struct { rows: u16, cols: u16, width: u16 = 0, height: u16 = 0 };
 
-/// A child's process id.
-pub const Pid = linux.pid_t;
+/// A child's process id (Windows: its id, as `GetProcessId` gives it).
+pub const Pid = i32;
 
-/// How the child ended.
-pub const Exit = union(enum) { code: u8, signal: u8 };
+/// How the child ended: an exit code (Windows' are 32 bits) or a signal.
+pub const Exit = union(enum) { code: u32, signal: u8 };
 
 /// Why `spawn` failed: no pty pair (`NoPty`), no child (`SpawnFailed`: a
-/// fork or an argv[0] not absolute), not Linux (`Unsupported`).
-pub const Error = error{ OutOfMemory, NoPty, SpawnFailed, Unsupported };
+/// fork or an argv[0] not absolute), not Linux nor Windows with a
+/// pseudo-console (`Unsupported`).
+pub const Error = error{ OutOfMemory, NoPty, SpawnFailed, Unsupported, Script };
 
 /// What the shell starts with.
 pub const Options = struct {
@@ -48,18 +50,27 @@ pub const Options = struct {
     /// Its working folder; null: swala's.
     cwd: ?[]const u8 = null,
     size: Size = .{ .rows = 24, .cols = 80 },
+    /// Windows: the event a finished read sets (manual reset, shared by
+    /// a panel's terminals); null: none, the frame looks each turn.
+    event: ?*anyopaque = null,
+    /// Windows: what it starts ends when its job's handle closes
+    /// (`KILL_ON_JOB_CLOSE`): a run's program, not a person's shell.
+    end_with_job: bool = false,
 };
+
+/// The shell on its terminal: Linux's pty, or Windows' pseudo-console.
+pub const Pty = if (builtin.os.tag == .windows) @import("conpty.zig").Pty else Posix;
 
 /// A shell on a pty: the primary end owned here (closed by `deinit`), the
 /// child to be reaped by `reap` (or `reapPid` once this is gone).
-pub const Pty = struct {
+pub const Posix = struct {
     /// The primary end: what the child writes is read here.
     primary: i32,
     pid: linux.pid_t,
     exit: ?Exit = null,
 
     /// The shell started on a new pty.
-    pub fn spawn(gpa: std.mem.Allocator, opts: Options) Error!Pty {
+    pub fn spawn(gpa: std.mem.Allocator, opts: Options) Error!Posix {
         if (builtin.os.tag != .linux) return error.Unsupported;
         if (opts.argv.len == 0 or !std.fs.path.isAbsolute(opts.argv[0])) return error.SpawnFailed;
         var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -89,7 +100,7 @@ pub const Pty = struct {
 
     /// The bytes the child wrote, up to `buf.len`; 0: none now.
     /// `error.Closed`: it's gone (every replica closed).
-    pub fn read(p: *Pty, buf: []u8) error{Closed}!usize {
+    pub fn read(p: *Posix, buf: []u8) error{Closed}!usize {
         const r = linux.read(p.primary, buf.ptr, buf.len);
         return switch (linux.errno(r)) {
             .SUCCESS => if (r == 0) error.Closed else r,
@@ -99,19 +110,19 @@ pub const Pty = struct {
     }
 
     /// Writes what it can of `bytes` without waiting; how much.
-    pub fn write(p: *Pty, bytes: []const u8) usize {
+    pub fn write(p: *Posix, bytes: []const u8) usize {
         const r = linux.write(p.primary, bytes.ptr, bytes.len);
         return if (linux.errno(r) == .SUCCESS) r else 0;
     }
 
     /// The terminal's size told to the child (`TIOCSWINSZ`, and so
     /// SIGWINCH); a failure is ignored: the child keeps the old size.
-    pub fn resize(p: *Pty, size: Size) void {
+    pub fn resize(p: *Posix, size: Size) void {
         setSize(p.primary, size);
     }
 
     /// The child's end if it has ended (kept in `exit`); never waits.
-    pub fn reap(p: *Pty) ?Exit {
+    pub fn reap(p: *Posix) ?Exit {
         if (p.exit) |e| return e;
         var status: i32 = 0;
         const r = linux.wait4(p.pid, &status, linux.W.NOHANG, null);
@@ -123,24 +134,42 @@ pub const Pty = struct {
 
     /// Whether child `pid` has ended and is reaped now (or was already:
     /// no such child); never waits. For a child whose `Pty` is gone.
-    pub fn reapPid(pid: linux.pid_t) bool {
+    pub fn reapPid(pid: Pid) bool {
         var status: i32 = 0;
         const r = linux.wait4(pid, &status, linux.W.NOHANG, null);
         return linux.errno(r) != .SUCCESS or r != 0;
     }
 
     /// SIGHUP to the child's process group, as a terminal closing does.
-    pub fn hangup(p: *Pty) void {
+    pub fn hangup(p: *Posix) void {
         if (p.exit == null) _ = linux.kill(-p.pid, .HUP);
     }
 
     /// SIGKILL to the child's process group (#516: an agent's `kill`).
-    pub fn kill(p: *Pty) void {
+    pub fn kill(p: *Posix) void {
         if (p.exit == null) _ = linux.kill(-p.pid, .KILL);
     }
 
+    /// Whether output waits that a read would take: never said here,
+    /// the primary fd is watched.
+    pub fn hasOutput(p: *const Posix) bool {
+        _ = p;
+        return false;
+    }
+
+    /// Never: its end is told as soon as it's reaped.
+    pub fn settling(p: *const Posix) bool {
+        _ = p;
+        return false;
+    }
+
+    /// What the frame watches: the primary end (readable).
+    pub fn waitable(p: *const Posix) i32 {
+        return p.primary;
+    }
+
     /// Closes the primary end (the child sees its terminal hang up).
-    pub fn deinit(p: *Pty) void {
+    pub fn deinit(p: *Posix) void {
         _ = linux.close(p.primary);
         p.* = undefined;
     }
