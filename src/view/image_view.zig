@@ -505,7 +505,10 @@ pub fn buildFullscreen(v: *View, f: *zui.Ui.Frame) !bool {
 
 /// "0:07", "12:30", "1:02:03": a length as players show it.
 fn clockText(a: std.mem.Allocator, ns: i64) error{OutOfMemory}![]const u8 {
-    const t: u64 = @intCast(@divFloor(@max(0, ns) + std.time.ns_per_s / 2, std.time.ns_per_s));
+    // Rounded without adding: zui saturates a broken length to the
+    // largest i64 (#661 review).
+    const all: u64 = @intCast(@max(0, ns));
+    const t = all / std.time.ns_per_s + @intFromBool(all % std.time.ns_per_s >= std.time.ns_per_s / 2);
     if (t >= 3600) return std.fmt.allocPrint(a, "{d}:{d:0>2}:{d:0>2}", .{ t / 3600, t / 60 % 60, t % 60 });
     return std.fmt.allocPrint(a, "{d}:{d:0>2}", .{ t / 60, t % 60 });
 }
@@ -752,4 +755,14 @@ test "whole (#499 review): a decoder's size saturated, never a panic" {
     try std.testing.expectEqual(std.math.maxInt(u64), whole(std.math.inf(f32)));
     try std.testing.expectEqual(std.math.maxInt(u64), whole(3e38));
     _ = whole(std.math.nan(f32));
+}
+
+test "clockText (#661 review): a length zui saturates to the largest i64 doesn't overflow" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("0:07", try clockText(a, 6_600_000_000));
+    try std.testing.expectEqualStrings("1:02:03", try clockText(a, 3723 * std.time.ns_per_s));
+    try std.testing.expectEqualStrings("0:00", try clockText(a, -5));
+    try std.testing.expectEqualStrings("2562047:47:17", try clockText(a, std.math.maxInt(i64)));
 }

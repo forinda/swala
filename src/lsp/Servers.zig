@@ -1550,22 +1550,28 @@ fn names(v: ?std.json.Value) bool {
 
 /// `text` with `${storage}` (when there's one) and each
 /// `${download.<name>}` of `vars` filled in; other variables as written.
+/// One pass over `text`: what a value holds is put in as written, never
+/// read for variables again (#661 review: nested values grew without
+/// bound).
 fn fillText(a: std.mem.Allocator, text: []const u8, store: ?[]const u8, vars: []const download.Var) error{OutOfMemory}![]u8 {
-    var out = try a.dupe(u8, text);
-    if (std.mem.indexOf(u8, out, "${") == null) return out;
-    if (store) |st| {
-        const next = try std.mem.replaceOwned(u8, a, out, "${storage}", st);
-        a.free(out);
-        out = next;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var i: usize = 0;
+    while (std.mem.indexOfPos(u8, text, i, "${")) |at| {
+        try out.appendSlice(a, text[i..at]);
+        const end = std.mem.indexOfScalarPos(u8, text, at, '}') orelse {
+            i = at;
+            break;
+        };
+        const name = text[at + 2 .. end];
+        const value: ?[]const u8 = if (std.mem.eql(u8, name, "storage")) store else if (std.mem.startsWith(u8, name, "download.")) for (vars) |x| {
+            if (std.mem.eql(u8, x.name, name["download.".len..])) break x.value;
+        } else null else null;
+        try out.appendSlice(a, value orelse text[at .. end + 1]);
+        i = end + 1;
     }
-    for (vars) |x| {
-        var buf: [64]u8 = undefined;
-        const key = std.fmt.bufPrint(&buf, "${{download.{s}}}", .{x.name}) catch continue;
-        const next = try std.mem.replaceOwned(u8, a, out, key, x.value);
-        a.free(out);
-        out = next;
-    }
-    return out;
+    try out.appendSlice(a, text[@min(i, text.len)..]);
+    return out.toOwnedSlice(a);
 }
 
 /// `fillText` over every string in `v` (an arena's).
@@ -5810,6 +5816,17 @@ test "download vars (#633): ${download.<name>} in a server's command and setting
     try testing.expectEqualStrings("config_linux", o.get("c").?.string);
     // A name it doesn't give stays as written.
     try testing.expectEqualStrings("${download.nope}", o.get("other").?.string);
+}
+
+test "fillText (#661 review): a value's own ${...} is left as written, never expanded again" {
+    const a = std.testing.allocator;
+    const vars = [_]download.Var{ .{ .name = "a", .value = "${download.b}${download.b}" }, .{ .name = "b", .value = "x" } };
+    const got = try fillText(a, "<${download.a}|${download.b}|${storage}|${other}>", "${download.a}", &vars);
+    defer a.free(got);
+    try std.testing.expectEqualStrings("<${download.b}${download.b}|x|${download.a}|${other}>", got);
+    const open = try fillText(a, "a${download.b} ${unclosed", null, &vars);
+    defer a.free(open);
+    try std.testing.expectEqualStrings("ax ${unclosed", open);
 }
 
 test "untrusted settings (#633 review): a ${download.<name>} or ${storage} left unfilled keeps the server from starting in an untrusted folder" {

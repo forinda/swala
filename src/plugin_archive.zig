@@ -1181,8 +1181,9 @@ pub fn unpackTarGz(io: std.Io, in: *std.Io.Reader, dir: std.Io.Dir, limits: Limi
     if (count == 0) return error.Malformed;
     // The gzip stream read to its end: one cut short isn't taken. What
     // tar pads after its end (a record's zeros) is passed over, within
-    // reason.
-    const after = r.discardRemaining() catch |e| return streamError(e, &dec);
+    // reason: at most 1 MiB read, so a tail that inflates to gigabytes
+    // isn't (#661 review).
+    const after = r.discardShort((1 << 20) + 1) catch |e| return streamError(e, &dec);
     if (after > 1 << 20) return error.Malformed;
     if (common) return top_buf[0..first_len];
     if (!limits.flat) return error.Outside;
@@ -1321,6 +1322,30 @@ test "stream (#633 security review): every header counted against the budget, li
     defer d.close(io);
     var r: std.Io.Reader = .fixed(few);
     try testing.expectEqualStrings("top", (try unpackTarGz(io, &r, d, limits, .{ .executables = .anywhere }, &top_buf)).?);
+}
+
+test "stream (#661 review): what follows tar's end is read at most 1 MiB, not drained to the stream's end" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tar = try testTar(gpa, &.{.{ .name = "top/a", .data = "a" }});
+    defer gpa.free(tar);
+    // 4 MiB of zeros after the end (stored here; deflated, a few KiB).
+    const tailed = try gpa.alloc(u8, tar.len + (4 << 20));
+    defer gpa.free(tailed);
+    @memcpy(tailed[0..tar.len], tar);
+    @memset(tailed[tar.len..], 0);
+    const gz = try testGzip(gpa, tailed);
+    defer gpa.free(gz);
+    var top_buf: [256]u8 = undefined;
+    var d = try tmp.dir.openDir(io, ".", .{});
+    defer d.close(io);
+    var r: std.Io.Reader = .fixed(gz);
+    try testing.expectError(error.Malformed, unpackTarGz(io, &r, d, server_limits, .{ .executables = .anywhere }, &top_buf));
+    // It stopped soon after 1 MiB: most of the stream left unread.
+    try testing.expect(r.end - r.seek > 2 << 20);
 }
 
 test "pax (#633): extended headers' path and size taken, other keys and global headers passed over, bad records refused; read whole and as a stream" {
