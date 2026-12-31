@@ -264,7 +264,7 @@ isn't JSON is left out whole, and the layers below it still apply.
 | `XCURSOR_THEME`, `XCURSOR_SIZE`, `XCURSOR_PATH` | The mouse pointer's theme, size and icon folders, as the desktop sets them; on X11 the pointer comes from them (and from Wayland compositors without cursor-shape-v1) |
 | `SWALA_LOG` | What the log shows: a level for everything (`debug`), per part (`wayland:debug,font:info`) or both (`warn,font:debug`). Levels `off`, `error`, `warn`, `info`, `debug`; default `warn` (`info` in debug builds) |
 | `SWALA_LOG_FILE` | Write the log here instead of to stderr (replaced each run) |
-| `SWALA_SOCKET` | The `--remote` socket (default `$XDG_RUNTIME_DIR/swala.sock`) |
+| `SWALA_SOCKET` | The `--remote` socket (default `$XDG_RUNTIME_DIR/swala.sock`; on Windows `%LOCALAPPDATA%\swala\swala.sock`) |
 | `SWALA_SYNTAX_MAX_MB` | Files over this many MB (16) are colored by the lexer, not tree-sitter |
 | `SWALA_SYNTAX_BUDGET_MS` | Parses over this many ms (3000) give way to the lexer |
 | `SWALA_STARTUP_EXIT` | `1`: exit once the first frame is shown (for timing a start) |

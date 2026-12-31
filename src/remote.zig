@@ -134,6 +134,7 @@ const win = struct {
     extern "advapi32" fn GetAclInformation(acl: *anyopaque, info: *AclSize, len: u32, class: c_int) callconv(.winapi) c_int;
     extern "advapi32" fn GetAce(acl: *anyopaque, index: u32, ace: **anyopaque) callconv(.winapi) c_int;
     extern "kernel32" fn LocalFree(mem: ?*anyopaque) callconv(.winapi) ?*anyopaque;
+    extern "advapi32" fn CreateWellKnownSid(kind: c_int, domain: ?*anyopaque, sid: *anyopaque, len: *u32) callconv(.winapi) c_int;
 
     const read_control = 0x00020000;
     const write_dac = 0x00040000;
@@ -184,6 +185,54 @@ const win = struct {
         const h = open(path, write_dac | read_control) orelse return false;
         defer w.CloseHandle(h);
         return SetSecurityInfo(h, file_object, dacl_info | protected_dacl, null, null, &acl, null) == 0;
+    }
+
+    /// Whether this process runs elevated (an administrator's full
+    /// token): then the user's other programs, unelevated, mustn't
+    /// drive it, or `--remote` would get round UAC.
+    fn elevated() bool {
+        var token: HANDLE = undefined;
+        if (OpenProcessToken(GetCurrentProcess(), 0x0008, &token) == 0) return true; // TOKEN_QUERY
+        defer w.CloseHandle(token);
+        var is: u32 = 0;
+        var n: u32 = 0;
+        if (GetTokenInformation(token, 20, &is, 4, &n) == 0) return true; // TokenElevation
+        return is != 0;
+    }
+
+    /// Whether only the user, SYSTEM and Administrators may reach into
+    /// the folder `dir`: what a socket made there has until its own
+    /// DACL is set (std listens as it binds), so no one else can connect
+    /// meanwhile. An entry only for what's made inside it (inherit-only)
+    /// or one denying access doesn't count.
+    fn folderPrivate(dir: []const u8) bool {
+        var sid_buf: [256]u8 align(8) = undefined;
+        const me = user(&sid_buf) orelse return false;
+        var system: [68]u8 align(8) = undefined;
+        var admins: [68]u8 align(8) = undefined;
+        var len: u32 = system.len;
+        if (CreateWellKnownSid(22, null, &system, &len) == 0) return false; // WinLocalSystemSid
+        len = admins.len;
+        if (CreateWellKnownSid(26, null, &admins, &len) == 0) return false; // WinBuiltinAdministratorsSid
+        const h = open(dir, read_control) orelse return false;
+        defer w.CloseHandle(h);
+        var dacl: ?*anyopaque = null;
+        var sd: ?*anyopaque = null;
+        if (GetSecurityInfo(h, file_object, dacl_info, null, null, &dacl, null, &sd) != 0) return false;
+        defer _ = LocalFree(sd);
+        const acl = dacl orelse return false; // no DACL: everyone
+        var size: AclSize = undefined;
+        if (GetAclInformation(acl, &size, @sizeOf(AclSize), 2) == 0) return false;
+        for (0..size.count) |i| {
+            var ace: *anyopaque = undefined;
+            if (GetAce(acl, @intCast(i), &ace) == 0) return false;
+            const bytes: [*]u8 = @ptrCast(ace);
+            if (bytes[0] != 0) continue; // not an allow
+            if (bytes[1] & 0x08 != 0) continue; // INHERIT_ONLY_ACE
+            const sid = bytes + 8;
+            if (EqualSid(sid, me) == 0 and EqualSid(sid, &system) == 0 and EqualSid(sid, &admins) == 0) return false;
+        }
+        return true;
     }
 
     /// Whether the DACL is one entry allowing the user alone (tests).
@@ -295,6 +344,10 @@ fn failure(arena: std.mem.Allocator, id: std.json.Value, code: i32, message: []c
 }
 
 /// The listening socket and the thread serving it.
+/// Whether an elevated swala refuses to serve (Windows). Tests turn
+/// this off: CI's runners and sshd's sessions are elevated.
+pub var refuse_elevated = true;
+
 pub const Server = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -302,6 +355,9 @@ pub const Server = struct {
     listener: net.Server,
     handler: Handler,
     thread: std.Thread = undefined,
+    /// On Windows `serve` runs as an Io task, which `stop` cancels: a
+    /// shutdown there doesn't wake a waiting accept.
+    task: if (builtin.os.tag == .windows) Io.Future(void) else void = undefined,
     quit: std.atomic.Value(bool) = .init(false),
     /// The socket file made, so `stop` removes it only if it's still ours.
     inode: ?Io.File.INode = null,
@@ -317,11 +373,22 @@ pub const Server = struct {
     // checks who connects (`fromUs`); getpeereid there is the upgrade.
     pub fn start(gpa: std.mem.Allocator, io: Io, path: []const u8, handler: Handler) StartError!*Server {
         if (!served) return error.Unavailable;
+        if (builtin.os.tag == .windows and refuse_elevated and win.elevated()) {
+            log.info("remote: running as administrator; not serving (your other programs would drive it)", .{});
+            return error.Unavailable;
+        }
         const address = net.UnixAddress.init(path) catch return error.Unavailable;
         switch (there(io, path)) {
             .nothing => if (builtin.os.tag == .windows) {
-                // Its folder, %LOCALAPPDATA%\swala, made when it isn't there.
-                if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
+                // Its folder, %LOCALAPPDATA%\swala, made when it isn't there
+                // (taking %LOCALAPPDATA%'s permissions), and only one
+                // others can't reach into.
+                const d = std.fs.path.dirname(path) orelse return error.Unavailable;
+                Io.Dir.cwd().createDirPath(io, d) catch {};
+                if (!win.folderPrivate(d)) {
+                    log.warn("remote: others can reach into {s}; not serving", .{d});
+                    return error.Unavailable;
+                }
             },
             // Anything at the path that isn't a socket is someone's file:
             // left alone, and never connected to (macOS fails that with
@@ -373,7 +440,9 @@ pub const Server = struct {
             return error.Unavailable;
         }
         s.inode = inodeOf(io, path);
-        s.thread = try std.Thread.spawn(.{}, serve, .{s});
+        if (builtin.os.tag == .windows) {
+            s.task = io.concurrent(serve, .{s}) catch return error.Unavailable;
+        } else s.thread = try std.Thread.spawn(.{}, serve, .{s});
         return s;
     }
 
@@ -381,13 +450,17 @@ pub const Server = struct {
     /// socket and frees `s`.
     pub fn stop(s: *Server) void {
         s.quit.store(true, .release);
-        s.client_lock.lockUncancelable(s.io);
-        if (s.client) |c| c.shutdown(s.io, .both) catch {};
-        s.client_lock.unlock(s.io);
-        // Wakes accept (SocketNotListening), whatever became of the file.
-        const listening: net.Stream = .{ .socket = s.listener.socket };
-        listening.shutdown(s.io, .both) catch {};
-        s.thread.join();
+        if (builtin.os.tag == .windows) {
+            s.task.cancel(s.io);
+        } else {
+            s.client_lock.lockUncancelable(s.io);
+            if (s.client) |c| c.shutdown(s.io, .both) catch {};
+            s.client_lock.unlock(s.io);
+            // Wakes accept (SocketNotListening), whatever became of the file.
+            const listening: net.Stream = .{ .socket = s.listener.socket };
+            listening.shutdown(s.io, .both) catch {};
+            s.thread.join();
+        }
         s.listener.deinit(s.io);
         // Removed or replaced since (another swala's socket): left alone.
         if (inodeOf(s.io, s.path)) |inode| {
@@ -405,7 +478,7 @@ pub const Server = struct {
         defer s.gpa.free(buf);
         while (!s.quit.load(.acquire)) {
             const stream = s.listener.accept(s.io) catch |e| switch (e) {
-                error.SocketNotListening => return, // `stop`
+                error.SocketNotListening, error.Canceled => return, // `stop`
                 else => {
                     // Out of fds or memory: the connection waits in the
                     // backlog; try again in a while, not in a busy loop.
@@ -473,7 +546,7 @@ fn request(gpa: std.mem.Allocator, io: Io, path: []const u8, method: []const u8,
     if (params) |p| try writer.interface.print(",\"params\":{f}", .{std.json.fmt(p, .{})});
     try writer.interface.writeAll("}\n");
     try writer.interface.flush();
-    if (timeout_ms) |ms| return if (builtin.os.tag == .linux) lineWithin(gpa, io, stream, ms) else lineWithinThread(gpa, io, stream, ms);
+    if (timeout_ms) |ms| return if (builtin.os.tag == .linux) lineWithin(gpa, io, stream, ms) else lineWithinTask(gpa, io, stream, ms);
     const buf = try gpa.alloc(u8, 16 << 20);
     defer gpa.free(buf);
     var reader = net.Stream.Reader.init(stream, io, buf);
@@ -508,52 +581,32 @@ fn lineWithin(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u3
     }
 }
 
-/// `lineWithin` where there's no `poll` (Windows): the line read on a
-/// thread of its own, the connection shut down past `timeout_ms`, which
-/// ends that read.
-fn lineWithinThread(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u32) ![]u8 {
+/// `lineWithin` where there's no `poll` (Windows): the line read as a
+/// task of its own, cancelled past `timeout_ms` (Windows' sockets don't
+/// wake a read for a shutdown, and std's Io cancels it).
+fn lineWithinTask(gpa: std.mem.Allocator, io: Io, stream: net.Stream, timeout_ms: u32) ![]u8 {
     const Read = struct {
-        gpa: std.mem.Allocator,
-        io: Io,
-        stream: net.Stream,
-        line: anyerror![]u8 = error.NoReply,
-        done: std.atomic.Value(bool) = .init(false),
-        fn run(r: *@This()) void {
-            defer r.done.store(true, .release);
+        fn run(a: std.mem.Allocator, rio: Io, st: net.Stream, done: *std.atomic.Value(bool)) anyerror![]u8 {
+            defer done.store(true, .release);
             var line: std.ArrayList(u8) = .empty;
+            errdefer line.deinit(a);
             var buf: [4096]u8 = undefined;
-            var reader = net.Stream.Reader.init(r.stream, r.io, &buf);
+            var reader = net.Stream.Reader.init(st, rio, &buf);
             while (true) {
-                const chunk = reader.interface.peekGreedy(1) catch |e| {
-                    line.deinit(r.gpa);
-                    r.line = if (e == error.EndOfStream) error.NoReply else e;
-                    return;
-                };
-                const got = appendLine(r.gpa, &line, chunk, max_reply) catch |e| {
-                    line.deinit(r.gpa);
-                    r.line = e;
-                    return;
-                };
+                const chunk = reader.interface.peekGreedy(1) catch |e| return if (e == error.EndOfStream) error.NoReply else reader.err orelse e;
+                const got = try appendLine(a, &line, chunk, max_reply);
                 reader.interface.toss(chunk.len);
-                if (got != null) {
-                    r.line = line.toOwnedSlice(r.gpa);
-                    return;
-                }
+                if (got != null) return line.toOwnedSlice(a);
             }
         }
     };
-    var r: Read = .{ .gpa = gpa, .io = io, .stream = stream };
-    const thread = try std.Thread.spawn(.{}, Read.run, .{&r});
+    var done: std.atomic.Value(bool) = .init(false);
+    var task = try io.concurrent(Read.run, .{ gpa, io, stream, &done });
     const deadline = Io.Clock.awake.now(io).nanoseconds + @as(i96, timeout_ms) * std.time.ns_per_ms;
-    while (!r.done.load(.acquire) and Io.Clock.awake.now(io).nanoseconds < deadline) io.sleep(.fromMilliseconds(5), .awake) catch break;
-    const late = !r.done.load(.acquire);
-    if (late) stream.shutdown(io, .both) catch {};
-    thread.join();
-    if (late) {
-        if (r.line) |l| gpa.free(l) else |_| {}
-        return error.Timeout;
-    }
-    return r.line;
+    while (!done.load(.acquire) and Io.Clock.awake.now(io).nanoseconds < deadline) io.sleep(.fromMilliseconds(5), .awake) catch break;
+    if (done.load(.acquire)) return task.await(io);
+    if (task.cancel(io)) |late| gpa.free(late) else |_| {}
+    return error.Timeout;
 }
 
 /// The most bytes of a reply line.
@@ -705,10 +758,10 @@ test "the socket path: $SWALA_SOCKET, else the runtime directory's" {
 
 test "a server answers over its socket; a second one finds it in use; stop is quick" {
     if (!served) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    var sd: SockDir = .{ .tmp = undefined };
+    try sd.init();
+    defer sd.deinit();
+    const dir = sd.path;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "{s}/swala.sock", .{dir});
     if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
@@ -744,27 +797,28 @@ test "start never deletes a file that isn't a socket; stop works when the socket
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
     if (!served) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    var sd: SockDir = .{ .tmp = undefined };
+    try sd.init();
+    defer sd.deinit();
+    const tmp_dir = sd.dir;
+    const dir = sd.path;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "{s}/notes.txt", .{dir});
     if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
     var t: TestHandler = .{};
     defer t.ran.deinit(testing.allocator);
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "keep me" });
+    try tmp_dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "keep me" });
     try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, path, t.handler()));
-    const kept = try tmp.dir.readFileAlloc(testing.io, "notes.txt", testing.allocator, .limited(64));
+    const kept = try tmp_dir.readFileAlloc(testing.io, "notes.txt", testing.allocator, .limited(64));
     defer testing.allocator.free(kept);
     try testing.expectEqualStrings("keep me", kept);
     const sock = try std.fmt.bufPrint(&path_buf, "{s}/s.sock", .{dir});
     const s = try Server.start(testing.allocator, testing.io, sock, t.handler());
-    try tmp.dir.deleteFile(testing.io, "s.sock");
+    try tmp_dir.deleteFile(testing.io, "s.sock");
     // Another file at the path since: stop leaves it alone.
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "s.sock", .data = "theirs" });
+    try tmp_dir.writeFile(testing.io, .{ .sub_path = "s.sock", .data = "theirs" });
     s.stop();
-    const theirs = try tmp.dir.readFileAlloc(testing.io, "s.sock", testing.allocator, .limited(64));
+    const theirs = try tmp_dir.readFileAlloc(testing.io, "s.sock", testing.allocator, .limited(64));
     defer testing.allocator.free(theirs);
     try testing.expectEqualStrings("theirs", theirs);
 }
@@ -833,10 +887,10 @@ test "call refuses a path that isn't a socket without connecting to it" {
 
 test "callWithin (#317): a swala that never answers is given up on in time" {
     if (!served) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    var sd: SockDir = .{ .tmp = undefined };
+    try sd.init();
+    defer sd.deinit();
+    const dir = sd.path;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "{s}/s", .{dir});
     if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
@@ -874,12 +928,82 @@ test "remote (#615): not served off Linux and Windows, where no one checks who c
     try std.testing.expectError(error.Unavailable, Server.start(std.testing.allocator, std.testing.io, "swala-test.sock", undefined));
 }
 
+/// A folder for a test's sockets: its own under %LOCALAPPDATA% on
+/// Windows (the checkout's may let others in, which `start` refuses).
+const SockDir = struct {
+    tmp: std.testing.TmpDir,
+    buf: [std.fs.max_path_bytes]u8 = undefined,
+    path: []const u8 = "",
+    owned: bool = false,
+    /// The folder, open.
+    dir: Io.Dir = undefined,
+
+    fn init(d: *SockDir) !void {
+        d.tmp = testing.tmpDir(.{});
+        refuse_elevated = false;
+        if (builtin.os.tag != .windows) {
+            d.path = d.buf[0..try d.tmp.dir.realPath(testing.io, &d.buf)];
+            d.dir = d.tmp.dir;
+            return;
+        }
+        const local = testing.environ.getWindows(std.unicode.wtf8ToWtf16LeStringLiteral("LOCALAPPDATA")) orelse return error.SkipZigTest;
+        var n = std.unicode.wtf16LeToWtf8(&d.buf, local);
+        var rand: [6]u8 = undefined;
+        testing.io.random(&rand);
+        n += (try std.fmt.bufPrint(d.buf[n..], "\\swala-test-{x}", .{rand})).len;
+        d.path = d.buf[0..n];
+        try Io.Dir.cwd().createDirPath(testing.io, d.path);
+        d.dir = try Io.Dir.cwd().openDir(testing.io, d.path, .{});
+        d.owned = true;
+    }
+    fn deinit(d: *SockDir) void {
+        if (d.owned) {
+            d.dir.close(testing.io);
+            Io.Dir.cwd().deleteTree(testing.io, d.path) catch {};
+        }
+        d.tmp.cleanup();
+        refuse_elevated = true;
+    }
+};
+
+test "remote on Windows (#673 review): an elevated swala doesn't serve; nor in a folder others can reach into" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const log_level = std.testing.log_level;
+    defer std.testing.log_level = log_level;
+    std.testing.log_level = .err; // its warnings are expected (#62)
+    var d: SockDir = .{ .tmp = undefined };
+    try d.init();
+    defer d.deinit();
+    var t: TestHandler = .{};
+    defer t.ran.deinit(testing.allocator);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (win.elevated()) {
+        refuse_elevated = true;
+        try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, try std.fmt.bufPrint(&path_buf, "{s}\\e.sock", .{d.path}), t.handler()));
+        refuse_elevated = false;
+    }
+    // Everyone let in: refused, and no socket made.
+    const open_dir = try std.fmt.bufPrint(&path_buf, "{s}\\open", .{d.path});
+    try Io.Dir.cwd().createDirPath(testing.io, open_dir);
+    var grant_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ "icacls", try std.fmt.bufPrint(&grant_buf, "{s}", .{open_dir}), "/grant", "*S-1-1-0:(F)" }, .stdout = .ignore, .stderr = .ignore });
+    _ = try child.wait(testing.io);
+    try testing.expect(!win.folderPrivate(open_dir));
+    try testing.expect(win.folderPrivate(d.path));
+    const sock = try std.fmt.bufPrint(grant_buf[0..], "{s}\\s.sock", .{open_dir});
+    try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, sock, t.handler()));
+    try testing.expectEqual(There.nothing, there(testing.io, sock));
+}
+
 test "remote on Windows (#673): the socket is the user's alone, its folder made; the path in %LOCALAPPDATA%" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
+    var sd: SockDir = .{ .tmp = undefined };
+    try sd.init();
+    defer sd.deinit();
+    const tmp_dir = sd.dir;
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = dir_buf[0..try tmp.dir.realPath(testing.io, &dir_buf)];
+    @memcpy(dir_buf[0..sd.path.len], sd.path);
+    const dir = dir_buf[0..sd.path.len];
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "{s}\\new\\swala.sock", .{dir});
     if (path.len > net.UnixAddress.max_len) return error.SkipZigTest;
@@ -890,7 +1014,7 @@ test "remote on Windows (#673): the socket is the user's alone, its folder made;
     try testing.expect(win.isSocket(path));
     try testing.expect(try win.onlyUser(path));
     // A file that isn't a socket isn't one.
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "x" });
+    try tmp_dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "x" });
     const notes = try std.fmt.bufPrint(dir_buf[dir.len..], "\\notes.txt", .{});
     try testing.expect(!win.isSocket(dir_buf[0 .. dir.len + notes.len]));
 

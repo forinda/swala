@@ -145,7 +145,7 @@ pub fn build(b: *std.Build) void {
     });
     setUp(b, test_module, options, target, optimize);
     const test_options = b.addOptions();
-    if (target.result.os.tag == .linux) test_options.addOptionPath("swala_exe", swala.getEmittedBin()) else test_options.addOption([]const u8, "swala_exe", "");
+    if (target.result.os.tag == .linux or target.result.os.tag == .windows) test_options.addOptionPath("swala_exe", swala.getEmittedBin()) else test_options.addOption([]const u8, "swala_exe", "");
     test_module.addOptions("test_options", test_options);
     const tests = b.addTest(.{ .root_module = test_module, .filters = test_filters });
     // The tests compiled, not run: for a target this machine can't run
