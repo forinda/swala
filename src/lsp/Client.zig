@@ -3101,3 +3101,39 @@ test "#670: a real server process (Linux and Windows): ready, a 1 MiB didOpen re
         try testing.expectEqual(0, sources.procs.items.len);
     }
 }
+
+test "#670: shutdown of a server that never goes (Linux and Windows): it waits at most its time, then the server is killed and reaped" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
+    const zui = @import("zui");
+    const gpa = testing.allocator;
+    var sources = zui.Sources.init(gpa);
+    defer sources.deinit();
+    const Spawned = struct {
+        io: std.Io,
+        sources: *zui.Sources,
+        fn call(ctx: *anyopaque, argv: []const []const u8, _: ?*Tool) LaunchError!Pipes {
+            const sp: *@This() = @ptrCast(@alignCast(ctx));
+            if (builtin.os.tag == .windows) return pipes.spawnChild(sp.sources, sp.io, argv, null, .pipe);
+            return spawnWith(sp.io, argv, null, .pipe);
+        }
+    };
+    var spawned: Spawned = .{ .io = testing.io, .sources = &sources };
+    var c: Client = .init(gpa);
+    defer c.deinit();
+    try c.start(.{ .ctx = &spawned, .call = Spawned.call }, &.{ @import("build_options").fake_tool, "hang" }, "file:///p", null);
+    const t0 = std.Io.Clock.awake.now(testing.io);
+    c.shutdown(200);
+    const took = t0.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
+    try testing.expectEqual(.dead, c.state);
+    try testing.expect(took < 2000);
+    if (builtin.os.tag == .windows) {
+        var clock: i64 = 0;
+        var rounds: usize = 0;
+        while (sources.procs.items.len > 0 and rounds < 400) : (rounds += 1) {
+            clock += 5;
+            _ = sources.tick(clock);
+            try testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
+        try testing.expectEqual(0, sources.procs.items.len);
+    }
+}

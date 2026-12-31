@@ -3682,15 +3682,16 @@ test "edited while a definition is pending: no jump, and the request is cancelle
     try r.frame(0);
     try testing.expectEqual(id, (try r.last("$/cancelRequest")).object.get("params").?.object.get("id").?.integer);
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const b_path = try fileUri(r.arena.allocator(), "", root_buf[0..try r.tmp.dir.realPathFile(testing.io, "b.zig", &root_buf)]);
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}}}", .{ id, b_path });
+    const b_path = root_buf[0..try r.tmp.dir.realPathFile(testing.io, "b.zig", &root_buf)];
+    const b_uri = try fileUri(r.arena.allocator(), "", b_path);
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{{\"uri\":\"{s}\",\"range\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}}}", .{ id, b_uri });
     try testing.expectEqual(null, r.s.jump);
 
     // Asked again, answered: a jump to b.zig's "foo".
     try testing.expect(try r.s.askDefinition(&o.doc, 1));
     try r.frame(0);
     const again = (try r.last("textDocument/definition")).object.get("id").?.integer;
-    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"targetUri\":\"{s}\",\"targetRange\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":20}}}},\"targetSelectionRange\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}]}}", .{ again, b_path });
+    try r.send("{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":[{{\"targetUri\":\"{s}\",\"targetRange\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":0,\"character\":20}}}},\"targetSelectionRange\":{{\"start\":{{\"line\":0,\"character\":7}},\"end\":{{\"line\":0,\"character\":10}}}}}}]}}", .{ again, b_uri });
     const j = r.s.jump.?;
     try testing.expectEqualStrings(b_path, j.path);
     try testing.expectEqual([2]usize{ 7, 10 }, [2]usize{ j.start, j.end });
