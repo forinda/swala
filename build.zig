@@ -4,7 +4,7 @@ const zon = @import("build.zig.zon");
 
 /// The user's docs under `docs/` (#276), checked with the README by
 /// `src/readme.zig`; a new one goes here and there.
-pub const docs = [_][]const u8{ "install", "using", "keys", "commands", "configuring", "plugins", "themes", "building", "troubleshooting" };
+pub const docs = [_][]const u8{ "install", "using", "editing", "source-control", "language-servers", "running", "terminal", "composer", "media", "keys", "commands", "configuring", "plugins", "themes", "building", "troubleshooting" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});

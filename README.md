@@ -41,7 +41,14 @@ On the website: **https://swala.forinda.org/** (made from the files below).
 | | |
 |---|---|
 | [Installing](docs/install.md) | AppImage, Debian and Ubuntu, the archive |
-| [Using swala](docs/using.md) | the window, starting it, editing, selection commands, language servers, highlighting, files |
+| [Using swala](docs/using.md) | the window, the bottom panel, starting it, `--info`, What's New |
+| [Editing](docs/editing.md) | cursors, find, the palette, selection commands, formatting, the explorer, tabs, files |
+| [Source control](docs/source-control.md) | staging, committing, branches, push and pull, merge conflicts, blame |
+| [Language servers](docs/language-servers.md) | what a server gives you, completion, a server's program |
+| [Running and debugging](docs/running.md) | Run File, tests, tasks, breakpoints, the debugger |
+| [Terminal](docs/terminal.md) | terminals, profiles, splits |
+| [Composer](docs/composer.md) | coding agents in the side bar |
+| [Images, media and notebooks](docs/media.md) | images, video, audio, Jupyter notebooks |
 | [Keys](docs/keys.md) | the default key bindings, keymap presets, Vim mode, keymap.json |
 | [Commands](docs/commands.md) | every command, and driving swala from outside (`swala --remote`) |
 | [Configuring](docs/configuring.md) | the settings, a folder's own settings, config.json, environment variables |

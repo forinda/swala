@@ -11,7 +11,7 @@ const config = @import("config.zig");
 const keymap = @import("keymap.zig");
 
 /// The README and every doc, one after the other (build.zig's `docs`).
-const readme = @embedFile("readme") ++ @embedFile("docs/install") ++ @embedFile("docs/using") ++ @embedFile("docs/keys") ++
+const readme = @embedFile("readme") ++ @embedFile("docs/install") ++ @embedFile("docs/using") ++ @embedFile("docs/editing") ++ @embedFile("docs/source-control") ++ @embedFile("docs/language-servers") ++ @embedFile("docs/running") ++ @embedFile("docs/terminal") ++ @embedFile("docs/composer") ++ @embedFile("docs/media") ++ @embedFile("docs/keys") ++
     @embedFile("docs/commands") ++ @embedFile("docs/configuring") ++ @embedFile("docs/plugins") ++ @embedFile("docs/themes") ++
     @embedFile("docs/building") ++ @embedFile("docs/troubleshooting");
 
