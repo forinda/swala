@@ -56,6 +56,9 @@ pub const End = union(enum) {
                     else => return error.Failed,
                 }
             },
+            // ponytail: zui holds 4 KiB of a child's output and reads
+            // more at its next tick, so a 1 MiB answer takes about 256
+            // frames; forinda/z-ui#1111 reads on as the buffer empties.
             .child => |c| return c.sources.read(c.process, c.stream orelse return 0, buf) catch |err| switch (err) {
                 error.WouldBlock => error.WouldBlock,
                 error.NoPipe => 0,

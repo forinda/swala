@@ -1094,6 +1094,11 @@ pub fn didChangeWatchedFiles(c: *Client, changes: []const FileEvent) error{OutOf
     try c.notify("workspace/didChangeWatchedFiles", .{ .changes = changes });
 }
 
+/// Bytes written to the client's side and not yet taken by the server.
+pub fn unwritten(c: *const Client) usize {
+    return c.out.items.len - c.written;
+}
+
 /// Ready, offering it, and room for another request.
 fn can(c: *const Client, offered: bool) bool {
     return c.state == .ready and offered and c.pending.count() < max_pending;
@@ -3033,107 +3038,116 @@ test "pull diagnostics (#652): every prefix and byte flip of a report reads with
     try testing.expectEqual(max_related, (try pulledOf(a, 1, v)).related.len);
 }
 
+/// The real server tests' rig (#670): `fake_tool lsp` through zui's
+/// `Sources` on Windows, a Linux pipe pair elsewhere, pumped as a frame
+/// would.
+const RealRig = struct {
+    sources: @import("zui").Sources,
+    io: std.Io,
+    clock: i64 = 0,
+
+    fn call(ctx: *anyopaque, argv: []const []const u8, _: ?*Tool) LaunchError!Pipes {
+        const r: *RealRig = @ptrCast(@alignCast(ctx));
+        if (builtin.os.tag == .windows) return pipes.spawnChild(&r.sources, r.io, argv, null, .pipe);
+        return spawnWith(r.io, argv, null, .pipe);
+    }
+
+    fn spawner(r: *RealRig) Launch {
+        return .{ .ctx = r, .call = call };
+    }
+
+    /// One frame's reading and writing.
+    fn round(r: *RealRig, c: *Client, a: std.mem.Allocator, h: *std.ArrayList(Heard)) !void {
+        r.clock += 5;
+        // Windows: zui reads the pipes (and reaps) in its tick.
+        _ = r.sources.tick(r.clock);
+        _ = try r.sources.take(a);
+        c.writable();
+        try c.readable(a, h);
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+
+    /// Ticks until zui has reaped every child (Windows; nothing to wait for elsewhere).
+    fn reaped(r: *RealRig) !void {
+        if (builtin.os.tag != .windows) return;
+        var rounds: usize = 0;
+        while (r.sources.procs.items.len > 0 and rounds < 400) : (rounds += 1) {
+            r.clock += 5;
+            _ = r.sources.tick(r.clock);
+            try testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
+        try testing.expectEqual(0, r.sources.procs.items.len);
+    }
+
+    /// The first diagnostic's message for a `bytes`-long didOpen.
+    fn openAndHear(r: *RealRig, c: *Client, a: std.mem.Allocator, bytes: usize) ![]const u8 {
+        var heard: std.ArrayList(Heard) = .empty;
+        var rounds: usize = 0;
+        while (c.state != .ready and rounds < 2000) : (rounds += 1) try r.round(c, a, &heard);
+        try testing.expectEqual(.ready, c.state);
+        const text = try testing.allocator.alloc(u8, bytes);
+        defer testing.allocator.free(text);
+        @memset(text, 'x');
+        var e = try @import("../Editor.zig").init(testing.allocator, text);
+        defer e.deinit();
+        var doc: Doc = .{ .uri = try testing.allocator.dupe(u8, "file:///p/a"), .language = "zig" };
+        defer doc.deinit(testing.allocator);
+        try c.didOpen(&doc, &e.buffer);
+        rounds = 0;
+        while (rounds < 8000) : (rounds += 1) {
+            try r.round(c, a, &heard);
+            for (heard.items) |h| if (h == .diagnostics) return h.diagnostics.items[0].message;
+        }
+        return error.TestUnexpectedResult;
+    }
+};
+
 test "#670: a real server process (Linux and Windows): ready, a 1 MiB didOpen reaches it whole, its stderr kept; killed, then reaped" {
     if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
-    const zui = @import("zui");
-    const gpa = testing.allocator;
-    var sources = zui.Sources.init(gpa);
-    defer sources.deinit();
-    const Spawned = struct {
-        io: std.Io,
-        sources: *zui.Sources,
-        fn call(ctx: *anyopaque, argv: []const []const u8, _: ?*Tool) LaunchError!Pipes {
-            const sp: *@This() = @ptrCast(@alignCast(ctx));
-            if (builtin.os.tag == .windows) return pipes.spawnChild(sp.sources, sp.io, argv, null, .pipe);
-            return spawnWith(sp.io, argv, null, .pipe);
-        }
-    };
-    var spawned: Spawned = .{ .io = testing.io, .sources = &sources };
-    var c: Client = .init(gpa);
+    var r: RealRig = .{ .sources = .init(testing.allocator), .io = testing.io };
+    defer r.sources.deinit();
+    var c: Client = .init(testing.allocator);
     defer c.deinit();
-    try c.start(.{ .ctx = &spawned, .call = Spawned.call }, &.{ @import("build_options").fake_tool, "lsp" }, "file:///p", null);
-    var arena: std.heap.ArenaAllocator = .init(gpa);
+    try c.start(r.spawner(), &.{ @import("build_options").fake_tool, "lsp" }, "file:///p", null);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    var heard: std.ArrayList(Heard) = .empty;
-    var clock: i64 = 0;
-    const Pump = struct {
-        fn round(cl: *Client, src: *zui.Sources, a: std.mem.Allocator, h: *std.ArrayList(Heard), now: *i64) !void {
-            now.* += 5;
-            // Windows: zui reads the pipes (and reaps) in its tick.
-            _ = src.tick(now.*);
-            _ = try src.take(a);
-            cl.writable();
-            try cl.readable(a, h);
-            try testing.io.sleep(.fromMilliseconds(5), .awake);
-        }
-    };
-    var rounds: usize = 0;
-    while (c.state != .ready and rounds < 2000) : (rounds += 1) try Pump.round(&c, &sources, arena.allocator(), &heard, &clock);
-    try testing.expectEqual(.ready, c.state);
-
-    // Past the 4 KiB a Windows write takes and the pipe holds.
-    const text = try gpa.alloc(u8, 1 << 20);
-    defer gpa.free(text);
-    @memset(text, 'x');
-    var e = try @import("../Editor.zig").init(gpa, text);
-    defer e.deinit();
-    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a"), .language = "zig" };
-    defer doc.deinit(gpa);
-    try c.didOpen(&doc, &e.buffer);
-    const said = said: while (rounds < 8000) : (rounds += 1) {
-        try Pump.round(&c, &sources, arena.allocator(), &heard, &clock);
-        for (heard.items) |h| if (h == .diagnostics) break :said h.diagnostics.items[0].message;
-    } else return error.TestUnexpectedResult;
-    try testing.expectEqualStrings("1048576 bytes", said);
+    // Past the 4 KiB a Windows pipe holds.
+    try testing.expectEqualStrings("1048576 bytes", try r.openAndHear(&c, arena.allocator(), 1 << 20));
     c.readErrors();
     try testing.expectEqualStrings("starting\n", c.errors.items);
-
     c.kill();
     try testing.expectEqual(.dead, c.state);
-    if (builtin.os.tag == .windows) {
-        // Its job ended; zui reaps it without waiting.
-        rounds = 0;
-        while (sources.procs.items.len > 0 and rounds < 400) : (rounds += 1) {
-            clock += 5;
-            _ = sources.tick(clock);
-            try testing.io.sleep(.fromMilliseconds(5), .awake);
-        }
-        try testing.expectEqual(0, sources.procs.items.len);
-    }
+    try r.reaped();
+}
+
+test "#670 review: a real server's 1 MiB message read whole (Linux and Windows)" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: RealRig = .{ .sources = .init(testing.allocator), .io = testing.io };
+    defer r.sources.deinit();
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    try c.start(r.spawner(), &.{ @import("build_options").fake_tool, "lsp", "big" }, "file:///p", null);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const said = try r.openAndHear(&c, arena.allocator(), 10);
+    // The message is cut to its bound; what matters is that the whole
+    // frame came through and was read.
+    try testing.expect(std.mem.startsWith(u8, said, "10 bytesyyy"));
+    c.kill();
+    try r.reaped();
 }
 
 test "#670: shutdown of a server that never goes (Linux and Windows): it waits at most its time, then the server is killed and reaped" {
     if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
-    const zui = @import("zui");
-    const gpa = testing.allocator;
-    var sources = zui.Sources.init(gpa);
-    defer sources.deinit();
-    const Spawned = struct {
-        io: std.Io,
-        sources: *zui.Sources,
-        fn call(ctx: *anyopaque, argv: []const []const u8, _: ?*Tool) LaunchError!Pipes {
-            const sp: *@This() = @ptrCast(@alignCast(ctx));
-            if (builtin.os.tag == .windows) return pipes.spawnChild(sp.sources, sp.io, argv, null, .pipe);
-            return spawnWith(sp.io, argv, null, .pipe);
-        }
-    };
-    var spawned: Spawned = .{ .io = testing.io, .sources = &sources };
-    var c: Client = .init(gpa);
+    var r: RealRig = .{ .sources = .init(testing.allocator), .io = testing.io };
+    defer r.sources.deinit();
+    var c: Client = .init(testing.allocator);
     defer c.deinit();
-    try c.start(.{ .ctx = &spawned, .call = Spawned.call }, &.{ @import("build_options").fake_tool, "hang" }, "file:///p", null);
+    try c.start(r.spawner(), &.{ @import("build_options").fake_tool, "hang" }, "file:///p", null);
     const t0 = std.Io.Clock.awake.now(testing.io);
     c.shutdown(200);
     const took = t0.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
     try testing.expectEqual(.dead, c.state);
     try testing.expect(took < 2000);
-    if (builtin.os.tag == .windows) {
-        var clock: i64 = 0;
-        var rounds: usize = 0;
-        while (sources.procs.items.len > 0 and rounds < 400) : (rounds += 1) {
-            clock += 5;
-            _ = sources.tick(clock);
-            try testing.io.sleep(.fromMilliseconds(5), .awake);
-        }
-        try testing.expectEqual(0, sources.procs.items.len);
-    }
+    try r.reaped();
 }
