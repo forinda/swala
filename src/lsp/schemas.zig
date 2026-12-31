@@ -19,6 +19,7 @@
 // whole; conditional requests when refetching costs.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const recent = @import("../recent.zig");
 
 /// A schema's most bytes, from a file or the web.
@@ -129,7 +130,26 @@ pub fn filePath(buf: *[std.fs.max_path_bytes]u8, uri: []const u8) ?[]const u8 {
     const path = buf[0..n];
     var parts = std.mem.splitScalar(u8, path[1..], '/');
     while (parts.next()) |p| if (std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..")) return null;
-    return path;
+    return localPath(builtin.os.tag, path);
+}
+
+/// A `file:` URI's decoded path (`/a/b`, or `/C:/a/b`) as a path on
+/// `os` (#670): as it is but on Windows, where `/C:/a/b` is `C:\a\b`
+/// and a path without a drive letter (a UNC host's was refused before
+/// this) is null. Rewritten in place.
+pub fn localPath(os: std.Target.Os.Tag, path: []u8) ?[]u8 {
+    if (os != .windows) return path;
+    if (path.len < 3 or path[0] != '/' or !std.ascii.isAlphabetic(path[1]) or path[2] != ':') return null;
+    if (path.len > 3 and path[3] != '/') return null;
+    std.mem.copyForwards(u8, path[0 .. path.len - 1], path[1..]);
+    const out = path[0 .. path.len - 1];
+    if (out.len == 2) {
+        // `C:` alone is the drive's working folder: its root meant.
+        path[2] = '\\';
+        return path[0..3];
+    }
+    std.mem.replaceScalar(u8, out, '/', '\\');
+    return out;
 }
 
 /// A schema file's text, read as `decide` placed it: its real path

@@ -1319,7 +1319,7 @@ fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Cli
     const plan = try arena.alloc(Plan, edit.files.len);
     for (edit.files, plan, 0..) |fe, *p, i| {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path = zui.portal.open_uri.filePath(fe.uri, &buf) orelse return "The edit names a place that isn't a file here; nothing was changed.";
+        const path = uriPath(fe.uri, &buf) orelse return "The edit names a place that isn't a file here; nothing was changed.";
         const was = s.files.find(path);
         const entry: ?*Entry = if (was) |o| for (sv.docs.items) |*e| {
             if (e.doc == &o.doc and e.lsp.mirror != null) break e;
@@ -2564,7 +2564,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
                 return;
             };
             var j: Jump = .{ .path = "", .start = 0, .end = 0, .peek = asked.peek, .preview = if (asked.preview) asked.at else null };
-            const path = zui.portal.open_uri.filePath(uri, &j.buf) orelse {
+            const path = uriPath(uri, &j.buf) orelse {
                 if (!asked.preview) s.notice = .{ .severity = .info, .text = "The definition isn't in a file here." };
                 return;
             };
@@ -2670,7 +2670,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             var places: std.ArrayList(Reference) = .empty;
             for (rv.places) |l| {
                 var buf: [std.fs.max_path_bytes]u8 = undefined;
-                const path = zui.portal.open_uri.filePath(l.uri, &buf) orelse continue;
+                const path = uriPath(l.uri, &buf) orelse continue;
                 var pl: Reference = .{ .path = try a.dupe(u8, path), .range = l.range, .encoding = sv.client.caps.encoding };
                 // The line, from an open file's text as the server has it.
                 for (sv.docs.items) |*e| if (std.mem.eql(u8, e.doc.target, path)) if (e.lsp.mirror) |*m| {
@@ -2803,7 +2803,7 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
             var n: usize = 0;
             for (sy.list) |y| {
                 var buf: [std.fs.max_path_bytes]u8 = undefined;
-                const path = if (y.uri.len > 0) zui.portal.open_uri.filePath(y.uri, &buf) orelse continue else asked.doc.target;
+                const path = if (y.uri.len > 0) uriPath(y.uri, &buf) orelse continue else asked.doc.target;
                 const p_ = try a.dupe(u8, path);
                 list[n] = .{
                     .name = try a.dupe(u8, y.name),
@@ -2917,9 +2917,9 @@ fn apply(s: *Servers, sv: *Server, f: *zui.Ui.Frame, h: Client.Heard) error{OutO
 /// A publish: the document's decorations of this server replaced.
 fn diagnose(sv: *Server, arena: std.mem.Allocator, uri: []const u8, version: ?i64, items: []const Client.Diagnostic) error{OutOfMemory}!void {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = zui.portal.open_uri.filePath(uri, &buf);
+    const path = uriPath(uri, &buf);
     const e = for (sv.docs.items) |*e| {
-        if (std.mem.eql(u8, e.lsp.uri, uri) or (path != null and std.mem.eql(u8, path.?, e.doc.target))) break e;
+        if (std.mem.eql(u8, e.lsp.uri, uri) or (path != null and samePath(path.?, e.doc.target))) break e;
     } else return; // not open: dropped
     const m = &(e.lsp.mirror orelse return);
     // For text the server had before the last change sent: dropped; the
@@ -3114,6 +3114,30 @@ fn patternHits(pattern: []const u8, base: []const u8) bool {
 /// `path` (relative ones from the folder `root`) as a `file://` URI,
 /// percent-encoded but for RFC 3986's unreserved characters and `/`.
 pub fn fileUri(gpa: std.mem.Allocator, root: []const u8, path: []const u8) error{OutOfMemory}![]u8 {
+    return fileUriFor(gpa, builtin.os.tag, root, path);
+}
+
+/// `fileUri` as on `os` (#670): on Windows `C:\a b\x.zig` is
+/// `file:///C:/a%20b/x.zig` (RFC 8089's form), `\\host\share\x`
+/// `file://host/share/x`.
+pub fn fileUriFor(gpa: std.mem.Allocator, os: std.Target.Os.Tag, root: []const u8, path: []const u8) error{OutOfMemory}![]u8 {
+    if (os == .windows) {
+        const whole = if (std.fs.path.isAbsoluteWindows(path)) try gpa.dupe(u8, path) else try std.mem.concat(gpa, u8, &.{ root, if (root.len > 0 and root[root.len - 1] != '\\') "\\" else "", path });
+        defer gpa.free(whole);
+        std.mem.replaceScalar(u8, whole, '\\', '/');
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        var rest: []const u8 = whole;
+        if (std.mem.startsWith(u8, whole, "//")) {
+            try out.appendSlice(gpa, "file:");
+        } else if (whole.len >= 2 and std.ascii.isAlphabetic(whole[0]) and whole[1] == ':') {
+            try out.appendSlice(gpa, "file:///");
+            try out.appendSlice(gpa, whole[0..2]);
+            rest = whole[2..];
+        } else try out.appendSlice(gpa, "file://");
+        try zui.portal.application.encodePath(gpa, &out, rest);
+        return out.toOwnedSlice(gpa);
+    }
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try out.appendSlice(gpa, "file://");
@@ -3123,6 +3147,25 @@ pub fn fileUri(gpa: std.mem.Allocator, root: []const u8, path: []const u8) error
         try zui.portal.application.encodePath(gpa, &out, part);
     }
     return out.toOwnedSlice(gpa);
+}
+
+/// A `file:` URI's path here (`zui.portal.open_uri.filePath`, then on
+/// Windows its drive letter's form, `schemas.localPath`); null for
+/// another host, a path that isn't absolute here.
+pub fn uriPath(uri: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
+    return uriPathFor(builtin.os.tag, uri, buf);
+}
+
+pub fn uriPathFor(os: std.Target.Os.Tag, uri: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
+    const p = zui.portal.open_uri.filePath(uri, buf) orelse return null;
+    return schemas.localPath(os, buf[0..p.len]);
+}
+
+/// Two paths of one file as servers and swala name it: on Windows a
+/// drive letter and names in any case.
+// ponytail: ASCII case only, as NTFS folds more.
+fn samePath(a: []const u8, b: []const u8) bool {
+    return if (builtin.os.tag == .windows) std.ascii.eqlIgnoreCase(a, b) else std.mem.eql(u8, a, b);
 }
 
 /// The real launch: `Client.spawn` with `io`, in the environment
@@ -5880,4 +5923,32 @@ test "untrusted settings (#633 review): a ${download.<name>} or ${storage} left 
         try r.frame(0);
         try testing.expectEqual(0, r.f.launches);
     }
+}
+
+test "#670: Windows file URIs: a drive letter's path and back, spaces encoded, a UNC host's refused coming back, either case of the drive" {
+    const gpa = testing.allocator;
+    const cases = [_]struct { root: []const u8, path: []const u8, uri: []const u8 }{
+        .{ .root = "", .path = "C:\\Users\\a b\\x.zig", .uri = "file:///C:/Users/a%20b/x.zig" },
+        .{ .root = "C:\\p", .path = "src\\m.zig", .uri = "file:///C:/p/src/m.zig" },
+        .{ .root = "C:\\p\\", .path = "m.zig", .uri = "file:///C:/p/m.zig" },
+        .{ .root = "", .path = "\\\\host\\share\\x", .uri = "file://host/share/x" },
+    };
+    for (cases) |c| {
+        const uri = try fileUriFor(gpa, .windows, c.root, c.path);
+        defer gpa.free(uri);
+        try testing.expectEqualStrings(c.uri, uri);
+    }
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqualStrings("C:\\Users\\a b\\x.zig", uriPathFor(.windows, "file:///C:/Users/a%20b/x.zig", &buf).?);
+    // VS Code's form: the drive lower case, its colon encoded.
+    try testing.expectEqualStrings("c:\\p\\m.zig", uriPathFor(.windows, "file:///c%3A/p/m.zig", &buf).?);
+    try testing.expectEqualStrings("C:\\", uriPathFor(.windows, "file:///C:", &buf).?);
+    try testing.expectEqual(null, uriPathFor(.windows, "file://host/share/x", &buf));
+    try testing.expectEqual(null, uriPathFor(.windows, "file:///usr/x", &buf));
+    try testing.expectEqual(null, uriPathFor(.windows, "file:///C:x", &buf));
+    // Elsewhere as it was.
+    try testing.expectEqualStrings("/usr/x", uriPathFor(.linux, "file:///usr/x", &buf).?);
+    const linux_uri = try fileUriFor(gpa, .linux, "/p", "a b.zig");
+    defer gpa.free(linux_uri);
+    try testing.expectEqualStrings("file:///p/a%20b.zig", linux_uri);
 }
