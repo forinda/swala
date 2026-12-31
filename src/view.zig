@@ -1883,6 +1883,7 @@ pub const View = struct {
 
     pub fn build(v: *View, f: *zui.Ui.Frame) !void {
         defer @import("view/image_view.zig").afterBuild(v, f);
+        if (v.video_fullscreen and try @import("view/image_view.zig").buildFullscreen(v, f)) return;
         // The file shown may have changed by any path (a tab closed, a
         // link followed): the preview only for its own file (#394).
         v.syncPreview();

@@ -306,6 +306,63 @@ test "video player (#655 review): fullscreen asked by F is left by Escape, and b
     try std.testing.expect(!h.view.video_fullscreen);
 }
 
+test "video player (#655 follow-up): fullscreen lays the player over the whole window, its picture centred in its aspect; Escape puts it back in its tab" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "clip.webm");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const label = "Video: clip.webm, 64 by 48 pixels";
+    h.view.focus_text_now = true;
+    try h.frame();
+    try h.frame();
+    const in_tab = harness.nodeOf(&h.ui, .image, label).?.bounds;
+    try std.testing.expect(in_tab.y > 0);
+    h.key(.f, .{});
+    try h.frame();
+    try h.frame();
+    const full = harness.nodeOf(&h.ui, .image, label).?.bounds;
+    try std.testing.expectEqual(@as(f32, 0), full.x);
+    try std.testing.expectEqual(@as(f32, 0), full.y);
+    try std.testing.expectEqual(@as(f32, 800), full.w);
+    try std.testing.expectEqual(@as(f32, 600), full.h);
+    // Nothing of the window's chrome drawn under it: no tab strip.
+    try std.testing.expect(nodeWith(&h.ui, .tab, "clip.webm") == null);
+    // Still the player's keys: Space plays.
+    h.key(.space, .{});
+    try h.frame();
+    try std.testing.expect(iv.pageOf(&h.view).?.player.?.playing());
+    h.key(.escape, .{});
+    try h.frame();
+    try h.frame();
+    try std.testing.expect(!h.view.video_fullscreen);
+    try std.testing.expect(harness.nodeOf(&h.ui, .image, label).?.bounds.y > 0);
+}
+
+test "video player (#655 follow-up): a playing video pauses once its page isn't shown" {
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &buf, "clip.webm");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    h.view.focus_text_now = true;
+    try h.frame();
+    try h.frame();
+    h.key(.space, .{});
+    try h.frame();
+    const page = iv.pageOf(&h.view).?;
+    try std.testing.expect(page.player.?.playing());
+    try h.view.showOpen(try p.files.?.open(try std.fmt.bufPrint(&buf, "{s}/a.txt", .{h.view.project.root})));
+    try h.frame();
+    try std.testing.expect(!page.player.?.playing());
+}
+
 test "video player (#655): video_info refused on an image" {
     var h: Harness = undefined;
     try h.init("");
