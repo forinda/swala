@@ -546,6 +546,10 @@ pub fn main(init: std.process.Init) !u8 {
     var schema_cache_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (startup.cacheDir(&schema_cache_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |c|
         servers.schema_cache = std.fmt.bufPrint(schema_cache_buf[c.len..], "{s}/schemas", .{c}) catch null;
+    // #633: `${storage}`, a plugin server's own folder per project.
+    var storage_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (@import("syntax/crash.zig").stateDir(&storage_buf, env.get("XDG_STATE_HOME"), env.get("HOME"))) |st|
+        servers.storage = std.fmt.bufPrint(storage_buf[st.len..], "{s}/storage", .{st}) catch null;
     var share_arena: std.heap.ArenaAllocator = .init(gpa);
     defer share_arena.deinit();
     {
@@ -1253,6 +1257,7 @@ const App = struct {
             error.NotSaved => "not saved (see swala's log)",
             error.Untitled => "untitled: not saved; swala's window asks where to save it",
             error.NotAnImage => "the file shown isn't an image (an SVG, for image_toggle_text)",
+            error.NotAVideo => "the file shown isn't a video",
             error.NotStarted => "the search or replace couldn't run (see swala's log)",
             error.Busy => "the search is still running (project_results says when it's done)",
             error.Conflict => "someone else changed that text since; skipped",

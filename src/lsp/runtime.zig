@@ -162,7 +162,6 @@ fn jre(comptime system: []const u8, comptime hex: *const [64]u8, size: u64) down
         // Within its one top folder (`jdk-<version>-jre/`), as unpacked.
         .program = "bin/java",
         .whole = true,
-        .skip_links = true,
     };
 }
 
@@ -224,7 +223,7 @@ test "runtime (#604): the pinned Temurin JRE: unpacked whole, its links passed o
     const g = java().?;
     try testing.expect(std.mem.startsWith(u8, g.url, "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_"));
     try testing.expect(std.mem.indexOf(u8, g.url, "_linux_hotspot_") != null);
-    try testing.expect(g.whole and g.skip_links);
+    try testing.expect(g.whole);
     try testing.expectEqual(.tar_gz, g.format);
     try testing.expectEqualStrings("bin/java", g.program);
     download.libc = .musl;
