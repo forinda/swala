@@ -139,6 +139,7 @@ const win = struct {
     const read_control = 0x00020000;
     const write_dac = 0x00040000;
     const read_attributes = 0x80;
+    const list_directory = 0x1;
     const open_reparse_point = 0x00200000;
     const backup_semantics = 0x02000000;
     const file_object = 1; // SE_FILE_OBJECT
@@ -229,7 +230,9 @@ const win = struct {
         const n = std.unicode.wtf8ToWtf16Le(&wide, dir) catch return null;
         if (n >= wide.len) return null;
         wide[n] = 0;
-        const h = CreateFileW(&wide, read_control | read_attributes, 3, null, 3, open_reparse_point | backup_semantics, null);
+        // FILE_LIST_DIRECTORY too: the sharing is checked only against
+        // handles with a data right, so without it a rename goes through.
+        const h = CreateFileW(&wide, read_control | read_attributes | list_directory, 3, null, 3, open_reparse_point | backup_semantics, null);
         if (h == w.INVALID_HANDLE_VALUE) return null;
         var keep = false;
         defer if (!keep) w.CloseHandle(h);
@@ -1045,7 +1048,18 @@ test "remote on Windows (#673 review): an elevated swala doesn't serve; nor in a
     var child = try std.process.spawn(testing.io, .{ .argv = &.{ "icacls", try std.fmt.bufPrint(&grant_buf, "{s}", .{open_dir}), "/grant", "*S-1-1-0:(F)" }, .stdout = .ignore, .stderr = .ignore });
     _ = try child.wait(testing.io);
     try testing.expect(win.holdPrivate(open_dir) == null);
-    std.os.windows.CloseHandle(win.holdPrivate(d.path) orelse return error.TestUnexpectedResult);
+    // Held, it can't be renamed away (and something else put in its
+    // place) until the socket is private (#673 review).
+    {
+        const held = win.holdPrivate(d.path) orelse return error.TestUnexpectedResult;
+        defer std.os.windows.CloseHandle(held);
+        var moved_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const moved = try std.fmt.bufPrint(&moved_buf, "{s}-moved", .{d.path});
+        if (Io.Dir.cwd().rename(d.path, Io.Dir.cwd(), moved, testing.io)) |_| {
+            Io.Dir.cwd().rename(moved, Io.Dir.cwd(), d.path, testing.io) catch {};
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
     // Everyone given what's made inside (inherit-only, objects): the
     // socket would be theirs too (#673 review).
     const inherit_dir = try std.fmt.bufPrint(&inherit_buf, "{s}\\inherit", .{d.path});
