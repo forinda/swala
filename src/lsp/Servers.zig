@@ -1386,8 +1386,8 @@ fn applyEditSaving(s: *Servers, sv: *Server, arena: std.mem.Allocator, edit: Cli
 
 /// Whether `path` (absolute) is inside the folder `root`.
 fn under(root: []const u8, path: []const u8) bool {
-    if (!std.mem.startsWith(u8, path, root)) return false;
-    return path.len > root.len and (path[root.len] == '/' or std.mem.endsWith(u8, root, "/"));
+    // Either separator on Windows (#670).
+    return recent.inside(root, path);
 }
 
 /// A notice's text made in `notice_buf`.
@@ -5100,6 +5100,7 @@ test "java runtime (#604 review): its copy not downloaded yet, a program of its 
 }
 
 test "java runtime (#604): JAVA_HOME's Java first when new enough, then PATH's; a relative JAVA_HOME ignored" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // its fake Java is a shell script
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;

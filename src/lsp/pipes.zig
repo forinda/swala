@@ -18,14 +18,6 @@ const Sources = zui.Sources;
 pub const ReadError = error{ WouldBlock, Failed };
 pub const WriteError = error{ WouldBlock, Broken, Failed };
 
-/// Windows: the most written to a child's stdin a call. Its pipe is
-/// nonblocking (`PIPE_NOWAIT`) on a 4096-byte quota, and a write past
-/// the quota can go nowhere at all.
-// ponytail: about 256 KB/s into a server, as zui hears stdin writable
-// again only `Sources.stdin_retry_ms` later; forinda/z-ui#1111's
-// overlapped writes lift it.
-pub const child_chunk = 4096;
-
 /// A child of zui's `Sources`, and which of its streams an end is
 /// (null: its stdin).
 pub const Child = struct { sources: *Sources, process: Sources.Process, stream: ?Sources.Stream };
@@ -94,7 +86,12 @@ pub const End = union(enum) {
                     else => return error.Failed,
                 }
             },
-            .child => |c| return c.sources.write(c.process, bytes[0..@min(bytes.len, child_chunk)]) catch |err| switch (err) {
+            // A full pipe (`PIPE_NOWAIT`) takes what fits.
+            // ponytail: a child's stdin is heard writable again only
+            // `Sources.stdin_retry_ms` after it was full, so a server
+            // takes 1 MiB in about 3 s; forinda/z-ui#1111's overlapped
+            // writes lift it.
+            .child => |c| return c.sources.write(c.process, bytes) catch |err| switch (err) {
                 error.WouldBlock => error.WouldBlock,
                 error.BrokenPipe, error.NoPipe => error.Broken,
                 error.WriteFailed => error.Failed,

@@ -3032,3 +3032,72 @@ test "pull diagnostics (#652): every prefix and byte flip of a report reads with
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, many.items, .{});
     try testing.expectEqual(max_related, (try pulledOf(a, 1, v)).related.len);
 }
+
+test "#670: a real server process (Linux and Windows): ready, a 1 MiB didOpen reaches it whole, its stderr kept; killed, then reaped" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
+    const zui = @import("zui");
+    const gpa = testing.allocator;
+    var sources = zui.Sources.init(gpa);
+    defer sources.deinit();
+    const Spawned = struct {
+        io: std.Io,
+        sources: *zui.Sources,
+        fn call(ctx: *anyopaque, argv: []const []const u8, _: ?*Tool) LaunchError!Pipes {
+            const sp: *@This() = @ptrCast(@alignCast(ctx));
+            if (builtin.os.tag == .windows) return pipes.spawnChild(sp.sources, sp.io, argv, null, .pipe);
+            return spawnWith(sp.io, argv, null, .pipe);
+        }
+    };
+    var spawned: Spawned = .{ .io = testing.io, .sources = &sources };
+    var c: Client = .init(gpa);
+    defer c.deinit();
+    try c.start(.{ .ctx = &spawned, .call = Spawned.call }, &.{ @import("build_options").fake_tool, "lsp" }, "file:///p", null);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var heard: std.ArrayList(Heard) = .empty;
+    var clock: i64 = 0;
+    const Pump = struct {
+        fn round(cl: *Client, src: *zui.Sources, a: std.mem.Allocator, h: *std.ArrayList(Heard), now: *i64) !void {
+            now.* += 5;
+            // Windows: zui reads the pipes (and reaps) in its tick.
+            _ = src.tick(now.*);
+            _ = try src.take(a);
+            cl.writable();
+            try cl.readable(a, h);
+            try testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
+    };
+    var rounds: usize = 0;
+    while (c.state != .ready and rounds < 2000) : (rounds += 1) try Pump.round(&c, &sources, arena.allocator(), &heard, &clock);
+    try testing.expectEqual(.ready, c.state);
+
+    // Past the 4 KiB a Windows write takes and the pipe holds.
+    const text = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(text);
+    @memset(text, 'x');
+    var e = try @import("../Editor.zig").init(gpa, text);
+    defer e.deinit();
+    var doc: Doc = .{ .uri = try gpa.dupe(u8, "file:///p/a"), .language = "zig" };
+    defer doc.deinit(gpa);
+    try c.didOpen(&doc, &e.buffer);
+    const said = said: while (rounds < 8000) : (rounds += 1) {
+        try Pump.round(&c, &sources, arena.allocator(), &heard, &clock);
+        for (heard.items) |h| if (h == .diagnostics) break :said h.diagnostics.items[0].message;
+    } else return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("1048576 bytes", said);
+    c.readErrors();
+    try testing.expectEqualStrings("starting\n", c.errors.items);
+
+    c.kill();
+    try testing.expectEqual(.dead, c.state);
+    if (builtin.os.tag == .windows) {
+        // Its job ended; zui reaps it without waiting.
+        rounds = 0;
+        while (sources.procs.items.len > 0 and rounds < 400) : (rounds += 1) {
+            clock += 5;
+            _ = sources.tick(clock);
+            try testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
+        try testing.expectEqual(0, sources.procs.items.len);
+    }
+}
