@@ -52,4 +52,4 @@ Ctrl+F searches the scrollback and the screen. Enter goes to older matches, Shif
 
 ## Look and screen readers
 
-The terminal uses the editor's font and the theme's terminal colors (see [themes](themes.md)). Screen readers read it as a document, a line per row. New output is announced politely; what you type isn't read back.
+The terminal uses the editor's font and the theme's terminal colors (see [themes](themes.md)). On Linux, screen readers read it as a document, a line per row (Windows has no screen reader support yet). New output is announced politely; what you type isn't read back.

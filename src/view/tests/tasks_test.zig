@@ -303,6 +303,8 @@ test "tasks (#684 review): running out of memory while a shell task's command is
         const was = r.h.view.editor.gpa;
         r.h.view.editor.gpa = failing.allocator();
         const got = tasks_view.runTask(&r.h.view, t, null);
+        // Let go of while `failing` (its arena's allocator) lives.
+        if (r.h.view.runs) |s| tasks_view.drop(&r.h.view, s);
         r.h.view.editor.gpa = was;
         got catch |e| try std.testing.expectEqual(error.OutOfMemory, e);
         if (!failing.has_induced_failure) break;
