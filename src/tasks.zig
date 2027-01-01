@@ -156,9 +156,10 @@ pub fn read(arena: std.mem.Allocator, io: Io, root: []const u8) error{OutOfMemor
 /// The detectors' file names, and the source each gives.
 pub const detected_files = [_]struct { name: []const u8, source: Source }{
     .{ .name = "package.json", .source = .npm },
-    .{ .name = "Makefile", .source = .make },
-    .{ .name = "makefile", .source = .make },
+    // GNU make's order: the first there is the one it reads.
     .{ .name = "GNUmakefile", .source = .make },
+    .{ .name = "makefile", .source = .make },
+    .{ .name = "Makefile", .source = .make },
     .{ .name = "justfile", .source = .just },
     .{ .name = "Justfile", .source = .just },
     .{ .name = "build.zig", .source = .zig },
@@ -460,4 +461,18 @@ test "problems from a task's output (#574): the lines naming a file (relative to
     try testing.expect(try patternOk(a, pattern));
     try testing.expect(!try patternOk(a, "^(?<line>\\d+)"));
     try testing.expect(!try patternOk(a, "("));
+}
+
+test "detect (#686 review): one make file, the one GNU make reads: GNUmakefile over Makefile" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "GNUmakefile", .data = "gnu:\n\techo g\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "Makefile", .data = "plain:\n\techo p\n" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const got = try detect(arena.allocator(), testing.io, root);
+    try testing.expectEqual(1, got.len);
+    try testing.expectEqualStrings("make: gnu", got[0].label);
 }

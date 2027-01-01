@@ -152,9 +152,10 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     switch (t.kind) {
         .shell => {
             shell = run_file.appendShellWords(a, shell, args, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
-            const sh = (try run_file.shellArgv(a, fs.io, &map, shell.text)) orelse return fail(v, &arena, error.Unsupported, said, t.label, "cmd.exe isn't in the system folder");
+            const sh = (try run_file.shellArgv(a, fs.io, &map, shell)) orelse return fail(v, &arena, error.Unsupported, said, t.label, "cmd.exe isn't in the system folder");
             program = sh.path;
             argv = sh.args;
+            shell.env = sh.env;
         },
         .process => {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
