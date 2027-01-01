@@ -74,7 +74,7 @@ pub fn childMain(gpa: std.mem.Allocator, io: std.Io, lib: []const u8, symbol: []
     // As `languages.Library.get`: a build whose loader can't run a
     // library's relocations (static musl) never loads one, here too.
     if (comptime !@import("languages.zig").Library.loads_grammars) return refuse(&err.interface, "there are no grammar plugins in this build", .{});
-    var dl = std.DynLib.open(lib) catch |e| return refuse(&err.interface, "it can't be loaded ({t})", .{e});
+    var dl = @import("dynlib.zig").Lib.open(lib) catch |e| return refuse(&err.interface, "it can't be loaded ({t})", .{e});
     defer dl.close();
     var name_buf: [256]u8 = undefined;
     if (symbol.len >= name_buf.len) return refuse(&err.interface, "its symbol is too long", .{});
@@ -112,6 +112,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbo
 /// `run`, `keepable` false when the answer says nothing of the grammar
 /// (#379 review): swala couldn't run or wait for the probe.
 fn runKept(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbol: []const u8, highlights: []const u8, injections: []const u8, why: *[max_why]u8, keepable: *bool) Verdict {
+    if (builtin.os.tag == .windows) return runJob(gpa, io, p, lib, symbol, highlights, injections, why, keepable);
     if (builtin.os.tag != .linux) return .works;
     keepable.* = false;
     const linux = std.os.linux;
@@ -138,7 +139,6 @@ fn runKept(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbo
         to.writeStreamingAll(io, injections) catch {};
         to.close(io);
     }
-    _ = gpa;
     var said: usize = 0;
     var status: i32 = 0;
     var waited: u32 = 0;
@@ -173,6 +173,41 @@ fn runKept(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbo
     if (code == 0) return .works;
     if (code == 2) return .{ .refused = oneLine(why[0..said]) };
     return refused(why, "the probe ended with {d}", .{code});
+}
+
+/// `runKept` on Windows (#672): the child through `format.Job`, which
+/// reads its stderr, ends it past the deadline (a job object, with
+/// whatever it started) and keeps its whole exit status. An exception's
+/// status (0xC0000000 and up: an access violation is 0xC0000005) is a
+/// crash, as is 3, what Zig's own handler aborts with after printing a
+/// fault.
+fn runJob(gpa: std.mem.Allocator, io: std.Io, p: Prober, lib: []const u8, symbol: []const u8, highlights: []const u8, injections: []const u8, why: *[max_why]u8, keepable: *bool) Verdict {
+    keepable.* = false;
+    var argv_buf: [8][]const u8 = undefined;
+    if (p.argv.len + 2 > argv_buf.len) return refused(why, "too many arguments", .{});
+    @memcpy(argv_buf[0..p.argv.len], p.argv);
+    argv_buf[p.argv.len] = lib;
+    argv_buf[p.argv.len + 1] = symbol;
+    const queries = std.mem.concat(gpa, u8, &.{ highlights, &.{0}, injections }) catch return refused(why, "out of memory", .{});
+    defer gpa.free(queries);
+    const format = @import("../format.zig");
+    const job = format.Job.start(gpa, io, argv_buf[0 .. p.argv.len + 2], null, queries, null, .{ .any_exit = true, .timeout_ms = p.timeout_ms }) catch |e| return refused(why, "the probe couldn't run ({t})", .{e});
+    defer job.deinit();
+    while (!job.done()) io.sleep(.fromMilliseconds(5), .awake) catch {};
+    if (job.timed_out) {
+        keepable.* = true;
+        return .timed_out;
+    }
+    const status = job.status orelse return refused(why, "{s}", .{oneLine(job.outcome.failed)});
+    keepable.* = true;
+    if (status >= 0xC0000000 or status == 3) return .{ .crashed = status };
+    if (status == 0) return .works;
+    if (status == 2) {
+        const n = @min(job.errors.len, why.len);
+        @memcpy(why[0..n], job.errors[0..n]);
+        return .{ .refused = oneLine(why[0..n]) };
+    }
+    return refused(why, "the probe ended with {d}", .{status});
 }
 
 /// What `fd` has now: into `why` past `said` while it has room, the rest
@@ -320,7 +355,7 @@ fn probeHost() Prober {
 }
 
 fn supported() bool {
-    return builtin.os.tag == .linux and @import("languages.zig").Library.loads_grammars;
+    return (builtin.os.tag == .linux or builtin.os.tag == .windows) and @import("languages.zig").Library.loads_grammars;
 }
 
 test "probe (#362): a grammar that works; one too old, one whose queries don't compile: refused, why said" {
@@ -344,8 +379,13 @@ test "probe (#362): a grammar that faults: the child dies, swala doesn't; one th
     const fault = run(testing.allocator, testing.io, probeHost(), build_options.test_grammar_faults, "tree_sitter_fault", "", "", &why);
     // Killed by a signal: SIGSEGV, or SIGABRT where Zig's own handler
     // catches the fault, writes its trace and aborts.
+    // On Windows (#672) an access violation's status, or 3 from Zig's
+    // handler.
     try testing.expect(fault == .crashed);
-    try testing.expect(fault.crashed == @backingInt(std.os.linux.SIG.SEGV) or fault.crashed == @backingInt(std.os.linux.SIG.ABRT));
+    if (builtin.os.tag == .windows)
+        try testing.expect(fault.crashed == 0xC0000005 or fault.crashed == 3)
+    else
+        try testing.expect(fault.crashed == @backingInt(std.os.linux.SIG.SEGV) or fault.crashed == @backingInt(std.os.linux.SIG.ABRT));
     var p = probeHost();
     p.timeout_ms = 300;
     try testing.expectEqual(.timed_out, std.meta.activeTag(run(testing.allocator, testing.io, p, build_options.test_grammar_faults, "tree_sitter_hang", "", "", &why)));
@@ -375,7 +415,7 @@ test "probe (#362): answers kept per library; not probed again until it changes;
     try testing.expectEqual(.works, std.meta.activeTag(check(a, testing.io, gone, lib, "tree_sitter_testgrammar", ts.highlights_json, "", &why)));
     // Changed (another size): probed again.
     {
-        const f = try std.Io.Dir.cwd().openFile(testing.io, lib, .{ .mode = .write_only });
+        const f = try std.Io.Dir.cwd().openFile(testing.io, lib, .{ .mode = .read_write });
         defer f.close(testing.io);
         try f.writePositionalAll(testing.io, "x", (try f.stat(testing.io)).size);
     }
