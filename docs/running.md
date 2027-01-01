@@ -26,8 +26,11 @@ Good to know:
 - An untitled file runs through a copy. Its language comes from its `#!` line or modeline.
 - Each language gets one REPL terminal, started the first time you send to it.
 - If the program isn't installed, swala says so.
-- On Windows, a file name holding `&`, `%` or `^` stays a name. A value holding `"` can't be quoted for cmd.exe, so
-  swala refuses to run it. A runner's program can't be a `.cmd` or `.bat` file.
+- On Windows, a file name holding `&`, `%` or `^` stays a name when cmd.exe reads the command. A value holding `"`
+  can't be quoted for cmd.exe, so swala refuses to run it. A command that makes cmd.exe read its words again (`call`,
+  a batch file that uses `%1` unquoted) can still split them: give a value straight to the program.
+- On Windows, a Run File command may start a `.cmd` or `.bat` file (it goes through cmd.exe). An entry point's
+  runner and a process task start their program directly, so theirs can't be one.
 
 ### Run and Debug an entry point
 

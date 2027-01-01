@@ -792,12 +792,23 @@ pub fn main(init: std.process.Init) !u8 {
     // git's editor for a rebase started here (#430): this swala, reached
     // through the socket it serves; a path a shell can't take quoted, none.
     var editor_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    var sock_abs_buf: [2 * std.fs.max_path_bytes]u8 = undefined;
     if (server != null) {
         var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
         if (std.process.executablePath(io, &exe_buf)) |n| {
             if (std.mem.indexOfScalar(u8, exe_buf[0..n], '\'') == null) if (std.fmt.bufPrint(&editor_buf, "'{s}' --wait", .{exe_buf[0..n]})) |cmd| {
-                app.view.git_editor = cmd;
-                app.view.remote_socket = remote.socketPathIn(&remote_buf, env).?;
+                // Absolute: git runs the editor in the repository's folder,
+                // not this one (#684 review).
+                const sock = remote.socketPathIn(&remote_buf, env).?;
+                if (std.fs.path.isAbsolute(sock)) {
+                    app.view.git_editor = cmd;
+                    app.view.remote_socket = sock;
+                } else if (std.Io.Dir.cwd().realPathFile(io, ".", &sock_abs_buf)) |cwd_len| {
+                    if (std.fmt.bufPrint(sock_abs_buf[cwd_len..], "{c}{s}", .{ std.fs.path.sep, sock })) |tail| {
+                        app.view.git_editor = cmd;
+                        app.view.remote_socket = sock_abs_buf[0 .. cwd_len + tail.len];
+                    } else |_| {}
+                } else |_| {}
             } else |_| {};
         } else |e| std.log.info("rebase: swala's own path unknown ({t}): no rebase from here", .{e});
     }

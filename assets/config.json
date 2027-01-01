@@ -182,7 +182,7 @@
     "zig": { "run": "zig run ${file}" },
     "c": { "run": "cd ${fileDirname} && cc ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && gcc ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
     "cpp": { "run": "cd ${fileDirname} && c++ ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && g++ ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
-    "rust": { "run": "cd ${fileDirname} && rustc ${fileBasename} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && rustc ${fileBasename} && \".\\${fileBasenameNoExtension}.exe\"" } },
+    "rust": { "run": "cd ${fileDirname} && rustc --crate-name main ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && rustc --crate-name main ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
     "go": { "run": "go run ${file}" },
     "java": { "run": "java ${file}", "repl": "jshell" },
     "ruby": { "run": "ruby ${file}", "repl": "irb" },

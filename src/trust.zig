@@ -42,10 +42,10 @@ pub const Trust = struct {
         // A path with `.` or `..` parts isn't where its text says: not
         // trusted by its text (callers pass real paths).
         if (std.fs.path.isAbsolute(folder) and !normal(folder)) return false;
-        const f = std.mem.trimEnd(u8, folder, "/");
+        const f = std.mem.trimEnd(u8, folder, seps);
         for (t.folders.items) |p| {
             if (std.mem.eql(u8, p, "/")) return true;
-            if (std.mem.startsWith(u8, f, p) and (f.len == p.len or f[p.len] == '/')) return true;
+            if (std.mem.startsWith(u8, f, p) and (f.len == p.len or std.mem.indexOfScalar(u8, seps, f[p.len]) != null)) return true;
         }
         return false;
     }
@@ -53,7 +53,7 @@ pub const Trust = struct {
     /// Trusts `folder` (absolute, one line) or takes it out: only its own
     /// line, not a folder it's in.
     pub fn set(t: *Trust, gpa: std.mem.Allocator, folder: []const u8, trusted: bool) error{OutOfMemory}!void {
-        const f = if (folder.len > 1) std.mem.trimEnd(u8, folder, "/") else folder;
+        const f = if (folder.len > 1) std.mem.trimEnd(u8, folder, seps) else folder;
         if (!usable(f)) return;
         for (t.folders.items, 0..) |p, i| if (std.mem.eql(u8, p, f)) {
             if (trusted) return;
@@ -112,8 +112,11 @@ pub const Trust = struct {
 
 /// An absolute path on one line that fits.
 /// No `.` or `..` part.
+/// A path's separators: `\\` too on Windows (#684 review).
+const seps = if (@import("builtin").os.tag == .windows) "/\\" else "/";
+
 fn normal(path: []const u8) bool {
-    var parts = std.mem.splitScalar(u8, path, '/');
+    var parts = std.mem.splitAny(u8, path, seps);
     while (parts.next()) |p| if (std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..")) return false;
     return true;
 }
@@ -171,4 +174,16 @@ test "trust: past max the oldest goes" {
     for (0..max + 1) |i| try t.set(testing.allocator, try std.fmt.bufPrint(&buf, "/f{d}", .{i}), true);
     try testing.expectEqual(max, t.folders.items.len);
     try testing.expect(!t.trusts("/f0") and t.trusts("/f256"));
+}
+
+test "trust (#684 review): on Windows a folder trusted trusts those inside it by `\\` too" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var t: Trust = .{};
+    defer t.deinit(testing.allocator);
+    try t.set(testing.allocator, "C:\\work\\", true);
+    try testing.expect(t.trusts("C:\\work"));
+    try testing.expect(t.trusts("C:\\work\\src"));
+    try testing.expect(t.trusts("C:\\work/src"));
+    try testing.expect(!t.trusts("C:\\workshop"));
+    try testing.expect(!t.trusts("C:\\work\\..\\other"));
 }

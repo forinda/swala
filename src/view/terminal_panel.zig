@@ -91,6 +91,8 @@ pub const Term = struct {
     input: std.ArrayList(u8) = .empty,
     /// Its fd is watched in zui's `Sources` (the window wakes on output).
     watched: bool = false,
+    /// Its watch's failure said (#684 review): once.
+    watch_said: bool = false,
     /// It ended and said so.
     ended: bool = false,
     /// Its pty is closed (the shell's side gone).
@@ -831,9 +833,15 @@ pub const Terminals = struct {
             // end then waits on `settling`'s redraws, not the watch).
             const live = if (on_windows) !t.ended and !t.pty.settling() else !t.closed;
             if (!t.watched and live) if (f.sources) |s| {
-                // Tried once: past zui's watches it's heard at the next wake.
-                s.watchFd(t.pty.waitable(), .{ .readable = true }) catch |e| log.warn("terminal {d}: output not watched: {t}", .{ t.number, e });
-                t.watched = true;
+                // Watched once it takes; until then tried each frame and
+                // the window woken to look (#684 review), said once.
+                if (s.watchFd(t.pty.waitable(), .{ .readable = true })) {
+                    t.watched = true;
+                } else |e| {
+                    if (!t.watch_said) log.warn("terminal {d}: output not watched: {t}", .{ t.number, e });
+                    t.watch_said = true;
+                    f.redrawIn(50);
+                }
             };
             if (on_windows and t.watched and !live) {
                 if (f.sources) |s| s.unwatchFd(t.pty.waitable());

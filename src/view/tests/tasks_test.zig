@@ -179,8 +179,8 @@ test "tasks (#574): a Makefile shown has Run above each target, a package.json R
     try std.testing.expectEqual(null, r.last());
     try std.testing.expectEqual(null, try tasks_view.press(&r.h.view, ls[1]));
     // make isn't on Windows' PATH here: said, nothing run.
-    if (win) {
-        if (r.last() == null) try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "make isn't installed") != null);
+    if (win and r.last() == null) {
+        try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "make isn't installed") != null);
     } else {
         try std.testing.expectEqualStrings("make: clean", r.last().?.task.label);
         try std.testing.expectEqualStrings(r.h.view.project.root, r.last().?.cwd);
@@ -290,4 +290,21 @@ test "tasks (#686): on Windows a shell task runs through System32's cmd.exe, its
         try std.testing.expectEqual(.shell, t.kind);
         try std.testing.expectEqualStrings("npm run", t.command);
     };
+}
+
+test "tasks (#684 review): running out of memory while a shell task's command is put together frees its arena once" {
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    const t: @import("../../tasks.zig").Task = .{ .label = "echo", .kind = .shell, .command = "echo", .args = &.{ "a", "b", "c" } };
+    var i: usize = 0;
+    while (i < 400) : (i += 1) {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = i });
+        const was = r.h.view.editor.gpa;
+        r.h.view.editor.gpa = failing.allocator();
+        const got = tasks_view.runTask(&r.h.view, t, null);
+        r.h.view.editor.gpa = was;
+        got catch |e| try std.testing.expectEqual(error.OutOfMemory, e);
+        if (!failing.has_induced_failure) break;
+    }
 }

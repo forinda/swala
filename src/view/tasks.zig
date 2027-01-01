@@ -205,11 +205,10 @@ fn dupeAll(a: std.mem.Allocator, xs: []const []const u8) ![]const []const u8 {
     return out;
 }
 
+/// `runTask`'s refusal: said and its arena freed; out of memory passed
+/// on with the arena left to `runTask`'s `errdefer` (#684 review).
 fn fail(v: *View, arena: *std.heap.ArenaAllocator, e: anyerror, comptime fmt: []const u8, label: []const u8, why: []const u8) error{OutOfMemory}!void {
-    if (e == error.OutOfMemory) {
-        arena.deinit();
-        return error.OutOfMemory;
-    }
+    if (e == error.OutOfMemory) return error.OutOfMemory;
     v.say(.warning, fmt, .{ label, why });
     arena.deinit();
 }

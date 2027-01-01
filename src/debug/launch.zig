@@ -264,7 +264,7 @@ const Filler = struct {
                 return "";
             };
             const base = std.fs.path.basename(file);
-            const rel = if (v.root) |r| (if (std.mem.startsWith(u8, file, r) and file.len > r.len and file[r.len] == '/') file[r.len + 1 ..] else file) else file;
+            const rel = if (v.root) |r| (if (std.mem.startsWith(u8, file, r) and file.len > r.len and std.fs.path.isSep(file[r.len])) file[r.len + 1 ..] else file) else file;
             if (std.mem.eql(u8, n, "file")) return file;
             if (std.mem.eql(u8, n, "fileBasename")) return base;
             if (std.mem.eql(u8, n, "fileBasenameNoExtension")) return base[0 .. base.len - std.fs.path.extension(base).len];
@@ -555,4 +555,18 @@ test "fillArg (#571): one argument filled as launch.json's strings are, ${symbol
     try std.testing.expectError(error.Unsupported, fillArg(a, "${input:x}", &map, vars, &why));
     try std.testing.expect(std.mem.indexOf(u8, why, "input:x") != null);
     try std.testing.expectError(error.NeedsFile, fillArg(a, "${file}", &map, .{ .root = "/w" }, &why));
+}
+
+test "fillArg (#684 review): on Windows ${relativeFile} and ${relativeFileDirname} relative to the folder by `\\`" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var map: Map = .init(std.testing.allocator);
+    defer map.deinit();
+    var why: []const u8 = "";
+    const vars: Vars = .{ .root = "C:\\work", .file = "C:\\work\\src\\main.py" };
+    try std.testing.expectEqualStrings("src\\main.py", try fillArg(a, "${relativeFile}", &map, vars, &why));
+    try std.testing.expectEqualStrings("src", try fillArg(a, "${relativeFileDirname}", &map, vars, &why));
+    try std.testing.expectEqualStrings("C:\\workshop\\a.py", try fillArg(a, "${relativeFile}", &map, .{ .root = "C:\\work", .file = "C:\\workshop\\a.py" }, &why));
 }
