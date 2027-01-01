@@ -113,7 +113,8 @@ const Place = union(enum) {
 };
 
 fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8) error{OutOfMemory}!Place {
-    if (!std.fs.path.isAbsolute(path)) return .{ .refused = try std.fmt.allocPrint(arena, "{s} isn't an absolute path: give the whole path, from /", .{path}) };
+    // On Windows `C:x` and `\\x` aren't absolute: refused with the rest.
+    if (!std.fs.path.isAbsolute(path)) return .{ .refused = try std.fmt.allocPrint(arena, "{s} isn't an absolute path: give the whole path, from " ++ (if (builtin.os.tag == .windows) "its drive (C:\\)" else "/"), .{path}) };
     var exists = true;
     const real = files.dir.realPathFileAlloc(files.io, path, arena) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -132,7 +133,7 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
         return .{ .refused = try std.fmt.allocPrint(arena, "{s} is outside the folder {s} (links followed): swala reads and writes only inside it", .{ path, root }) };
     // The names asked for, before links, and the names reached.
     for ([_][]const u8{ path, rel }) |names| {
-        var it = std.mem.splitScalar(u8, names, '/');
+        var it = std.mem.splitAny(u8, names, seps);
         while (it.next()) |p| if (guarded(p)) |name| return .{ .refused = try inGuarded(arena, path, name) };
     }
     // Each folder on the way (and the file, when there) by inode against
@@ -142,19 +143,19 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
     var seen: std.ArrayList(Guard) = .empty;
     var at: usize = real.len - rel.len - 1;
     // The folder open itself a git folder (a bare repository): nothing in it.
-    switch (try gitShaped(files, arena, real[0..at])) {
+    switch (try gitShaped(files, arena, upTo(real, at))) {
         .no => {},
         .yes => return .{ .refused = try inGuarded(arena, path, ".git") },
-        .unsure => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: swala couldn't look inside {s}", .{ path, real[0..at] }) },
+        .unsure => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: swala couldn't look inside {s}", .{ path, upTo(real, at) }) },
     }
     while (true) {
-        const here = real[0..at];
+        const here = upTo(real, at);
         switch (try guardsIn(files, arena, here, &seen)) {
             .ok => {},
             .refused => return .{ .refused = try std.fmt.allocPrint(arena, "{s} can't be checked: swala couldn't look inside {s}", .{ path, here }) },
         }
         if (at == real.len) break;
-        const next = std.mem.indexOfScalarPos(u8, real, at + 1, '/') orelse real.len;
+        const next = std.mem.indexOfAnyPos(u8, real, at + 1, seps) orelse real.len;
         if (next == real.len and !exists) break;
         const st = files.dir.statFile(files.io, real[0..next], .{}) catch |e| switch (e) {
             error.FileNotFound => break,
@@ -259,10 +260,24 @@ fn inGuarded(arena: std.mem.Allocator, path: []const u8, name: []const u8) error
 
 /// `path` relative to `root` when inside it.
 pub fn inside(root: []const u8, path: []const u8) ?[]const u8 {
-    const r = std.mem.trimEnd(u8, root, "/");
-    if (!std.mem.startsWith(u8, path, r) or path.len <= r.len + 1 or path[r.len] != '/') return null;
+    const r = std.mem.trimEnd(u8, root, seps);
+    if (!std.mem.startsWith(u8, path, r) or path.len <= r.len + 1 or std.mem.indexOfScalar(u8, seps, path[r.len]) == null) return null;
     return path[r.len + 1 ..];
 }
+
+/// `real`'s folder ending at `at`: a root keeps its separator (`/`, `C:\\`:
+/// `C:` alone is the drive's working folder, #680).
+fn upTo(real: []const u8, at: usize) []const u8 {
+    if (at == 0) return real[0..@min(real.len, 1)];
+    if (real[at - 1] == ':' and at < real.len) return real[0 .. at + 1];
+    return real[0..at];
+}
+
+/// A path's separators: `\\` too on Windows (#680).
+const seps = if (builtin.os.tag == .windows) "/\\" else "/";
+
+/// The systems agents run on.
+const runs_here = builtin.os.tag == .linux or builtin.os.tag == .windows;
 
 fn looksBinary(bytes: []const u8) bool {
     return std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, Document.binary_probe)], 0) != null;
@@ -577,7 +592,7 @@ const Rig = struct {
 };
 
 test "acp fs (#515): a read sees an open file's unsaved text, else the disk's; line and limit cut it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -596,7 +611,7 @@ test "acp fs (#515): a read sees an open file's unsaved text, else the disk's; l
 }
 
 test "acp fs (#515): a write is one undo step of the changed lines only; the person's caret kept; saved when it was clean" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -636,7 +651,7 @@ test "acp fs (#515): a write is one undo step of the changed lines only; the per
 }
 
 test "acp fs (#515): after an undo the agent reads again: the person's edits since aren't taken as seen" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -655,7 +670,7 @@ test "acp fs (#515): after an undo the agent reads again: the person's edits sin
 }
 
 test "acp fs (#515): a file with unsaved edits is changed, not saved" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -672,7 +687,7 @@ test "acp fs (#515): a file with unsaved edits is changed, not saved" {
 }
 
 test "acp fs (#515): the race: the agent reads, the person types, the agent's write refused and the person's text kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -693,7 +708,7 @@ test "acp fs (#515): the race: the agent reads, the person types, the agent's wr
 }
 
 test "acp fs (#515): a closed file: read from disk, changed on disk (or cut short) since refused, else opened and written" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -712,7 +727,7 @@ test "acp fs (#515): a closed file: read from disk, changed on disk (or cut shor
 }
 
 test "acp fs (#515): an open file cut short on disk under its tab: the write refused" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -724,7 +739,7 @@ test "acp fs (#515): an open file cut short on disk under its tab: the write ref
 }
 
 test "acp fs (#515): a new file made exclusively and opened; its folder must be there" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -736,7 +751,7 @@ test "acp fs (#515): a new file made exclusively and opened; its folder must be 
 }
 
 test "acp fs (#515): every path refused in words: relative, outside, through a link, .git, .swala, a folder, binary, too big" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -787,7 +802,7 @@ test "acp fs (#515): every path refused in words: relative, outside, through a l
 }
 
 test "acp fs (#515 review): a folder open that is itself a bare repository: nothing in it reached" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -800,7 +815,7 @@ test "acp fs (#515 review): a folder open that is itself a bare repository: noth
 }
 
 test "acp fs (#515): out of memory anywhere applies nothing" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     const Run = struct {
         fn run(gpa: std.mem.Allocator) !void {
             var r: Rig = undefined;
@@ -823,7 +838,7 @@ test "acp fs (#515): out of memory anywhere applies nothing" {
 }
 
 test "acp fs (#515 review): .git and .swala through a link, by another name reaching the same folder, or spelt with many dots, spaces or a stream: refused" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -870,7 +885,7 @@ test "acp fs (#515 review): .git and .swala through a link, by another name reac
 }
 
 test "acp fs (#518): a mention embeds a small text file, links a big or binary one or with embedding off; refuses what a read refuses" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // POSIX paths, as the composer
+    if (!runs_here) return error.SkipZigTest; // the systems the composer runs on (#680)
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -900,4 +915,36 @@ test "acp fs (#518): a mention embeds a small text file, links a big or binary o
     const o = try r.files.open(r.path("small.txt"));
     try o.doc.editor.buffer.edit(1, &.{.{ .from = 0, .to = 5, .text = "howdy" }});
     try testing.expectEqualStrings("howdy\n", (try mention(&r.t, &r.files, a, r.root, r.path("small.txt"), true, 1 << 20)).embed.text);
+}
+
+test "acp fs (#680): Windows paths: drive-relative refused, .git reached by `\\` and in any case refused, another drive outside" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, ".git");
+    try r.put(".git/config", "x");
+    try r.put("ok.txt", "fine");
+    const drive_rel = try std.fmt.allocPrint(a, "{s}ok.txt", .{r.root[0..2]});
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ drive_rel, "absolute" },
+        .{ "\\ok.txt", "absolute" },
+        .{ try std.fmt.allocPrint(a, "{s}\\.git\\config", .{r.root}), ".git" },
+        .{ try std.fmt.allocPrint(a, "{s}\\.GIT\\config", .{r.root}), ".git" },
+        .{ try std.fmt.allocPrint(a, "{s}/.Git/config", .{r.root}), ".git" },
+        .{ "Z:\\elsewhere\\x.txt", "outside" },
+    };
+    for (cases) |c| {
+        const got = try read(&r.t, &r.files, a, r.root, c[0], null, null);
+        if (got != .refused or std.mem.indexOf(u8, got.refused, c[1]) == null) {
+            std.debug.print("{s}: {any}\n", .{ c[0], got });
+            return error.TestUnexpectedResult;
+        }
+    }
+    // Inside by `\\`: read.
+    const ok = try read(&r.t, &r.files, a, r.root, try std.fmt.allocPrint(a, "{s}\\ok.txt", .{r.root}), null, null);
+    try testing.expect(ok != .refused);
+    try testing.expectEqualStrings("a.txt", inside("C:\\", "C:\\a.txt").?);
+    try testing.expectEqual(null, inside("C:\\w", "C:\\wx\\a.txt"));
 }

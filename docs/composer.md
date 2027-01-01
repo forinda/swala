@@ -9,6 +9,9 @@ The composer is a coding agent in the side bar. It reads, edits and runs code in
 
 Then open the composer with `Ctrl+Alt+I`, View › Composer, or the robot in the activity bar.
 
+It works on Linux and Windows. On Windows, a terminal the agent asks for that runs a `.cmd` or `.bat` (npm's
+programs) goes through cmd.exe, each argument passed as one word.
+
 An agent runs programs, so it starts only in a trusted folder. Press Start to open a session. New Session
 (`new_composer_session`) starts afresh.
 

@@ -497,7 +497,28 @@ pub fn sweepCopies(io: std.Io, map: *const std.process.Environ.Map) void {
 
 const max_swept = 1000;
 
-fn mergedEnv(v: *View, a: std.mem.Allocator) !std.process.Environ.Map {
+/// On Windows, `program` (found on `map`'s PATH) when it's a batch file
+/// (`.cmd`, `.bat`: npm's shims) run through cmd.exe, it and `args` each
+/// one word (`appendWordsCmd`, #680): a pseudo-console can't start one
+/// itself. Null for any other program, and everywhere else.
+pub fn viaCmd(a: std.mem.Allocator, io: std.Io, map: *const std.process.Environ.Map, program: []const u8, args: []const []const u8, why: *[]const u8) (error{ OutOfMemory, Unsupported })!?Shell {
+    if (builtin.os.tag != .windows) return null;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const found = if (std.fs.path.isAbsolute(program)) program else env_probe.which(&buf, io, map, program);
+    const ext = std.fs.path.extension(found);
+    if (!std.ascii.eqlIgnoreCase(ext, ".cmd") and !std.ascii.eqlIgnoreCase(ext, ".bat")) return null;
+    const words = try a.alloc([]const u8, args.len + 1);
+    words[0] = try a.dupe(u8, found);
+    @memcpy(words[1..], args);
+    const filled = try appendWordsCmd(a, .{ .text = "", .env = &.{} }, words, why);
+    return (try shellArgv(a, io, map, filled)) orelse {
+        why.* = "cmd.exe isn't in the system folder";
+        return error.Unsupported;
+    };
+}
+
+/// The environment programs start in (the folder's merged one).
+pub fn mergedEnv(v: *View, a: std.mem.Allocator) !std.process.Environ.Map {
     const fetching = @import("fetching.zig");
     const fs = v.files orelse return fetching.fallbackEnv(a);
     if (fs.env) |e| return e.merged(a, v.project.root, fs.config.env);
