@@ -73,6 +73,9 @@ pub const Files = struct {
         /// the view shows an empty page over it, and it goes once a
         /// file is shown.
         stand_in: bool = false,
+        /// An untitled file's copy Run File made (#689): deleted with the
+        /// tab (`Files.close`, `deinit`).
+        run_copy: ?[]u8 = null,
         /// Opened for a Ctrl+hover's card alone (#484 review): never a
         /// tab till shown, closed once the card goes.
         preview_only: bool = false,
@@ -115,6 +118,7 @@ pub const Files = struct {
 
     pub fn deinit(fs: *Files) void {
         for (fs.list.items) |o| {
+            fs.dropRunCopy(o);
             o.deinit();
             fs.gpa.destroy(o);
         }
@@ -144,8 +148,16 @@ pub const Files = struct {
     pub fn close(fs: *Files, o: *Open) void {
         const i = std.mem.indexOfScalar(*Open, fs.list.items, o) orelse return;
         _ = fs.list.orderedRemove(i);
+        fs.dropRunCopy(o);
         o.deinit();
         fs.gpa.destroy(o);
+    }
+
+    fn dropRunCopy(fs: *Files, o: *Open) void {
+        const p = o.run_copy orelse return;
+        std.Io.Dir.cwd().deleteFile(fs.io, p) catch {};
+        fs.gpa.free(p);
+        o.run_copy = null;
     }
 
     /// The open file `serial` names, if it's still open.
@@ -212,6 +224,7 @@ pub const Files = struct {
         o.preview_only = false;
         o.notebook = null;
         o.image = null;
+        o.run_copy = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);
@@ -254,6 +267,7 @@ pub const Files = struct {
         o.preview_only = false;
         o.notebook = null;
         o.image = null;
+        o.run_copy = null;
         o.conflicts_seen = .{};
         fs.next_serial += 1;
         fs.list.appendAssumeCapacity(o);

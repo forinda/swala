@@ -436,14 +436,13 @@ fn noRunner(v: *View, o: *const Files.Open, what: []const u8) void {
         v.say(.info, "No REPL for {s}: set runners.{s}.repl in config.json.", .{ lang, lang });
 }
 
-// ponytail: on Windows the copy stays under %LOCALAPPDATA% (no runtime
-// folder emptied at logout), overwritten by the next run of that serial;
-// swept nowhere yet: delete the run folder's copies at startup if it
-// matters.
 /// An untitled file's text in a copy named for its language, under the
 /// runtime folder (`%LOCALAPPDATA%` on Windows, #686, the user's own as
-/// `--remote`'s socket's); null when there's none (said).
-fn tempCopy(v: *View, a: std.mem.Allocator, o: *const Files.Open, lang: *const languages.Language) !?[]const u8 {
+/// `--remote`'s socket's); null when there's none (said). Named for this
+/// swala's pid and the tab's serial, kept in `o.run_copy` and deleted when
+/// the tab closes (`Files.close`); a gone swala's swept at startup
+/// (`sweepCopies`, #689).
+fn tempCopy(v: *View, a: std.mem.Allocator, o: *Files.Open, lang: *const languages.Language) !?[]const u8 {
     const fs = v.files.?;
     const map = try mergedEnv(v, a);
     const rt = map.get(if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR") orelse "";
@@ -454,7 +453,7 @@ fn tempCopy(v: *View, a: std.mem.Allocator, o: *const Files.Open, lang: *const l
     }
     const dir = try std.fs.path.join(a, &.{ rt, "swala", "run" });
     const ext = if (lang.extensions.len > 0) lang.extensions[0] else "";
-    const base = try std.fmt.allocPrint(a, "untitled-{d}{s}", .{ o.serial, ext });
+    const base = try std.fmt.allocPrint(a, copy_prefix ++ "{d}-{d}{s}", .{ @import("../syntax/crash.zig").ownPid(), o.serial, ext });
     const path = try std.fs.path.join(a, &.{ dir, base });
     std.Io.Dir.cwd().createDirPath(fs.io, dir) catch |e| {
         v.say(.warning, "Couldn't make {s}: {t}", .{ dir, e });
@@ -464,8 +463,39 @@ fn tempCopy(v: *View, a: std.mem.Allocator, o: *const Files.Open, lang: *const l
         v.say(.warning, "Couldn't write a copy to run: {t}", .{e});
         return null;
     };
+    if (o.run_copy == null) o.run_copy = try fs.gpa.dupe(u8, path);
     return path;
 }
+
+/// A run copy's name starts so: `untitled-<pid>-<serial><ext>`.
+const copy_prefix = "untitled-";
+
+/// At startup: the copies in the run folder (`untitled-<pid>-…`) of a
+/// swala that's gone deleted (#689); a live one's, and anything not named
+/// as a copy or not a file, left alone.
+pub fn sweepCopies(io: std.Io, map: *const std.process.Environ.Map) void {
+    const rt = map.get(if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR") orelse return;
+    if (!std.fs.path.isAbsolute(rt)) return;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}{c}swala{c}run", .{ rt, std.fs.path.sep, std.fs.path.sep }) catch return;
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    // ponytail: at most `max_swept` a start; the rest at the next.
+    var n: usize = 0;
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .file or !std.mem.startsWith(u8, e.name, copy_prefix)) continue;
+        const rest = e.name[copy_prefix.len..];
+        const dash = std.mem.indexOfScalar(u8, rest, '-') orelse continue;
+        const pid = std.fmt.parseInt(u32, rest[0..dash], 10) catch continue;
+        if (pid == 0 or @import("../syntax/crash.zig").procAlive(io, pid)) continue;
+        dir.deleteFile(io, e.name) catch {};
+        n += 1;
+        if (n == max_swept) break;
+    }
+}
+
+const max_swept = 1000;
 
 fn mergedEnv(v: *View, a: std.mem.Allocator) !std.process.Environ.Map {
     const fetching = @import("fetching.zig");

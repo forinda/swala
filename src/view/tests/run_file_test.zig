@@ -237,3 +237,50 @@ test "run file (#572): an untitled file, its language from a modeline, runs thro
     defer std.testing.allocator.free(copy);
     try std.testing.expectEqualStrings("// vim: ft=zig\nconst c = 3;\n", copy);
 }
+
+test "run file (#689): an untitled file's copy is deleted when its tab closes; a copy a swala that's gone left is swept, a live one's kept" {
+    if (!here) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(if (win) "type ${file}" else "cat ${file}", "");
+    defer r.deinit();
+    try r.trust();
+    var rt = std.testing.tmpDir(.{ .iterate = true });
+    defer rt.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const rt_path = rb[0..try rt.dir.realPathFile(std.testing.io, ".", &rb)];
+    const vars = [_]@import("../../env_probe.zig").Var{.{ .name = if (win) "LOCALAPPDATA" else "XDG_RUNTIME_DIR", .value = rt_path }};
+    r.p.config.env = &vars;
+    _ = try r.run(Buffer.local, "new_file");
+    try r.h.frame();
+    try r.h.view.runLocal(.{ .insert = .{ .text = "// vim: ft=zig\nconst c = 3;\n" } });
+    _ = try r.run(Buffer.local, "run_file");
+    const w = r.h.view.terminals.want_run orelse return error.TestNotRun;
+    const path = try std.testing.allocator.dupe(u8, w.profile.env[0].value.?);
+    defer std.testing.allocator.free(path);
+    try std.Io.Dir.cwd().access(std.testing.io, path, .{});
+    // Its name holds this swala's pid, so another's sweep leaves it.
+    var pb: [32]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, std.fs.path.basename(path), try std.fmt.bufPrint(&pb, "untitled-{d}-", .{@import("../../syntax/crash.zig").ownPid()})) != null);
+    // Closed without saving (Save Changes? answered Don't Save).
+    const fs = r.h.view.files.?;
+    try r.h.view.closeTabNow(fs.list.items[fs.list.items.len - 1]);
+    try r.h.frame();
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, path, .{}));
+
+    // A startup's sweep: a gone pid's copy deleted; a live one's, one
+    // not named as a copy, and a folder kept.
+    try rt.dir.createDirPath(std.testing.io, "swala/run/untitled-9-9.d");
+    const gone = "swala/run/untitled-2147483600-3.py";
+    const live = try std.fmt.bufPrint(&pb, "swala/run/untitled-{d}-4.py", .{@import("../../syntax/crash.zig").ownPid()});
+    try rt.dir.writeFile(std.testing.io, .{ .sub_path = gone, .data = "x" });
+    try rt.dir.writeFile(std.testing.io, .{ .sub_path = live, .data = "x" });
+    try rt.dir.writeFile(std.testing.io, .{ .sub_path = "swala/run/notes.txt", .data = "x" });
+    var map: std.process.Environ.Map = .init(std.testing.allocator);
+    defer map.deinit();
+    try map.put(vars[0].name, rt_path);
+    @import("../run_file.zig").sweepCopies(std.testing.io, &map);
+    try std.testing.expectError(error.FileNotFound, rt.dir.access(std.testing.io, gone, .{}));
+    try rt.dir.access(std.testing.io, live, .{});
+    try rt.dir.access(std.testing.io, "swala/run/notes.txt", .{});
+    try rt.dir.access(std.testing.io, "swala/run/untitled-9-9.d", .{});
+}
