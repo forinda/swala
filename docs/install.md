@@ -73,9 +73,9 @@ swala.exe isn't signed: SmartScreen warns about it the first time ("Windows prot
 anyway. Your settings are in `%APPDATA%\swala` (`config.json`, keymaps, themes, plugins), its state (sessions, recent
 folders, unsaved text) and caches in `%LOCALAPPDATA%\swala`.
 
-Not on Windows yet: language servers, formatters' and linters' plugins, the terminal, the debugger, agents, grammar
+Not on Windows yet: language servers, the terminal, the debugger, agents, grammar
 plugins, `--remote` and `--wait`, screen readers (zui has no UI Automation yet), an installer. Each says so when you
-reach for it.
+reach for it. Formatters and linters from plugins run, found on `PATH` with `PATHEXT` as cmd.exe finds them.
 
 swala comes with JSON, Markdown and Zig colors and no language servers or composers: those are plugins from the
 [index](plugins.md#language-plugins), offered when you open a file that needs one (with no network, none is

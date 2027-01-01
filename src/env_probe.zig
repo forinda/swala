@@ -232,21 +232,30 @@ pub const Env = struct {
 pub const Var = struct { name: []const u8, value: ?[]const u8 };
 
 /// `name` found in `map`'s PATH: an absolute path to run, or `name` as
-/// it is when it has a slash or isn't found (the spawn then says).
+/// it is when it has a slash or isn't found (the spawn then says). On
+/// Windows PATH's entries are split by `;` and a name without an
+/// extension is looked for with each of `PATHEXT`'s (#669), as cmd.exe
+/// does; one with an extension as it is.
 pub fn which(buf: []u8, io: std.Io, map: *const Map, name: []const u8) []const u8 {
-    if (std.mem.indexOfScalar(u8, name, '/') != null) return name;
+    const windows = builtin.os.tag == .windows;
+    if (std.mem.indexOfScalar(u8, name, '/') != null or (windows and std.mem.indexOfScalar(u8, name, '\\') != null)) return name;
     const path = map.get("PATH") orelse return name;
-    var it = std.mem.splitScalar(u8, path, ':');
+    const exts = if (!windows) "" else if (std.fs.path.extension(name).len > 0) "" else map.get("PATHEXT") orelse ".COM;.EXE;.BAT;.CMD";
+    var it = std.mem.splitScalar(u8, path, if (windows) ';' else ':');
     while (it.next()) |dir| {
         if (dir.len == 0 or !std.fs.path.isAbsolute(dir)) continue;
-        const full = std.fmt.bufPrint(buf, "{s}/{s}", .{ dir, name }) catch continue;
-        const st = std.Io.Dir.cwd().statFile(io, full, .{}) catch continue;
-        if (st.kind != .file) continue;
-        if (comptime !std.Io.File.Permissions.has_executable_bit) return full;
-        // One this user may run, as a shell's search does: an execute bit
-        // for others alone doesn't do (#353 review).
-        std.Io.Dir.cwd().access(io, full, .{ .execute = true }) catch continue;
-        return full;
+        var ext_it = std.mem.splitScalar(u8, exts, ';');
+        while (ext_it.next()) |ext| {
+            if (windows and exts.len > 0 and ext.len == 0) continue;
+            const full = std.fmt.bufPrint(buf, "{s}{c}{s}{s}", .{ dir, std.fs.path.sep, name, ext }) catch continue;
+            const st = std.Io.Dir.cwd().statFile(io, full, .{}) catch continue;
+            if (st.kind != .file) continue;
+            if (comptime !std.Io.File.Permissions.has_executable_bit) return full;
+            // One this user may run, as a shell's search does: an execute bit
+            // for others alone doesn't do (#353 review).
+            std.Io.Dir.cwd().access(io, full, .{ .execute = true }) catch continue;
+            return full;
+        }
     }
     return name;
 }
@@ -383,4 +392,35 @@ test "env: which finds a program on the merged PATH" {
     try testing.expect(std.mem.endsWith(u8, which(&out, testing.io, &m, "tool"), "/bin/tool"));
     try testing.expectEqualStrings("plain", which(&out, testing.io, &m, "plain"));
     try testing.expectEqualStrings("./x", which(&out, testing.io, &m, "./x"));
+}
+
+test "which on Windows (#669): PATH by ';', PATHEXT's extensions, relative entries skipped" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "a");
+    try tmp.dir.createDirPath(testing.io, "b");
+    // An extensionless copy (npm leaves a sh script beside its .cmd) is
+    // not what runs; the .cmd is.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/fmt", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a/fmt.cmd", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b/lint.exe", .data = "" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "planted.exe", .data = "" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try testing.allocator.dupe(u8, buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)]);
+    defer testing.allocator.free(root);
+    var map: Map = .init(testing.allocator);
+    defer map.deinit();
+    const path = try std.fmt.allocPrint(testing.allocator, ".;;{s}\\a;{s}\\b", .{ root, root });
+    defer testing.allocator.free(path);
+    try map.put("Path", path);
+    try map.put("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expect(std.ascii.endsWithIgnoreCase(which(&out, testing.io, &map, "fmt"), "\\a\\fmt.cmd"));
+    try testing.expect(std.ascii.endsWithIgnoreCase(which(&out, testing.io, &map, "lint"), "\\b\\lint.exe"));
+    try testing.expect(std.ascii.endsWithIgnoreCase(which(&out, testing.io, &map, "lint.exe"), "\\b\\lint.exe"));
+    // In the folder open ("." on PATH) only: not found, the name back.
+    try testing.expectEqualStrings("planted", which(&out, testing.io, &map, "planted"));
+    // A path is taken as it is.
+    try testing.expectEqualStrings("C:\\x\\fmt", which(&out, testing.io, &map, "C:\\x\\fmt"));
 }
