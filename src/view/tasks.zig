@@ -17,6 +17,7 @@
 //! files'); a closed file's are counted in the notice.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zui = @import("zui");
 const View = @import("../view.zig").View;
 const tasks = @import("../tasks.zig");
@@ -132,34 +133,36 @@ pub fn runTask(v: *View, t: tasks.Task, dir: ?[]const u8) error{OutOfMemory}!voi
     const vars: launch.Vars = .{ .root = v.project.root, .file = bp_view.shownPath(v), .file_read = &file_read };
     var why: []const u8 = "";
     const said = "Task {s} can't run: {s}";
-    // A shell task's command goes to /bin/sh: each variable's value
-    // quoted for it (`run_file.fill`), so a file named `$(…)` is a name
+    // A shell task's command goes to /bin/sh (cmd.exe on Windows, #686):
+    // each variable's value, and each argument, through the environment
+    // (`run_file.fillShell`), so a file named `$(…)` or `a&b` is a name
     // (#574 review). A process task's isn't read by a shell.
-    // A shell task's command goes to /bin/sh: each variable's value, and
-    // each argument, through the environment (`run_file.fill`), so a file
-    // named `$(…)` is a name (#574 review). A process task's isn't read
-    // by a shell.
     const run_file = @import("run_file.zig");
     var shell: run_file.Filled = .{ .text = "", .env = &.{} };
     const command = if (t.kind == .shell) c: {
-        shell = run_file.fill(a, t.command, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
+        shell = run_file.fillShell(a, t.command, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
         break :c shell.text;
     } else launch.fillArg(a, t.command, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
     const args = try a.alloc([]const u8, t.args.len);
     for (t.args, args) |x, *y| y.* = launch.fillArg(a, x, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
     const cwd = if (dir) |d| d else if (t.cwd) |c| launch.fillArg(a, c, &map, vars, &why) catch |e| return fail(v, &arena, e, said, t.label, why) else v.project.root;
     if (!std.fs.path.isAbsolute(cwd)) return fail(v, &arena, error.Unsupported, said, t.label, "its folder isn't absolute");
-    var program: []const u8 = "/bin/sh";
+    var program: []const u8 = "";
     var argv: []const []const u8 = &.{};
     switch (t.kind) {
         .shell => {
-            shell = try run_file.appendWords(a, shell, args);
-            argv = try a.dupe([]const u8, &.{ "-c", shell.text });
+            shell = run_file.appendShellWords(a, shell, args, &why) catch |e| return fail(v, &arena, e, said, t.label, why);
+            const sh = (try run_file.shellArgv(a, fs.io, &map, shell.text)) orelse return fail(v, &arena, error.Unsupported, said, t.label, "cmd.exe isn't in the system folder");
+            program = sh.path;
+            argv = sh.args;
         },
         .process => {
             var buf: [std.fs.max_path_bytes]u8 = undefined;
             const found = env_probe.which(&buf, fs.io, &map, command);
             if (!std.fs.path.isAbsolute(found)) return fail(v, &arena, error.Unsupported, "{s}: {s} isn't installed", t.label, command);
+            // A batch file is read by cmd.exe, arguments and all: not
+            // run as a process (#686; make it a shell task).
+            if (builtin.os.tag == .windows and @import("../terminal/conpty.zig").isScript(found)) return fail(v, &arena, error.Unsupported, "{s}: {s} is a batch file (.cmd or .bat): make it a shell task", t.label, command);
             program = try a.dupe(u8, found);
             argv = args;
         },

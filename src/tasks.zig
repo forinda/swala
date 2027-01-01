@@ -18,6 +18,7 @@
 //! its text, not `zig build -l` (no program run to list them).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const jsonc = @import("jsonc.zig");
 const log = std.log.scoped(.tasks);
@@ -269,7 +270,13 @@ fn npmScripts(arena: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Ta
             }
         }
         const line_start = if (std.mem.lastIndexOfScalar(u8, text[0..at], '\n')) |n| n + 1 else 0;
-        try out.append(arena, .{ .label = try std.fmt.allocPrint(arena, "npm: {s}", .{name}), .kind = .process, .command = "npm", .args = try arena.dupe([]const u8, &.{ "run", name }), .source = .npm, .at = line_start });
+        // On Windows npm is a batch file (`npm.cmd`), which a process
+        // task refuses: a shell task there, the name a quoted word (#686).
+        const label = try std.fmt.allocPrint(arena, "npm: {s}", .{name});
+        if (builtin.os.tag == .windows)
+            try out.append(arena, .{ .label = label, .kind = .shell, .command = "npm run", .args = try arena.dupe([]const u8, &.{name}), .source = .npm, .at = line_start })
+        else
+            try out.append(arena, .{ .label = label, .kind = .process, .command = "npm", .args = try arena.dupe([]const u8, &.{ "run", name }), .source = .npm, .at = line_start });
     }
 }
 
@@ -279,9 +286,14 @@ pub fn detect(arena: std.mem.Allocator, io: Io, root: []const u8) error{OutOfMem
     var out: std.ArrayList(Task) = .empty;
     var dir = Io.Dir.cwd().openDir(io, root, .{}) catch return &.{};
     defer dir.close(io);
+    // One file a source, as make and just read one (#686: on Windows
+    // `Makefile` and `makefile` are the same file).
+    var seen: std.EnumSet(Source) = .empty;
     for (detected_files) |d| {
+        if (seen.contains(d.source)) continue;
         const st = dir.statFile(io, d.name, .{ .follow_symlinks = false }) catch continue;
         if (st.kind != .file) continue;
+        seen.insert(d.source);
         const text = dir.readFileAlloc(io, d.name, arena, .limited(max_detect_file)) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => continue,
@@ -405,8 +417,14 @@ test "detected tasks (#574): package.json's scripts at their keys, Makefile targ
     const npm = try detectIn(a, .npm, pkg);
     try testing.expectEqual(2, npm.len);
     try testing.expectEqualStrings("npm: build", npm[0].label);
-    try testing.expectEqualStrings("npm", npm[0].command);
-    try testing.expectEqualStrings("build", npm[0].args[1]);
+    if (builtin.os.tag == .windows) {
+        try testing.expectEqual(.shell, npm[0].kind);
+        try testing.expectEqualStrings("npm run", npm[0].command);
+        try testing.expectEqualStrings("build", npm[0].args[0]);
+    } else {
+        try testing.expectEqualStrings("npm", npm[0].command);
+        try testing.expectEqualStrings("build", npm[0].args[1]);
+    }
     try testing.expectEqual(std.mem.indexOf(u8, pkg, "    \"build\"").?, npm[0].at);
     try testing.expectEqual(0, (try detectIn(a, .npm, "{ not json")).len);
     const mk = "CC := cc\nX = 1\n.PHONY: all\nall: main.o\n\tcc -o main\n%.o: %.c\n# x: y\nclean install:\n\trm -f\n";

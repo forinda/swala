@@ -3,7 +3,8 @@
 //! Run File and Run Selection (#572), as VS Code's Code Runner
 //! (https://github.com/formulahendry/vscode-code-runner): the shown
 //! file's language's `runners` command (config.json, `config.LanguageRunner`)
-//! run through `/bin/sh -c` in a terminal tab of its own, one per file
+//! run through `/bin/sh -c` (cmd.exe on Windows, #686: `fillCmd`) in a
+//! terminal tab of its own, one per file
 //! (a second run closes the first's tab); the selection, or the caret's
 //! line, sent to the language's REPL, one terminal per language started
 //! on first use. Both only in a trusted folder, the person's alone.
@@ -11,7 +12,8 @@
 //!
 //! Variables are launch.json's (`launch.fillArg`), each value quoted for
 //! the shell. An untitled file runs through a copy in
-//! `$XDG_RUNTIME_DIR/swala/run/`, named for its language.
+//! `$XDG_RUNTIME_DIR/swala/run/` (`%LOCALAPPDATA%\\swala\\run\\` on
+//! Windows), named for its language.
 //!
 //! ponytail: a REPL is sent lines as typed, so Python's blank lines inside
 //! a block end it there; bracketed paste where the REPL reads it later.
@@ -204,12 +206,136 @@ pub fn appendWords(a: std.mem.Allocator, filled: Filled, more: []const []const u
     return .{ .text = out.items, .env = env.items };
 }
 
+/// What cmd.exe can't take in a value or a command: said in `why`.
+fn cmdRefusal(s: []const u8) ?[]const u8 {
+    if (std.mem.indexOfScalar(u8, s, '"') != null) return "cmd.exe can't quote a value holding a double quote";
+    if (std.mem.indexOfAny(u8, s, "\r\n\x00") != null) return "cmd.exe runs one line: a line break or NUL can't go in it";
+    return null;
+}
+
+/// `value` held for a reference a `"` follows: its trailing backslashes
+/// doubled, so `"C:\"` reaches a program as `C:\`, not `C:"`.
+fn beforeQuote(a: std.mem.Allocator, value: []const u8) error{OutOfMemory}![]const u8 {
+    var n: usize = 0;
+    while (n < value.len and value[value.len - 1 - n] == '\\') n += 1;
+    if (n == 0) return value;
+    const out = try a.alloc(u8, value.len + n);
+    @memcpy(out[0..value.len], value);
+    @memset(out[value.len..], '\\');
+    return out;
+}
+
+/// `fill` for cmd.exe (#686, Windows): each `${…}` a `%SWALA_VAR_<n>%`
+/// reference in double quotes (the template's own, else a pair put
+/// around it). cmd expands `%…%` before it splits the line at `&`, `|`,
+/// `<`, `>` and doesn't expand what it put in again, so a value in
+/// quotes stays one word and is never run (delayed expansion is off:
+/// `shellArgv`'s `/v:off`). Only `"` opens and closes quotes; `^` outside
+/// them escapes the next byte. Refused (`error.Unsupported`, `why`): a
+/// value holding `"`, a line break or NUL in the template or a value. An
+/// empty value is no reference (cmd leaves an unset `%X%` as written).
+// ponytail: a value holding `"` can't be quoted for cmd.exe and is
+// refused; a template that passes a reference to a batch file `call`ed
+// or inside `for`/`if` is read again there: the template's own cmd.
+pub fn fillCmd(a: std.mem.Allocator, template: []const u8, map: *const std.process.Environ.Map, vars: launch.Vars, why: *[]const u8) (launch.ResolveError || error{OutOfMemory})!Filled {
+    if (std.mem.indexOfAny(u8, template, "\r\n\x00") != null) {
+        why.* = "cmd.exe runs one line: a line break or NUL can't go in it";
+        return error.Unsupported;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    var env: std.ArrayList(env_probe.Var) = .empty;
+    var quoted = false;
+    var i: usize = 0;
+    while (i < template.len) {
+        const c = template[i];
+        if (c == '$' and i + 1 < template.len and template[i + 1] == '{') if (std.mem.indexOfScalarPos(u8, template, i, '}')) |end| {
+            if (env.items.len == max_vars) {
+                why.* = "too many variables";
+                return error.Unsupported;
+            }
+            var value = try launch.fillArg(a, template[i .. end + 1], map, vars, why);
+            if (cmdRefusal(value)) |w| {
+                why.* = w;
+                return error.Unsupported;
+            }
+            i = end + 1;
+            if (!quoted or (i < template.len and template[i] == '"')) value = try beforeQuote(a, value);
+            if (value.len == 0) {
+                if (!quoted) try out.appendSlice(a, "\"\"");
+                continue;
+            }
+            const name = try std.fmt.allocPrint(a, var_prefix ++ "{d}", .{env.items.len});
+            try env.append(a, .{ .name = name, .value = value });
+            if (quoted) try out.print(a, "%{s}%", .{name}) else try out.print(a, "\"%{s}%\"", .{name});
+            continue;
+        };
+        if (!quoted and c == '^' and i + 1 < template.len) {
+            try out.appendSlice(a, template[i .. i + 2]);
+            i += 2;
+            continue;
+        }
+        if (c == '"') quoted = !quoted;
+        try out.append(a, c);
+        i += 1;
+    }
+    return .{ .text = out.items, .env = env.items };
+}
+
+/// `appendWords` for cmd.exe (#686): each word a quoted reference, with
+/// `fillCmd`'s refusals.
+pub fn appendWordsCmd(a: std.mem.Allocator, filled: Filled, more: []const []const u8, why: *[]const u8) (error{ OutOfMemory, Unsupported })!Filled {
+    var out: std.ArrayList(u8) = .fromOwnedSlice(try a.dupe(u8, filled.text));
+    var env: std.ArrayList(env_probe.Var) = .fromOwnedSlice(try a.dupe(env_probe.Var, filled.env));
+    for (more) |w| {
+        if (cmdRefusal(w)) |r| {
+            why.* = r;
+            return error.Unsupported;
+        }
+        if (w.len == 0) {
+            try out.appendSlice(a, " \"\"");
+            continue;
+        }
+        const name = try std.fmt.allocPrint(a, var_prefix ++ "{d}", .{env.items.len});
+        try env.append(a, .{ .name = name, .value = try beforeQuote(a, w) });
+        try out.print(a, " \"%{s}%\"", .{name});
+    }
+    return .{ .text = out.items, .env = env.items };
+}
+
+/// `fill` for this system's shell: `/bin/sh`'s, or cmd.exe's on
+/// Windows (`fillCmd`).
+pub fn fillShell(a: std.mem.Allocator, template: []const u8, map: *const std.process.Environ.Map, vars: launch.Vars, why: *[]const u8) (launch.ResolveError || error{OutOfMemory})!Filled {
+    return if (builtin.os.tag == .windows) fillCmd(a, template, map, vars, why) else fill(a, template, map, vars, why);
+}
+
+/// `appendWords` for this system's shell.
+pub fn appendShellWords(a: std.mem.Allocator, filled: Filled, more: []const []const u8, why: *[]const u8) (error{ OutOfMemory, Unsupported })!Filled {
+    return if (builtin.os.tag == .windows) appendWordsCmd(a, filled, more, why) else appendWords(a, filled, more);
+}
+
+/// The shell a filled command runs in: `/bin/sh -c`, on Windows
+/// System32's cmd.exe `/d /v:off /s /c` (no AutoRun, no delayed
+/// expansion, the one command taken as written); null when there's no
+/// cmd.exe.
+// ponytail: always cmd.exe on Windows (VS Code's Windows shell tasks use
+// PowerShell); no `options.shell`.
+pub fn shellArgv(a: std.mem.Allocator, io: std.Io, map: *const std.process.Environ.Map, text: []const u8) error{OutOfMemory}!?struct { path: []const u8, args: []const []const u8 } {
+    if (builtin.os.tag != .windows) return .{ .path = "/bin/sh", .args = try a.dupe([]const u8, &.{ "-c", text }) };
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cmd = @import("../terminal/profiles.zig").systemCmd(&buf, io, map) orelse return null;
+    return .{ .path = try a.dupe(u8, cmd), .args = try a.dupe([]const u8, &.{ "/d", "/v:off", "/s", "/c", text }) };
+}
+
+/// cmd.exe's own commands (#686): not programs on PATH.
+const cmd_builtins = [_][]const u8{ "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase", "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol" };
+
 /// The program a command starts: its first word, unless that's `cd`
-/// (then nothing is checked).
+/// (on Windows any of cmd.exe's own commands; then nothing is checked).
 fn programOf(cmd: []const u8) ?[]const u8 {
     var it = std.mem.tokenizeAny(u8, cmd, " \t");
     const w = it.next() orelse return null;
-    if (std.mem.eql(u8, w, "cd") or std.mem.indexOfAny(u8, w, "$'\"=;&|<>()") != null) return null;
+    if (std.mem.eql(u8, w, "cd") or std.mem.indexOfAny(u8, w, "$'\"=;&|<>()%^") != null) return null;
+    if (builtin.os.tag == .windows) for (cmd_builtins) |b| if (std.ascii.eqlIgnoreCase(w, b)) return null;
     return w;
 }
 
@@ -249,18 +375,21 @@ fn noRunner(v: *View, o: *const Files.Open, what: []const u8) void {
 }
 
 /// An untitled file's text in a copy named for its language, under the
-/// runtime folder; null when there's none (said).
+/// runtime folder (`%LOCALAPPDATA%` on Windows, #686, the user's own as
+/// `--remote`'s socket's); null when there's none (said).
 fn tempCopy(v: *View, a: std.mem.Allocator, o: *const Files.Open, lang: *const languages.Language) !?[]const u8 {
     const fs = v.files.?;
     const map = try mergedEnv(v, a);
-    const rt = map.get("XDG_RUNTIME_DIR") orelse "";
-    if (!std.fs.path.isAbsolute(rt)) {
+    const rt = map.get(if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR") orelse "";
+    const local = if (builtin.os.tag == .windows) @import("../dap/Client.zig").localAbsolute(.windows, rt) else std.fs.path.isAbsolute(rt);
+    if (!local) {
         v.say(.info, "Save the file first: there's no runtime folder for a copy of it.", .{});
         return null;
     }
     const dir = try std.fs.path.join(a, &.{ rt, "swala", "run" });
     const ext = if (lang.extensions.len > 0) lang.extensions[0] else "";
-    const path = try std.fmt.allocPrint(a, "{s}/untitled-{d}{s}", .{ dir, o.serial, ext });
+    const base = try std.fmt.allocPrint(a, "untitled-{d}{s}", .{ o.serial, ext });
+    const path = try std.fs.path.join(a, &.{ dir, base });
     std.Io.Dir.cwd().createDirPath(fs.io, dir) catch |e| {
         v.say(.warning, "Couldn't make {s}: {t}", .{ dir, e });
         return null;
@@ -291,7 +420,7 @@ fn start(v: *View, s: *runnables.State, a: std.mem.Allocator, template: []const 
     var map = try mergedEnv(v, a);
     var why: []const u8 = "";
     const vars: launch.Vars = .{ .root = v.project.root, .file = file };
-    const filled = fill(a, template, &map, vars, &why) catch |e| return switch (e) {
+    const filled = fillShell(a, template, &map, vars, &why) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         else => v.say(.warning, "{s} can't run: {s}", .{ name, why }),
     };
@@ -300,8 +429,9 @@ fn start(v: *View, s: *runnables.State, a: std.mem.Allocator, template: []const 
         if (!std.fs.path.isAbsolute(env_probe.which(&buf, fs.io, &map, prog)))
             return v.say(.info, "{s} isn't installed (not on the folder's PATH).", .{prog});
     }
+    const sh = (try shellArgv(a, fs.io, &map, filled.text)) orelse return v.say(.warning, "{s} can't run: cmd.exe isn't in the system folder", .{name});
     s.token +%= 1;
-    try v.terminals.openRunFor(.runner, s.token, .{ .name = name, .path = "/bin/sh", .args = &.{ "-c", filled.text }, .env = filled.env, .cwd = v.project.root }, null);
+    try v.terminals.openRunFor(.runner, s.token, .{ .name = name, .path = sh.path, .args = sh.args, .env = filled.env, .cwd = v.project.root }, null);
     // Taken only once it's asked for: a refusal or an error leaves the
     // caller's text with the caller.
     if (s.pending) |*old| old.text.deinit(v.editor.gpa);
@@ -356,6 +486,8 @@ pub fn runSelection(v: *View) !void {
         try text.appendSlice(gpa, line);
     }
     if (text.items.len == 0 or text.items[text.items.len - 1] != '\n') try text.append(gpa, '\n');
+    // A console's Enter is a carriage return (#686): each line's end one.
+    if (builtin.os.tag == .windows) enterEach(&text);
     if (text.items.len > @import("terminal_panel.zig").max_input) {
         text.deinit(gpa);
         return v.say(.info, "That's too much to send at once.", .{});
@@ -380,6 +512,26 @@ pub fn runSelection(v: *View) !void {
     try start(v, s, arena.allocator(), repl, if (o.doc.isUntitled()) "" else o.doc.target, name, .{ .token = 0, .kind = .{ .repl = .of(lang) }, .text = text });
     // Not asked for (said): its text still ours.
     if (s.pending == null or s.pending.?.text.items.ptr != text.items.ptr) text.deinit(gpa);
+}
+
+/// Each line's end in `text` (LF or CRLF) as one CR: what Enter is to a
+/// Windows console.
+fn enterEach(text: *std.ArrayList(u8)) void {
+    var w: usize = 0;
+    for (text.items, 0..) |c, r| {
+        if (c == '\r' and r + 1 < text.items.len and text.items[r + 1] == '\n') continue;
+        text.items[w] = if (c == '\n') '\r' else c;
+        w += 1;
+    }
+    text.shrinkRetainingCapacity(w);
+}
+
+test "enterEach (#686): LF and CRLF line ends as one CR each" {
+    var t: std.ArrayList(u8) = .empty;
+    defer t.deinit(std.testing.allocator);
+    try t.appendSlice(std.testing.allocator, "a = 1\r\nb = 2\nc\n");
+    enterEach(&t);
+    try std.testing.expectEqualStrings("a = 1\rb = 2\rc\r", t.items);
 }
 
 /// `stop_running` (Ctrl+Alt+M): the shown file's run killed (its
@@ -440,4 +592,95 @@ test "fill (#574 review): a value reaches the shell as itself, never as code: ba
     }
     const words = try appendWords(a, .{ .text = "printf %s", .env = &.{} }, &.{"$(touch pwned)"});
     try std.testing.expectEqualStrings("printf %s \"${SWALA_VAR_0}\"", words.text);
+}
+
+test "fillCmd (#686): a value reaches cmd.exe as an environment reference in quotes; a quote, a line break refused; a trailing backslash before a quote doubled" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var map: std.process.Environ.Map = .init(gpa);
+    defer map.deinit();
+    var why: []const u8 = "";
+    const file = "C:\\w\\a b&echo pwned>pw.txt %PATH% ^ ! (x).py";
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "python \"${file}\"", "python \"%SWALA_VAR_0%\"" },
+        .{ "x ${file}", "x \"%SWALA_VAR_0%\"" },
+        // `^"` is an escaped quote: still outside quotes after it.
+        .{ "echo ^\"${file}", "echo ^\"\"%SWALA_VAR_0%\"" },
+        .{ "cd /d \"${fileDirname}\" && gcc \"${fileBasename}\"", "cd /d \"%SWALA_VAR_0%\" && gcc \"%SWALA_VAR_1%\"" },
+    };
+    for (cases) |c| {
+        const f = try fillCmd(a, c[0], &map, .{ .file = file }, &why);
+        try std.testing.expectEqualStrings(c[1], f.text);
+    }
+    const f = try fillCmd(a, "x ${file}", &map, .{ .file = file }, &why);
+    try std.testing.expectEqualStrings("SWALA_VAR_0", f.env[0].name);
+    try std.testing.expectEqualStrings(file, f.env[0].value.?);
+    // A drive's root before a closing quote: `"C:\"` would end as `C:"`.
+    const root = try fillCmd(a, "dir \"${workspaceFolder}\" ${workspaceFolder}", &map, .{ .root = "C:\\", .file = file }, &why);
+    try std.testing.expectEqualStrings("C:\\\\", root.env[0].value.?);
+    try std.testing.expectEqualStrings("C:\\\\", root.env[1].value.?);
+    // Inside quotes with more after it: as it is.
+    const mid = try fillCmd(a, "\"${workspaceFolder}x.exe\"", &map, .{ .root = "C:\\", .file = file }, &why);
+    try std.testing.expectEqualStrings("C:\\", mid.env[0].value.?);
+    // An empty value: no reference (cmd would leave `%X%` as written).
+    const empty = try fillCmd(a, "x ${selectedText} \"${selectedText}\"", &map, .{ .file = file }, &why);
+    try std.testing.expectEqualStrings("x \"\" \"\"", empty.text);
+    try std.testing.expectError(error.Unsupported, fillCmd(a, "x ${file}", &map, .{ .file = "C:\\a\"b" }, &why));
+    try std.testing.expect(std.mem.indexOf(u8, why, "double quote") != null);
+    try std.testing.expectError(error.Unsupported, fillCmd(a, "x\r\ny", &map, .{ .file = file }, &why));
+    try std.testing.expectError(error.Unsupported, fillCmd(a, "x ${selectedText}", &map, .{ .file = file, .selected = "a\nb" }, &why));
+    const words = try appendWordsCmd(a, .{ .text = "x", .env = &.{} }, &.{ "a&b", "", "C:\\" }, &why);
+    try std.testing.expectEqualStrings("x \"%SWALA_VAR_0%\" \"\" \"%SWALA_VAR_1%\"", words.text);
+    try std.testing.expectEqualStrings("C:\\\\", words.env[1].value.?);
+    try std.testing.expectError(error.Unsupported, appendWordsCmd(a, .{ .text = "x", .env = &.{} }, &.{"a\"b"}, &why));
+}
+
+test "fillCmd (#686): through cmd.exe a file named with &, %, ^, ! and parentheses is a name, never run" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const Pty = @import("../terminal/pty.zig").Pty;
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPathFile(std.testing.io, ".", &buf)];
+    const name = "a b&mkdir pw&(x) %PATH% ^ !.txt";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "hello686\r\n" });
+    const file = try std.fs.path.join(a, &.{ dir, name });
+    var base = try std.testing.environ.createMap(gpa);
+    defer base.deinit();
+    const cmd = try std.fs.path.join(a, &.{ base.get("SystemRoot") orelse return error.SkipZigTest, "System32", "cmd.exe" });
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "type ${file}", "hello686" },
+        .{ "type \"${file}\"", "hello686" },
+        .{ "echo [${file}]& echo end", "%PATH% ^ !.txt\"]" },
+        .{ "cd /d ${fileDirname} && type ${fileBasename}", "hello686" },
+    };
+    for (cases) |c| {
+        var why: []const u8 = "";
+        const filled = try fillCmd(a, c[0], &base, .{ .file = file }, &why);
+        var env = try base.clone(gpa);
+        defer env.deinit();
+        for (filled.env) |x| try env.put(x.name, x.value.?);
+        var p = try Pty.spawn(gpa, .{ .argv = &.{ cmd, "/d", "/v:off", "/s", "/c", filled.text }, .env = &env, .size = .{ .rows = 24, .cols = 200 }, .cwd = dir });
+        defer p.deinit();
+        var got: std.ArrayList(u8) = .empty;
+        defer got.deinit(gpa);
+        var rb: [4096]u8 = undefined;
+        for (0..1000) |_| {
+            const n = p.read(&rb) catch 0;
+            try got.appendSlice(gpa, rb[0..n]);
+            if (p.reap() != null) break;
+            if (n == 0) try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
+        if (std.mem.indexOf(u8, got.items, c[1]) == null) {
+            std.debug.print("{s}: wanted {s}, got:\n{s}\n", .{ c[0], c[1], got.items });
+            return error.TestUnexpectedResult;
+        }
+        try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(std.testing.io, "pw", .{}));
+    }
 }

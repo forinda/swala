@@ -682,7 +682,11 @@ fn startOpOn(v: *View, quiet: bool, op: Op, expect: []const u8, target: []const 
 pub fn fallbackEnv(gpa: std.mem.Allocator) !std.process.Environ.Map {
     var m: std.process.Environ.Map = .init(gpa);
     errdefer m.deinit();
-    try m.put("PATH", "/usr/local/bin:/usr/bin:/bin");
+    // #686: Windows' own folders, where cmd.exe and its tools are.
+    if (@import("builtin").os.tag == .windows) {
+        try m.put("SystemRoot", "C:\\Windows");
+        try m.put("PATH", "C:\\Windows\\System32;C:\\Windows");
+    } else try m.put("PATH", "/usr/local/bin:/usr/bin:/bin");
     return m;
 }
 

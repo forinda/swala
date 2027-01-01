@@ -110,6 +110,13 @@ fn commandPrompt(buf: []u8, io: std.Io, env: *const std.process.Environ.Map) ?[]
     return if (isProgram(io, p)) p else null;
 }
 
+/// System32's `cmd.exe` under `SystemRoot`, never `COMSPEC` (#686: the
+/// runners' quoting is cmd's own); in `buf`, null when it isn't there.
+pub fn systemCmd(buf: []u8, io: std.Io, env: *const std.process.Environ.Map) ?[]const u8 {
+    const p = under(buf, env, "SystemRoot", &.{ "System32", "cmd.exe" }) orelse return null;
+    return if (isProgram(io, p)) p else null;
+}
+
 /// `env`'s `key`, an absolute folder, with `parts` after it; in `buf`.
 fn under(buf: []u8, env: *const std.process.Environ.Map, key: []const u8, parts: []const []const u8) ?[]const u8 {
     const root = env.get(key) orelse return null;
