@@ -203,8 +203,9 @@ Good to know:
 - Exit status: 0 once closed, 1 when a file can't be read, 2 for a folder.
 - Lines other than commits (`exec`, `break` and the like) show as written. Comments and blank lines are hidden.
 - A todo of more than 10,000 lines shows its first 10,000 in the list.
-- Rebase onto works only in a trusted folder and with no unsaved edits. If git stops at a conflict or an `edit`,
-  continue or abort with git.
+- Rebase onto works only in a trusted folder, with no unsaved edits, and in the window serving the `--remote`
+  socket (the first swala started): git opens the todo there. If git stops at a conflict or an `edit`, continue or
+  abort with git.
 
 ## swala --info
 

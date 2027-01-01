@@ -54,7 +54,8 @@ For TypeScript and JavaScript files the status bar shows the TypeScript in use, 
 press it or run `select_typescript_version` from the palette: swala's, the project's, or TypeScript 7. The choice is
 saved in the folder's `.swala/config.json` and its servers restart with it.
 
-An untrusted folder can't choose, and runs swala's own TypeScript rather than the project's.
+An untrusted folder can't choose, and runs swala's own TypeScript rather than the project's. A `language_servers`
+entry in your own config.json replaces that server and runs the `command` you set, trusted folder or not.
 
 ## The environment servers start in
 
