@@ -509,17 +509,17 @@ test "composer (#515): the agent reads through swala (unsaved text too), writes 
     };
     try testing.expect(offered);
     const a = try std.fs.path.join(r.a(), &.{ r.h.view.project.root, "a.txt" });
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s}}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     try testing.expectEqualStrings("one\ntwo cat\n", (try answerTo(&r, 50)).?.object.get("result").?.object.get("content").?.string);
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\",\"content\":\"one\\ntwo dog\\n\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s},\"content\":\"one\\ntwo dog\\n\"}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     try testing.expect((try answerTo(&r, 51)).?.object.get("result") != null);
     const disk = try r.p.read("a.txt");
     defer testing.allocator.free(disk);
     try testing.expectEqualStrings("one\ntwo dog\n", disk);
     // Its card: Review shows what swala applied; Undo takes it back.
-    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit a.txt\",\"kind\":\"edit\",\"status\":\"completed\",\"content\":[{{\"type\":\"diff\",\"path\":\"{s}\",\"oldText\":\"cat\",\"newText\":\"dog\"}}]}}", .{a}));
+    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit a.txt\",\"kind\":\"edit\",\"status\":\"completed\",\"content\":[{{\"type\":\"diff\",\"path\":{s},\"oldText\":\"cat\",\"newText\":\"dog\"}}]}}", .{try jsonStr(&r, a)}));
     try r.press(.button, "Review");
     try testing.expect(r.h.view.diff_view.comparing);
     try r.press(.button, "Undo");
@@ -536,11 +536,11 @@ test "composer (#515): the race in the view: the agent reads, the person types, 
     defer r.deinit();
     try r.opened();
     const a = try std.fs.path.join(r.a(), &.{ r.h.view.project.root, "a.txt" });
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s}}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     const o = try r.h.view.files.?.open(a);
     try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "mine " } });
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\",\"content\":\"agent\\n\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s},\"content\":\"agent\\n\"}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     const err = (try answerTo(&r, 51)).?.object.get("error").?;
     try testing.expect(std.mem.indexOf(u8, err.object.get("message").?.string, "read it again") != null);
@@ -548,7 +548,7 @@ test "composer (#515): the race in the view: the agent reads, the person types, 
     defer testing.allocator.free(t);
     try testing.expectEqualStrings("mine one\ntwo cat\n", t);
     // Agents may undo only in a trusted folder; nothing to undo here.
-    const got = (try r.run(agent, "undo_composer_edit", try std.fmt.allocPrint(r.a(), "{{\"path\":\"{s}\"}}", .{a}))).?;
+    const got = (try r.run(agent, "undo_composer_edit", try std.fmt.allocPrint(r.a(), "{{\"path\":{s}}}", .{try jsonStr(&r, a)}))).?;
     try testing.expect(std.mem.indexOf(u8, got, "\"done\":false") != null);
 }
 
@@ -565,6 +565,11 @@ fn waitAnswer(r: *Rig, id: i64) !std.json.Value {
 
 fn askTerm(r: *Rig, id: i64, method: []const u8, params: []const u8) !void {
     try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"terminal/{s}\",\"params\":{{\"sessionId\":\"s1\",{s}}}}}", .{ id, method, params }));
+}
+
+/// `s` as a JSON string (a Windows path's `\\` escaped).
+fn jsonStr(r: *Rig, s: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(r.a(), "{f}", .{std.json.fmt(s, .{})});
 }
 
 fn termsOn(r: *Rig) void {
@@ -1042,10 +1047,31 @@ test "composer (#680): on Windows an agent's terminal runs a program and its exi
         return error.TestUnexpectedResult;
     }).object.get("terminalId").?.string;
     try askTerm(&r, 65, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id2}));
-    try testing.expectEqual(3, (try waitAnswer(&r, 65)).object.get("result").?.object.get("exitCode").?.integer);
+    const code = (try waitAnswer(&r, 65)).object.get("result").?.object.get("exitCode").?.integer;
     try askTerm(&r, 66, "output", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id2}));
     const out2 = (try waitAnswer(&r, 66)).object.get("result").?.object;
+    if (code != 3) std.debug.print("exit {d}: {s}\n", .{ code, out2.get("output").?.string });
+    try testing.expectEqual(3, code);
     try testing.expect(std.mem.indexOf(u8, out2.get("output").?.string, "a b&mkdir pw680") != null);
     const pw = try std.fs.path.join(r.a(), &.{ root, "pw680" });
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, pw, .{}));
+
+    // A share never touched, as a program or a folder: reaching one sends
+    // the user's Windows credentials to its host (#680 review).
+    const shares = [_][]const u8{
+        "\"command\":\"\\\\\\\\host\\\\share\\\\x.exe\"",
+        "\"command\":\"//host/share/x.exe\"",
+        "\"command\":\"cmd.exe\",\"cwd\":\"\\\\\\\\host\\\\share\"",
+        "\"command\":\"cmd.exe\",\"cwd\":\"\\\\\\\\?\\\\UNC\\\\host\\\\share\"",
+    };
+    for (shares, 0..) |params, k| {
+        const id_k: i64 = 70 + @as(i64, @intCast(k));
+        try askTerm(&r, id_k, "create", params);
+        const got = try waitAnswer(&r, id_k);
+        const err = got.object.get("error") orelse {
+            std.debug.print("{s}: not refused\n", .{params});
+            return error.TestUnexpectedResult;
+        };
+        try testing.expect(std.mem.indexOf(u8, err.object.get("message").?.string, "this machine") != null);
+    }
 }

@@ -277,13 +277,8 @@ fn percentDecoded(a: std.mem.Allocator, t: []const u8) ![]const u8 {
 
 /// `file://` and `path` with what a URI can't hold percent-encoded.
 fn fileUri(a: std.mem.Allocator, path: []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, "file://");
-    for (path) |ch| switch (ch) {
-        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '/' => try out.append(a, ch),
-        else => try out.print(a, "%{X:0>2}", .{ch}),
-    };
-    return out.items;
+    // On Windows `file:///C:/a%20b/x` (#680), as the language servers'.
+    return @import("../lsp/Servers.zig").fileUri(a, "", path);
 }
 
 /// The blocks a message's mentions send (#518): `@<path>` inside the
@@ -905,11 +900,11 @@ fn pumpTerms(v: *View, c: *Composer, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         var args = ask.args;
         var vars = env;
         // Windows: a batch file (npm's shims) through cmd.exe (#680).
-        if (builtin.os.tag == .windows) if (v.files) |files| {
+        if (builtin.os.tag == .windows) if (v.terminals.io) |tio| {
             const run_file = @import("run_file.zig");
             var map = try run_file.mergedEnv(v, ar);
             var why: []const u8 = "";
-            const got = run_file.viaCmd(ar, files.io, &map, ask.command, ask.args, &why) catch |e| switch (e) {
+            const got = run_file.viaCmd(ar, tio, &map, ask.command, ask.args, &why) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Unsupported => return s.refuseTerm(ask.token, why),
             };
@@ -945,7 +940,12 @@ fn refuseCreate(v: *View, c: *Composer, ask: *Session.TermAsk) error{OutOfMemory
     const io = v.terminals.io orelse return "Terminals aren't open here";
     const root = std.Io.Dir.cwd().realPathFileAlloc(io, v.project.root, ar) catch return "The folder can't be reached";
     const want = ask.cwd orelse root;
-    if (!std.fs.path.isAbsolute(want)) return "cwd isn't an absolute path";
+    // Neither the folder nor the program a share, before anything touches
+    // it: on Windows reaching one sends the user's credentials to its host
+    // (#680 review).
+    const local = @import("../dap/Client.zig").localAbsolute;
+    if (!local(builtin.os.tag, want)) return "cwd isn't an absolute path on this machine";
+    if (std.fs.path.isAbsolute(ask.command) and !local(builtin.os.tag, ask.command)) return "The program isn't a path on this machine: give its whole path from its drive, or its name on PATH";
     const real = std.Io.Dir.cwd().realPathFileAlloc(io, want, ar) catch return "cwd isn't a folder swala can reach";
     if (!std.mem.eql(u8, real, std.mem.trimEnd(u8, root, "/")) and fs.inside(root, real) == null) return "cwd is outside the folder: terminals run only inside it";
     ask.cwd = real;

@@ -374,9 +374,13 @@ pub fn shellArgv(a: std.mem.Allocator, io: std.Io, map: *const std.process.Envir
     // A bare program looked for on PATH only, never in the working
     // folder first (as `env_probe.which`): a `python.bat` in the project
     // isn't run for `python`.
-    const env = try a.alloc(env_probe.Var, filled.env.len + 1);
+    // cmd.exe runs no batch file without `SystemRoot` (exit 1, nothing
+    // said, #680): the one it was found by, whatever the run's own lacks.
+    const root = map.get("SystemRoot");
+    const env = try a.alloc(env_probe.Var, filled.env.len + 1 + @intFromBool(root != null));
     @memcpy(env[0..filled.env.len], filled.env);
     env[filled.env.len] = .{ .name = "NoDefaultCurrentDirectoryInExePath", .value = "1" };
+    if (root) |r| env[filled.env.len + 1] = .{ .name = "SystemRoot", .value = r };
     return .{ .path = try a.dupe(u8, cmd), .args = try a.dupe([]const u8, &.{ "/d", "/v:off", "/s", "/c", filled.text }), .env = env };
 }
 

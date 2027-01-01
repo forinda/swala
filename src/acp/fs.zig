@@ -113,8 +113,11 @@ const Place = union(enum) {
 };
 
 fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []const u8) error{OutOfMemory}!Place {
-    // On Windows `C:x` and `\\x` aren't absolute: refused with the rest.
-    if (!std.fs.path.isAbsolute(path)) return .{ .refused = try std.fmt.allocPrint(arena, "{s} isn't an absolute path: give the whole path, from " ++ (if (builtin.os.tag == .windows) "its drive (C:\\)" else "/"), .{path}) };
+    // Before anything touches it: on Windows only a drive's path (`C:\\…`),
+    // never a share (`\\\\host\\share`, `//host/share`, `\\\\?\\UNC\\…`: reaching
+    // one sends the user's credentials to its host), a device, a stream,
+    // `C:x` or `\\x` (#680 review).
+    if (!localAbsolute(builtin.os.tag, path)) return .{ .refused = try std.fmt.allocPrint(arena, "{s} isn't an absolute path on this machine: give the whole path, from " ++ (if (builtin.os.tag == .windows) "its drive (C:\\)" else "/"), .{path}) };
     var exists = true;
     const real = files.dir.realPathFileAlloc(files.io, path, arena) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -264,6 +267,8 @@ pub fn inside(root: []const u8, path: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, path, r) or path.len <= r.len + 1 or std.mem.indexOfScalar(u8, seps, path[r.len]) == null) return null;
     return path[r.len + 1 ..];
 }
+
+const localAbsolute = @import("../dap/Client.zig").localAbsolute;
 
 /// `real`'s folder ending at `at`: a root keeps its separator (`/`, `C:\\`:
 /// `C:` alone is the drive's working folder, #680).
@@ -796,7 +801,8 @@ test "acp fs (#515): every path refused in words: relative, outside, through a l
         try r.tmp.dir.createDirPath(testing.io, std.fs.path.dirname(name) orelse ".");
         const got = try r.writeOf(name, "x");
         try testing.expect(got == .refused);
-        try testing.expect(std.mem.indexOf(u8, got.refused, "folder") != null);
+        // On Windows a stream is refused before its name is looked at.
+        try testing.expect(std.mem.indexOf(u8, got.refused, "folder") != null or std.mem.indexOf(u8, got.refused, "this machine") != null);
     }
     try testing.expect(r.files.list.items.len == 0);
 }
@@ -844,7 +850,8 @@ test "acp fs (#515 review): .git and .swala through a link, by another name reac
     defer r.deinit();
     // `.git` a link to a folder in the project: by either name.
     try r.tmp.dir.createDirPath(testing.io, "inner/hooks");
-    try r.tmp.dir.symLink(testing.io, "inner", ".git", .{});
+    // A folder link on Windows is made as one (#680).
+    try r.tmp.dir.symLink(testing.io, "inner", ".git", .{ .is_directory = true });
     for ([_][]const u8{ ".git/hooks/pre-commit", "inner/hooks/pre-commit" }) |name| {
         const got = try r.writeOf(name, "x");
         try testing.expect(std.mem.indexOf(u8, got.refused, ".git folder") != null);
@@ -856,7 +863,7 @@ test "acp fs (#515 review): .git and .swala through a link, by another name reac
     try r.put("store/proj.git/HEAD", "ref: refs/heads/main\n");
     try r.put("store/proj.git/config", "[core]\n");
     try r.tmp.dir.createDirPath(testing.io, "proj");
-    try r.tmp.dir.symLink(testing.io, "../store/proj.git", "proj/.git", .{});
+    try r.tmp.dir.symLink(testing.io, ".." ++ std.fs.path.sep_str ++ "store" ++ std.fs.path.sep_str ++ "proj.git", "proj/.git", .{ .is_directory = true });
     for ([_][]const u8{ "store/proj.git/config", "proj/.git/config", "store/proj.git/hooks.txt" }) |name|
         try testing.expect(std.mem.indexOf(u8, (try r.writeOf(name, "x")).refused, ".git folder") != null);
     // A worktree's git folder (HEAD and commondir) too; a folder with a
@@ -933,7 +940,14 @@ test "acp fs (#680): Windows paths: drive-relative refused, .git reached by `\\`
         .{ try std.fmt.allocPrint(a, "{s}\\.git\\config", .{r.root}), ".git" },
         .{ try std.fmt.allocPrint(a, "{s}\\.GIT\\config", .{r.root}), ".git" },
         .{ try std.fmt.allocPrint(a, "{s}/.Git/config", .{r.root}), ".git" },
-        .{ "Z:\\elsewhere\\x.txt", "outside" },
+        .{ "Z:\\elsewhere\\x.txt", "isn't there" },
+        // A share is never touched: reaching one sends the user's Windows
+        // credentials to its host (#680 review).
+        .{ "\\\\host\\share\\x.txt", "absolute" },
+        .{ "//host/share/x.txt", "absolute" },
+        .{ "\\\\?\\UNC\\host\\share\\x.txt", "absolute" },
+        .{ "\\\\.\\pipe\\x", "absolute" },
+        .{ try std.fmt.allocPrint(a, "{s}\\ok.txt:stream", .{r.root}), "absolute" },
     };
     for (cases) |c| {
         const got = try read(&r.t, &r.files, a, r.root, c[0], null, null);
