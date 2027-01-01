@@ -20,6 +20,9 @@
 //! offers to open it. The app reads config.json again after a change
 //! (main.zig), so the editor and the window agree.
 
+/// The Default profile's first choice (#671 review): what runs there,
+/// not a variable Windows lacks.
+const default_shell = if (@import("builtin").os.tag == .windows) "Default shell (PowerShell, else Command Prompt)" else "Default shell ($SHELL)";
 const std = @import("std");
 const zui = @import("zui");
 const config = @import("config.zig");
@@ -1470,7 +1473,7 @@ pub const Window = struct {
             // The profile a new terminal runs (#311): $SHELL, or one offered
             // (one config.json prof_names that isn't, listed too).
             var prof_names: std.ArrayList([]const u8) = .empty;
-            try prof_names.append(a, "Default shell ($SHELL)");
+            try prof_names.append(a, default_shell);
             try prof_names.appendSlice(a, ctx.profiles);
             var pick: usize = 0;
             if (c.terminal_default_profile) |want| {
@@ -2710,7 +2713,7 @@ test "default profile (#311): $SHELL by default; a profile picked is written; Re
     defer h.deinit();
     h.profiles = &.{ "bash", "fish" };
     try h.frame();
-    try testing.expectEqualStrings("Default shell ($SHELL)", h.node(.combobox, "Default profile").?.value);
+    try testing.expectEqualStrings(default_shell, h.node(.combobox, "Default profile").?.value);
     try h.click(.combobox, "Default profile");
     try h.click(.menuitem, "fish");
     try h.frame();
@@ -2718,7 +2721,7 @@ test "default profile (#311): $SHELL by default; a profile picked is written; Re
     try testing.expectEqualStrings("Set by you · terminal.default_profile", h.node(.combobox, "Default profile").?.description);
     // The default shell picked writes null: none, over a lower layer's.
     try h.click(.combobox, "Default profile");
-    try h.click(.menuitem, "Default shell ($SHELL)");
+    try h.click(.menuitem, default_shell);
     try h.frame();
     try testing.expectEqual(null, h.config.terminal_default_profile);
     try h.click(.combobox, "Default profile");
@@ -3195,7 +3198,7 @@ test "terminal (#353 review, #345): a default profile the folder sets: the User 
     try h.frame();
     const row = h.node(.combobox, "Default profile").?;
     try testing.expect(!row.state.disabled);
-    try testing.expectEqualStrings("Default shell ($SHELL)", row.value);
+    try testing.expectEqualStrings(default_shell, row.value);
     try testing.expect(std.mem.startsWith(u8, row.description, "This folder sets its own"));
 }
 

@@ -1920,9 +1920,14 @@ const App = struct {
         // Profiles (#311): config.json's, else the shells there are.
         if (t.shells == null) {
             t.shells = .init(app.gpa);
-            var root = std.Io.Dir.cwd().openDir(app.io, "/", .{}) catch null;
-            defer if (root) |*r| r.close(app.io);
-            if (root) |r| t.shell_profiles = profiles.detect(t.shells.?.allocator(), app.io, r) catch &.{};
+            if (builtin.os.tag == .windows) {
+                // #671: from SystemRoot, ProgramFiles, COMSPEC and PATH.
+                if (t.env) |e| t.shell_profiles = profiles.detectWindows(t.shells.?.allocator(), app.io, &e.process) catch &.{};
+            } else {
+                var root = std.Io.Dir.cwd().openDir(app.io, "/", .{}) catch null;
+                defer if (root) |*r| r.close(app.io);
+                if (root) |r| t.shell_profiles = profiles.detect(t.shells.?.allocator(), app.io, r) catch &.{};
+            }
         }
         t.profiles = profiles.offered(f.arena, app.config.terminal_profiles, t.shell_profiles) catch t.shell_profiles;
         t.default_profile = app.config.terminal_default_profile;
@@ -3548,6 +3553,7 @@ test {
     _ = @import("lsp/catalog.zig");
     _ = @import("lsp/runtime.zig");
     _ = @import("terminal/pty.zig");
+    _ = @import("terminal/conpty.zig");
     _ = @import("terminal/colors.zig");
     _ = @import("terminal/vt.zig");
     _ = @import("terminal/keys.zig");

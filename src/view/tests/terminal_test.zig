@@ -1612,3 +1612,79 @@ test "terminal (#502): terminal.line_height makes each row taller, the editor's 
     try h.frame();
     try std.testing.expect(h.view.terminals.cell.h >= @ceil((plain - 1) * 2) and h.view.terminals.cell.h <= plain * 2);
 }
+
+/// Windows (#671): Command Prompt as the terminals' default profile.
+fn cmdProfile(h: *Harness, buf: *[1]pty_profile) ![]const u8 {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var env = try std.testing.environ.createMap(std.testing.allocator);
+    defer env.deinit();
+    const root = env.get("SystemRoot") orelse return error.SkipZigTest;
+    const cmd = try std.fs.path.join(std.testing.allocator, &.{ root, "System32", "cmd.exe" });
+    buf[0] = .{ .name = "cmd", .path = cmd, .args = &.{ "/d", "/q" } };
+    h.view.terminals.profiles = buf;
+    h.view.terminals.default_profile = "cmd";
+    return cmd;
+}
+const pty_profile = @import("../../config.zig").Profile;
+
+test "terminal (#671): on Windows a Command Prompt in the dock: typed, run, drawn; its exit said; a second one opens; closing one leaves the other" {
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    var prof: [1]pty_profile = undefined;
+    const cmd = try cmdProfile(&h, &prof);
+    defer std.testing.allocator.free(cmd);
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    try std.testing.expect(termNode(&h).?.state.focused);
+    h.w.inject(.{ .text = .init("set /a 40+2") });
+    h.key(.enter, .{});
+    try waitFor(&h, "42");
+    // Another, then the first closed: the second stays.
+    h.key(.grave, .{ .ctrl = true, .shift = true });
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(2, h.view.terminals.list.items.len);
+    h.view.terminals.close(0, &h.ui.sources);
+    try h.frame();
+    try std.testing.expectEqual(1, h.view.terminals.list.items.len);
+    h.w.inject(.{ .text = .init("exit 7") });
+    h.key(.enter, .{});
+    try waitFor(&h, "[Process exited with code 7]");
+}
+
+test "terminal (#671): on Windows a run's program captured, its exit code kept (an NTSTATUS one in hex too), killed" {
+    var h: Harness = undefined;
+    try open(&h);
+    defer h.deinit();
+    var prof: [1]pty_profile = undefined;
+    const cmd = try cmdProfile(&h, &prof);
+    defer std.testing.allocator.free(cmd);
+    const t = &h.view.terminals;
+    try t.openRunFor(.agent, 7, .{ .name = "Agent: cmd", .path = cmd, .args = &.{ "/d", "/c", "echo hi& exit /b 4" } }, 1000);
+    try h.frame();
+    const ran = t.takeRun(.agent).?;
+    try std.testing.expectEqual(t.list.items[t.list.items.len - 1].pty.pid, ran.pid.?);
+    const id = ran.capture.?;
+    try waitExit(&h, id);
+    try std.testing.expect(std.mem.indexOf(u8, t.captureOf(id).?.text.items, "hi") != null);
+    try std.testing.expectEqual(pty.Exit{ .code = 4 }, t.captureOf(id).?.exit.?);
+    t.releaseCapture(id, null);
+    // Killed: its job ended, code 1.
+    try t.openRunFor(.agent, 8, .{ .name = "Agent: ping", .path = cmd, .args = &.{ "/d", "/c", "ping -n 60 127.0.0.1 >nul" } }, 100);
+    try h.frame();
+    const id2 = t.takeRun(.agent).?.capture.?;
+    t.killCapture(id2);
+    try waitExit(&h, id2);
+    try std.testing.expectEqual(pty.Exit{ .code = 1 }, t.captureOf(id2).?.exit.?);
+    t.releaseCapture(id2, null);
+    // A code past 255 shown in hex as well.
+    h.key(.grave, .{ .ctrl = true });
+    try h.frame();
+    try h.frame();
+    h.w.inject(.{ .text = .init("exit -1073741510") });
+    h.key(.enter, .{});
+    try waitFor(&h, "0xC000013A");
+}
