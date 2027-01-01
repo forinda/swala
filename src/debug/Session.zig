@@ -1134,7 +1134,7 @@ test "debug session (#484 review): after Stop, a late stop doesn't bring it back
     try r.send("{{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"breakpoint\",\"threadId\":1}}}}", .{});
     try testing.expectEqual(.ending, r.s.state);
     try testing.expect(r.s.paused() == null);
-    try r.send("{{\"seq\":4,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}", .{});
+    try r.send("{{\"seq\":4,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}", .{});
     for (r.said.items) |x| try testing.expect(x != .run_in_terminal and x != .paused);
     const ans = (try r.asked("runInTerminal"))[0];
     try testing.expect(!flagOf(ans, "success"));
@@ -1176,6 +1176,9 @@ test "debug session (#484 review): a file's older setBreakpoints answered after 
 // --- tests
 
 const testing = std.testing;
+
+/// A local absolute path's start in tests: on Windows a drive's (#679).
+const test_root = if (@import("builtin").os.tag == .windows) "C:/" else "/";
 const linux = std.os.linux;
 const Fake = @import("../lsp/test_server.zig").Fake;
 
@@ -1422,12 +1425,15 @@ test "debug session (#679): over a loopback port on Windows: connected, its even
     r.f.in = .{ .socket = accepted };
     r.f.out = .{ .socket = accepted };
     defer r.f.out = .none;
+    // `asked` gives what came since it was last asked.
+    var inits: usize = 0;
     var tries: usize = 0;
-    while ((try r.asked("initialize")).len == 0 and tries < 200) : (tries += 1) {
+    while (inits == 0 and tries < 200) : (tries += 1) {
         try r.pump();
-        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
+        inits += (try r.asked("initialize")).len;
+        if (inits == 0) std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
     }
-    try testing.expectEqual(1, (try r.asked("initialize")).len);
+    try testing.expectEqual(1, inits);
     try testing.expectEqual(0, r.f.launches);
 }
 
@@ -1470,7 +1476,7 @@ fn stopWith(r: *Rig, frames: []const u8) !void {
     try r.answer(st, true, frames);
 }
 
-const two_frames = "{\"stackFrames\":[{\"id\":10,\"name\":\"memcpy\",\"line\":0},{\"id\":11,\"name\":\"main\",\"source\":{\"path\":\"/p/a.zig\"},\"line\":12,\"column\":5},{\"id\":12,\"name\":\"start\",\"source\":{\"path\":\"/p/b.zig\"},\"line\":3}]}";
+const two_frames = "{\"stackFrames\":[{\"id\":10,\"name\":\"memcpy\",\"line\":0},{\"id\":11,\"name\":\"main\",\"source\":{\"path\":\"" ++ test_root ++ "p/a.zig\"},\"line\":12,\"column\":5},{\"id\":12,\"name\":\"start\",\"source\":{\"path\":\"" ++ test_root ++ "p/b.zig\"},\"line\":3}]}";
 
 /// Running: initialized, launched.
 fn running(r: *Rig) !void {
@@ -1490,7 +1496,7 @@ test "debug session (#326): a stop asks threads and the stack; the first frame w
     try testing.expectEqual(2, p.threads.loaded.len);
     try testing.expectEqual(1, p.frame.?);
     const show = r.said.items[r.said.items.len - 1].show;
-    try testing.expectEqualStrings("/p/a.zig", show.path);
+    try testing.expectEqualStrings(test_root ++ "p/a.zig", show.path);
     try testing.expectEqual(12, show.line);
     try testing.expectEqual(5, show.column);
     try testing.expectEqualStrings("breakpoint", show.reason);
@@ -1770,7 +1776,7 @@ test "debug session (#327): runInTerminal handed to the window once; answered wi
     r.init();
     defer r.deinit();
     try running(&r);
-    const run = "{{\"seq\":{d},\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}";
+    const run = "{{\"seq\":{d},\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}";
     r.said.clearRetainingCapacity();
     try r.send(run, .{70});
     var token: u64 = 0;

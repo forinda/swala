@@ -831,6 +831,9 @@ fn ignoreSigpipe() void {
 // --- tests
 
 const testing = std.testing;
+
+/// A local absolute path's start in tests: on Windows a drive's (#679).
+const test_root = if (@import("builtin").os.tag == .windows) "C:/" else "/";
 const Fake = @import("../lsp/test_server.zig").Fake;
 
 /// What a test's client and fake adapter share.
@@ -1184,8 +1187,8 @@ test "dap (#679): over TCP on Windows: connected without blocking, initialize se
     r.init();
     defer r.deinit();
     try r.c.connect(.{ .ip4 = .loopback(l.port) }, "debugpy");
-    try testing.expectEqual(.connecting, r.c.state);
-    try testing.expect(r.c.wantsWrite());
+    // A loopback connection may be made at once.
+    try testing.expect(r.c.state == .connecting or r.c.state == .initializing);
     try testing.expect(r.c.sock_event != null);
     const accepted = try l.accept(ev);
     // The fake's ends: one socket, twice; closed once (its `out` let go
@@ -1398,12 +1401,12 @@ test "dap (#327): runInTerminal heard from an adapter swala started (said in ini
     const init_ = (try r.asked("initialize"))[0];
     try testing.expect(flag(get(init_, "arguments").?, "supportsRunInTerminalRequest"));
     try r.answer(init_, true, "{}");
-    try r.send("{{\"seq\":7,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"kind\":\"external\",\"title\":\"Node\\u001b[31m\",\"cwd\":\"/tmp\",\"args\":[\"node\",\"a.js\"],\"env\":{{\"A\":\"1\",\"B\":null}}}}}}", .{});
+    try r.send("{{\"seq\":7,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"kind\":\"external\",\"title\":\"Node\\u001b[31m\",\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"node\",\"a.js\"],\"env\":{{\"A\":\"1\",\"B\":null}}}}}}", .{});
     const req = r.last().run_in_terminal;
     try testing.expectEqual(7, req.seq);
     try testing.expect(req.external);
     try testing.expectEqualStrings("Node [31m", req.title);
-    try testing.expectEqualStrings("/tmp", req.cwd);
+    try testing.expectEqualStrings(test_root ++ "tmp", req.cwd);
     try testing.expectEqual(2, req.args.len);
     try testing.expectEqualStrings("a.js", req.args[1]);
     try testing.expectEqualStrings("A", req.env[0].name);
@@ -1419,17 +1422,17 @@ test "dap (#327): runInTerminal heard from an adapter swala started (said in ini
     const bad = [_][]const u8{
         "1",
         "{}",
-        "{\"cwd\":\"/tmp\"}",
-        "{\"cwd\":\"/tmp\",\"args\":[]}",
-        "{\"cwd\":\"/tmp\",\"args\":[3]}",
-        "{\"cwd\":\"/tmp\",\"args\":[\"\"]}",
-        "{\"cwd\":\"/tmp\",\"args\":[\"a\\u0000b\"]}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\"}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[]}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[3]}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"\"]}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"a\\u0000b\"]}",
         "{\"cwd\":\"rel\",\"args\":[\"x\"]}",
         "{\"args\":[\"x\"]}",
-        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":3}",
-        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":{\"A\":3}}",
-        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":{\"A=B\":\"1\"}}",
-        "{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"argsCanBeInterpretedByShell\":true}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"x\"],\"env\":3}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"x\"],\"env\":{\"A\":3}}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"x\"],\"env\":{\"A=B\":\"1\"}}",
+        "{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"x\"],\"argsCanBeInterpretedByShell\":true}",
     };
     for (bad, 0..) |b, i| {
         const before = r.heard.items.len;
@@ -1441,7 +1444,7 @@ test "dap (#327): runInTerminal heard from an adapter swala started (said in ini
         try testing.expectEqual(.ready, r.c.state);
     }
     // Every prefix and byte flip of a good body: no crash, no leak.
-    const good = "{\"seq\":9,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{\"cwd\":\"/tmp\",\"args\":[\"x\"],\"env\":{\"A\":\"1\"}}}";
+    const good = "{\"seq\":9,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"x\"],\"env\":{\"A\":\"1\"}}}";
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     for (0..good.len) |n| {
@@ -1467,7 +1470,7 @@ test "dap (#327): over TCP runInTerminal isn't offered and is refused when asked
     defer r.deinit();
     try r.ready("{}");
     r.c.run_in_terminal = false; // as connect sets it
-    try r.send("{{\"seq\":7,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"x\"]}}}}", .{});
+    try r.send("{{\"seq\":7,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"x\"]}}}}", .{});
     try testing.expect(r.last() != .run_in_terminal);
     const ans = (try r.asked("runInTerminal"))[0];
     try testing.expect(!flag(ans, "success"));

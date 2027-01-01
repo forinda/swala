@@ -238,7 +238,7 @@ test "debugging (#325): a plugin's default for the shown Zig file runs for the p
     const made = try r.p.read(".swala/launch.json");
     defer std.testing.allocator.free(made);
     try std.testing.expectEqualStrings(debugging.template, made);
-    try std.testing.expect(std.mem.endsWith(u8, r.h.view.document.?.target, ".swala/launch.json"));
+    try std.testing.expect(std.mem.endsWith(u8, r.h.view.document.?.target, ".swala" ++ std.fs.path.sep_str ++ "launch.json"));
 }
 
 test "debugging (#325 review): a broken launch.json said, plugins' defaults still offered; a folder switched ends the session" {

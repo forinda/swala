@@ -294,6 +294,9 @@ pub fn path(p: *const Pause, a: std.mem.Allocator, i: u32) error{OutOfMemory}![]
 
 const testing = std.testing;
 
+/// A local absolute path's start in tests: on Windows a drive's (#679).
+const test_root = if (@import("builtin").os.tag == .windows) "C:/" else "/";
+
 fn parsed(a: std.mem.Allocator, text: []const u8) !std.json.Value {
     return std.json.parseFromSliceLeaky(std.json.Value, a, text, .{});
 }
@@ -303,7 +306,7 @@ test "pause (#326): frames read, the first with a file shown; a relative path or
     defer p.deinit();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try p.takeFrames(try parsed(arena.allocator(), "{\"stackFrames\":[{\"id\":1,\"name\":\"memcpy\",\"line\":0,\"column\":0},{\"id\":2,\"name\":\"rel\",\"source\":{\"path\":\"a.zig\"},\"line\":3},{\"id\":3,\"name\":\"main\\nx\",\"source\":{\"path\":\"/p/main.zig\"},\"line\":12,\"column\":5},7]}"));
+    try p.takeFrames(try parsed(arena.allocator(), "{\"stackFrames\":[{\"id\":1,\"name\":\"memcpy\",\"line\":0,\"column\":0},{\"id\":2,\"name\":\"rel\",\"source\":{\"path\":\"a.zig\"},\"line\":3},{\"id\":3,\"name\":\"main\\nx\",\"source\":{\"path\":\"" ++ test_root ++ "p/main.zig\"},\"line\":12,\"column\":5},7]}"));
     const fs = p.frames.loaded;
     try testing.expectEqual(3, fs.len);
     try testing.expect(!fs[0].hasSource() and !fs[1].hasSource());
@@ -354,7 +357,7 @@ test "pause (#326): hostile answers bounded: 10,000 frames, 100,000 variables, o
 }
 
 test "pause (#326): every prefix and byte flip of a stackTrace and a variables answer read without a crash or a leak" {
-    const frames = "{\"stackFrames\":[{\"id\":1,\"name\":\"main\",\"source\":{\"path\":\"/p/a.zig\"},\"line\":3,\"column\":1}]}";
+    const frames = "{\"stackFrames\":[{\"id\":1,\"name\":\"main\",\"source\":{\"path\":\"" ++ test_root ++ "p/a.zig\"},\"line\":3,\"column\":1}]}";
     const vars = "{\"variables\":[{\"name\":\"x\",\"value\":\"3\",\"type\":\"i32\",\"variablesReference\":0},{\"name\":\"s\",\"value\":\"{...}\",\"variablesReference\":7}]}";
     for ([_][]const u8{ frames, vars }) |text| {
         var buf: [256]u8 = undefined;
