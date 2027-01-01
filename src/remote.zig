@@ -125,6 +125,7 @@ const win = struct {
     extern "kernel32" fn GetCurrentProcess() callconv(.winapi) HANDLE;
     extern "kernel32" fn GetFullPathNameW(name: [*:0]const u16, len: u32, buf: [*]u16, file: ?*?[*:0]u16) callconv(.winapi) u32;
     extern "kernel32" fn GetFileAttributesW(name: [*:0]const u16) callconv(.winapi) u32;
+    extern "kernel32" fn GetFinalPathNameByHandleW(h: HANDLE, buf: [*]u16, len: u32, flags: u32) callconv(.winapi) u32;
     extern "advapi32" fn OpenProcessToken(process: HANDLE, access: u32, token: *HANDLE) callconv(.winapi) c_int;
     extern "advapi32" fn GetTokenInformation(token: HANDLE, class: c_int, info: ?*anyopaque, len: u32, returned: *u32) callconv(.winapi) c_int;
     extern "advapi32" fn GetLengthSid(sid: *anyopaque) callconv(.winapi) u32;
@@ -276,6 +277,25 @@ const win = struct {
         }
         keep = true;
         return h;
+    }
+
+    /// `name` in the folder `held` by its final path (`X:\\…`, no
+    /// junction on it), in `buf`; null for a share's or one too long.
+    fn socketIn(held: HANDLE, name: []const u8, buf: []u8) ?[]const u8 {
+        var wide: [std.fs.max_path_bytes:0]u16 = undefined;
+        const n = GetFinalPathNameByHandleW(held, &wide, wide.len, 0); // FILE_NAME_NORMALIZED, VOLUME_NAME_DOS
+        if (n == 0 or n >= wide.len) return null;
+        var full: []const u16 = wide[0..n];
+        const long = std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\");
+        if (std.mem.startsWith(u16, full, long)) full = full[long.len..];
+        if (full.len < 3 or full[1] != ':' or full[2] != '\\') return null; // a share's (`UNC\\…`)
+        if (full.len * 3 > buf.len) return null;
+        const k = std.unicode.wtf16LeToWtf8(buf, full);
+        const sep: usize = if (buf[k - 1] == '\\') 0 else 1;
+        if (k + sep + name.len > buf.len) return null;
+        if (sep == 1) buf[k] = '\\';
+        @memcpy(buf[k + sep ..][0..name.len], name);
+        return buf[0 .. k + sep + name.len];
     }
 
     /// Whether every folder above `dir` (made absolute) on a drive is a
@@ -436,20 +456,19 @@ pub const Server = struct {
     /// A socket left by one that's gone is replaced.
     // ponytail: Linux and Windows only (#615, #673): on macOS nothing
     // checks who connects (`fromUs`); getpeereid there is the upgrade.
-    pub fn start(gpa: std.mem.Allocator, io: Io, path: []const u8, handler: Handler) StartError!*Server {
+    pub fn start(gpa: std.mem.Allocator, io: Io, asked: []const u8, handler: Handler) StartError!*Server {
         if (!served) return error.Unavailable;
         if (builtin.os.tag == .windows and refuse_elevated and win.elevated()) {
             log.info("remote: running as administrator; not serving (your other programs would drive it)", .{});
             return error.Unavailable;
         }
-        const address = net.UnixAddress.init(path) catch return error.Unavailable;
         // On Windows its folder, %LOCALAPPDATA%\swala, made when it isn't
         // there (taking %LOCALAPPDATA%'s permissions), and only one others
         // can't reach into, before anything at the path is touched; held
         // until the socket is the user's alone.
         const folder: if (builtin.os.tag == .windows) std.os.windows.HANDLE else void = if (builtin.os.tag == .windows) held: {
             // A bare name is in the working folder (#684 review).
-            const d = std.fs.path.dirname(path) orelse ".";
+            const d = std.fs.path.dirname(asked) orelse ".";
             Io.Dir.cwd().createDirPath(io, d) catch {};
             break :held win.holdPrivate(d) orelse {
                 log.warn("remote: others can reach into {s}; not serving", .{d});
@@ -457,6 +476,18 @@ pub const Server = struct {
             };
         } else {};
         defer if (builtin.os.tag == .windows) std.os.windows.CloseHandle(folder);
+        // On Windows the socket made through the held folder's own path,
+        // not the one asked: it holds no junction, and the folders on it
+        // hold the one held, so none can be renamed away (#684 review).
+        var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = if (builtin.os.tag == .windows)
+            win.socketIn(folder, std.fs.path.basename(asked), &real_buf) orelse {
+                log.warn("remote: {s}'s folder can't be named; not serving", .{asked});
+                return error.Unavailable;
+            }
+        else
+            asked;
+        const address = net.UnixAddress.init(path) catch return error.Unavailable;
         switch (there(io, path)) {
             .nothing => {},
             // Anything at the path that isn't a socket is someone's file:
