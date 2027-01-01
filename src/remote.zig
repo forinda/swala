@@ -234,11 +234,13 @@ const win = struct {
         wide[n] = 0;
         // FILE_LIST_DIRECTORY too: the sharing is checked only against
         // handles with a data right, so without it a rename goes through.
-        if (!plainAncestors(&wide)) return null;
         const h = CreateFileW(&wide, read_control | read_attributes | list_directory, 3, null, 3, open_reparse_point | backup_semantics, null);
         if (h == w.INVALID_HANDLE_VALUE) return null;
         var keep = false;
         defer if (!keep) w.CloseHandle(h);
+        // Its folders above checked once it's held: none of them can be
+        // renamed away, or a junction put in its place, from then on.
+        if (!plainAncestors(&wide)) return null;
         var info: extern struct { attributes: u32, tag: u32 } = undefined;
         if (GetFileInformationByHandleEx(h, 9, &info, @sizeOf(@TypeOf(info))) == 0) return null; // FileAttributeTagInfo
         if (info.attributes & 0x400 != 0 or info.attributes & 0x10 == 0) return null; // a reparse point, or not a folder
@@ -279,8 +281,8 @@ const win = struct {
     /// Whether every folder above `dir` (made absolute) on a drive is a
     /// plain folder, no junction or link: one there could be pointed
     /// elsewhere between the check and the bind, the held folder with
-    /// it (#684 review). A share's path, or one not read: false. A
-    /// folder holding the one held can't be renamed away meanwhile.
+    /// it (#684 review). A share's path, or one not read: false. Called
+    /// with `dir` held: a folder holding an open one can't be renamed.
     fn plainAncestors(dir: [*:0]const u16) bool {
         var full: [std.fs.max_path_bytes:0]u16 = undefined;
         const n = GetFullPathNameW(dir, full.len, &full, null);
@@ -1112,6 +1114,18 @@ test "remote on Windows (#673 review): an elevated swala doesn't serve; nor in a
     var sub_buf: [std.fs.max_path_bytes]u8 = undefined;
     try Io.Dir.cwd().createDirPath(testing.io, try std.fmt.bufPrint(&sub_buf, "{s}\\sub", .{private_dir}));
     try testing.expect(win.holdPrivate(try std.fmt.bufPrint(&sub_buf, "{s}\\sub", .{to_private})) == null);
+    // Held, the folders above it can't be renamed away either (and a
+    // junction put in their place).
+    {
+        const held = win.holdPrivate(try std.fmt.bufPrint(&sub_buf, "{s}\\sub", .{private_dir})) orelse return error.TestUnexpectedResult;
+        defer std.os.windows.CloseHandle(held);
+        var moved_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const moved = try std.fmt.bufPrint(&moved_buf, "{s}-moved", .{private_dir});
+        if (Io.Dir.cwd().rename(private_dir, Io.Dir.cwd(), moved, testing.io)) |_| {
+            Io.Dir.cwd().rename(moved, Io.Dir.cwd(), private_dir, testing.io) catch {};
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
     const sock = try std.fmt.bufPrint(grant_buf[0..], "{s}\\s.sock", .{open_dir});
     try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, sock, t.handler()));
     try testing.expectEqual(There.nothing, there(testing.io, sock));
