@@ -2,7 +2,7 @@
 
 swala can run the file you're editing, run entry points and tests from above their code, run the project's tasks,
 and debug a program with breakpoints. Everything here runs the project's code, so it works only in a
-[trusted folder](using.md), but for a plugin's own debug configurations (Debug the file), which start either way. It all
+[trusted folder](configuring.md#a-folders-own-settings), but for a plugin's own debug configurations (Debug the file), which start either way. It all
 works on Linux and Windows. On Windows, shell commands run through cmd.exe.
 
 ## Running code
