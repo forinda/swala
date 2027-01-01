@@ -2,7 +2,8 @@
 
 swala can run the file you're editing, run entry points and tests from above their code, run the project's tasks,
 and debug a program with breakpoints. Everything here runs the project's code, so it works only in a
-[trusted folder](using.md), and only on Linux for now: on Windows, trusting the folder isn't enough.
+[trusted folder](using.md). Debugging works on Linux and Windows; running files, entry points, tests and tasks only
+on Linux for now: on Windows, trusting the folder isn't enough for those.
 
 ## Running code
 
@@ -144,6 +145,7 @@ channel. **Stop Debugging** ends the session.
 
 Good to know:
 - One session runs at a time.
+- Debugging works on Linux and Windows, with a debugger swala starts or one listening on a port (`debugServer`).
 - Only you can start a debugger, never an agent. Agents can set a breakpoint's condition or log message, or add a
   watch, only in a trusted folder.
 

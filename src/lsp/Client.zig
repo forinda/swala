@@ -3049,7 +3049,7 @@ test "pull diagnostics (#652): every prefix and byte flip of a report reads with
 /// The real server tests' rig (#670): `fake_tool lsp` through zui's
 /// `Sources` on Windows, a Linux pipe pair elsewhere, pumped as a frame
 /// would.
-const RealRig = struct {
+pub const RealRig = struct {
     sources: @import("zui").Sources,
     io: std.Io,
     clock: i64 = 0,
@@ -3060,7 +3060,7 @@ const RealRig = struct {
         return spawnWith(r.io, argv, null, .pipe);
     }
 
-    fn spawner(r: *RealRig) Launch {
+    pub fn spawner(r: *RealRig) Launch {
         return .{ .ctx = r, .call = call };
     }
 
@@ -3076,7 +3076,7 @@ const RealRig = struct {
     }
 
     /// Ticks until zui has reaped every child (Windows; nothing to wait for elsewhere).
-    fn reaped(r: *RealRig) !void {
+    pub fn reaped(r: *RealRig) !void {
         if (builtin.os.tag != .windows) return;
         var rounds: usize = 0;
         while (r.sources.procs.items.len > 0 and rounds < 400) : (rounds += 1) {

@@ -25,13 +25,14 @@
 //! (`Heard.ended`). Everything the adapter sends is untrusted: a stream
 //! that can't be framed, a body that isn't a DAP message, or output it
 //! stops reading (`max_out`) ends the session: never the editor.
-// ponytail: Linux only, as the language servers' client (pipes and
-// sockets read with Linux's syscalls). Of the adapter's reverse requests
-// `runInTerminal` is heard (#327: `Heard.run_in_terminal`, answered by
-// `answer`), only from an adapter swala started: over TCP another local
-// user could be listening on the port (allowed once the listener's uid
-// is checked in /proc/net/tcp); `startDebugging` (child sessions) is
-// refused.
+// ponytail: Linux and Windows (#679: an adapter's pipes as the language
+// servers', `lsp/pipes.zig`; a port through `lsp/winsock.zig`, its event
+// in `sock_event`). Of the adapter's reverse requests `runInTerminal` is heard
+// (#327: `Heard.run_in_terminal`, answered by `answer`), only from an
+// adapter swala started: over TCP another local user could be listening
+// on the port (allowed once the listener's owner is checked: its uid in
+// /proc/net/tcp, on Windows `GetExtendedTcpTable`'s pid); `startDebugging`
+// (child sessions) is refused.
 
 const Client = @This();
 const std = @import("std");
@@ -39,6 +40,8 @@ const builtin = @import("builtin");
 const linux = std.os.linux;
 const framing = @import("../lsp/framing.zig");
 const lsp = @import("../lsp/Client.zig");
+const winsock = @import("../lsp/winsock.zig");
+const windows = builtin.os.tag == .windows;
 
 const log = std.log.scoped(.dap);
 
@@ -190,6 +193,10 @@ errors: std.ArrayList(u8) = .empty,
 /// `initialize` says `supportsRunInTerminalRequest`, and the request is
 /// heard (#327): an adapter swala started, not one over TCP.
 run_in_terminal: bool = false,
+/// Windows: the event a connection's socket sets (#679), made at the
+/// first `connect` and kept until `deinit`, so what watches it never
+/// holds a closed handle.
+sock_event: ?*anyopaque = null,
 
 pub fn init(gpa: std.mem.Allocator) Client {
     return .{ .gpa = gpa };
@@ -202,6 +209,7 @@ pub fn deinit(c: *Client) void {
     c.out.deinit(c.gpa);
     c.pending.deinit(c.gpa);
     c.errors.deinit(c.gpa);
+    if (windows) if (c.sock_event) |e| winsock.closeEvent(e);
     c.* = undefined;
 }
 
@@ -228,6 +236,7 @@ pub const ConnectError = error{ OutOfMemory, Refused, Failed };
 /// looked up, which could block) and sends `initialize` once connected.
 pub fn connect(c: *Client, addr: std.Io.net.IpAddress, adapter_id: []const u8) ConnectError!void {
     std.debug.assert(c.state == .dead);
+    if (windows) return c.connectWindows(addr, adapter_id);
     ignoreSigpipe();
     const family: u32 = switch (addr) {
         .ip4 => linux.AF.INET,
@@ -264,6 +273,21 @@ pub fn connect(c: *Client, addr: std.Io.net.IpAddress, adapter_id: []const u8) C
     c.to = .{ .fd = fd };
     c.from = .{ .fd = fd };
     c.state = if (connected) .initializing else .connecting;
+    try c.initialize(adapter_id);
+}
+
+/// Windows: a Winsock socket connecting, its events on `sock_event`; a
+/// refusal comes later, through `writable` (Windows retries a refused
+/// loopback connection for about 2 s).
+fn connectWindows(c: *Client, addr: std.Io.net.IpAddress, adapter_id: []const u8) ConnectError!void {
+    const ev = c.sock_event orelse winsock.makeEvent() orelse return error.Failed;
+    c.sock_event = ev;
+    const s = winsock.connect(addr, ev) catch return error.Failed;
+    c.reset();
+    c.run_in_terminal = false;
+    c.to = .{ .socket = s };
+    c.from = .{ .socket = s };
+    c.state = .connecting;
     try c.initialize(adapter_id);
 }
 
@@ -426,7 +450,12 @@ pub fn take(c: *Client, arena: std.mem.Allocator, bytes: []const u8, out: *std.A
 /// is checked first. An adapter gone, or one not reading while
 /// `out_limit` waits, ends the session.
 pub fn writable(c: *Client) void {
-    if (c.state == .connecting) {
+    if (windows and c.state == .connecting) switch (winsock.connectResult(c.to.socket)) {
+        .pending => return,
+        .connected => c.state = .initializing,
+        .failed => |code| return c.finishFmt(.gone, "couldn't connect to the adapter: {s}", .{winsock.words(code)}),
+    };
+    if (!windows and c.state == .connecting) {
         // Linux says no error while the connection is still being made:
         // it's made once the socket is writable (#353 review).
         var pfd = [_]linux.pollfd{.{ .fd = c.to.fdOf(), .events = linux.POLL.OUT, .revents = 0 }};
@@ -1130,6 +1159,115 @@ test "dap (#323): over TCP: connected without blocking, initialize sent; a port 
     } else |e| try testing.expectEqual(error.Refused, e);
 }
 
+test "dap (#679): over TCP on Windows: connected without blocking, initialize sent, answered; a port nobody listens on refused" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const l = try winsock.Listener.open();
+    var listening = true;
+    defer if (listening) l.close();
+    const ev = winsock.makeEvent() orelse return error.Failed;
+    defer winsock.closeEvent(ev);
+
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.c.connect(.{ .ip4 = .loopback(l.port) }, "debugpy");
+    try testing.expectEqual(.connecting, r.c.state);
+    try testing.expect(r.c.wantsWrite());
+    try testing.expect(r.c.sock_event != null);
+    const accepted = try l.accept(ev);
+    // The fake's ends: one socket, twice; closed once (its `out` let go
+    // of first).
+    r.f.in = .{ .socket = accepted };
+    r.f.out = .{ .socket = accepted };
+    defer r.f.out = .none;
+    // The connection told through the event, a moment later.
+    var waited: usize = 0;
+    while (r.c.state == .connecting and waited < 200) : (waited += 1) {
+        try r.pump();
+        if (r.c.state == .connecting) try std.Io.sleep(testing.io, .fromMilliseconds(10), .awake);
+    }
+    try testing.expectEqual(.initializing, r.c.state);
+    const init_ = blk: {
+        var tries: usize = 0;
+        while (tries < 200) : (tries += 1) {
+            try r.pump();
+            const a = try r.asked("initialize");
+            if (a.len > 0) break :blk a[0];
+            try std.Io.sleep(testing.io, .fromMilliseconds(10), .awake);
+        }
+        return error.TestUnexpectedResult;
+    };
+    try testing.expectEqualStrings("debugpy", str(get(init_, "arguments").?, "adapterID").?);
+    try r.answer(init_, true, "{}");
+    var tries: usize = 0;
+    while (r.c.state != .ready and tries < 200) : (tries += 1) {
+        try r.pump();
+        if (r.c.state != .ready) try std.Io.sleep(testing.io, .fromMilliseconds(10), .awake);
+    }
+    try testing.expectEqual(.ready, r.c.state);
+
+    // Nobody there: refused when the connection fails (Windows tries a
+    // refused loopback port again for about two seconds).
+    const log_level = testing.log_level;
+    defer testing.log_level = log_level;
+    testing.log_level = .err;
+    const port = l.port;
+    l.close();
+    listening = false;
+    var n: Rig = undefined;
+    n.init();
+    defer n.deinit();
+    try n.c.connect(.{ .ip4 = .loopback(port) }, "debugpy");
+    var polls: usize = 0;
+    while (n.c.state == .connecting and polls < 500) : (polls += 1) {
+        try n.pump();
+        if (n.c.state == .connecting) try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    }
+    try testing.expectEqual(.dead, n.c.state);
+    try testing.expectEqualStrings("couldn't connect to the adapter: connection refused", n.last().gone);
+}
+
+test "dap (#679): a real adapter process over stdio (Linux and Windows): initialized, ready, its stderr kept; disconnected, it exits and is reaped" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
+    var rig: lsp.RealRig = .{ .sources = .init(testing.allocator), .io = testing.io };
+    defer rig.sources.deinit();
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    try c.start(rig.spawner(), &.{ @import("build_options").fake_tool, "dap" }, "fake");
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var heard: std.ArrayList(Heard) = .empty;
+    var clock: i64 = 0;
+    var rounds: usize = 0;
+    var ended = false;
+    var initialized = false;
+    var disconnecting = false;
+    while (!ended and rounds < 2000) : (rounds += 1) {
+        clock += 5;
+        _ = rig.sources.tick(clock);
+        _ = try rig.sources.take(arena.allocator());
+        c.writable();
+        try c.readable(arena.allocator(), &heard);
+        try c.tick(clock, &heard, arena.allocator());
+        for (heard.items) |h| switch (h) {
+            .initialized => initialized = true,
+            .ended => ended = true,
+            else => {},
+        };
+        heard.clearRetainingCapacity();
+        if (initialized and c.state == .ready and !disconnecting) {
+            disconnecting = true;
+            c.readErrors();
+            try testing.expectEqualStrings("starting\n", c.errors.items);
+            try c.disconnect(false);
+        }
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expect(initialized);
+    try testing.expect(ended);
+    try rig.reaped();
+}
+
 test "dap (#353 review): a restarted session says no old failure; what was written dropped before more is queued" {
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -1193,23 +1331,18 @@ test "dap (#353 review): a TCP connection still being made stays connecting, and
 }
 
 test "dap (#323): a connection that doesn't come in time ends the session" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
-    // As connecting stays while the other end says nothing.
-    const fds = blk: {
-        var p: [2]i32 = undefined;
-        try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&p, .{ .NONBLOCK = true, .CLOEXEC = true })));
-        break :blk p;
-    };
-    defer _ = linux.close(fds[1]);
+    // As connecting stays while the other end says nothing (the clock
+    // alone: `tick` looks at no connection).
+    const ends = try lsp.pipes.memoryPair(testing.allocator, 4096);
     r.c.state = .connecting;
-    r.c.to = .{ .fd = fds[0] };
-    r.c.from = .{ .fd = fds[0] };
+    r.c.to = ends.writes;
+    r.c.from = ends.reads;
     try r.c.tick(0, &r.heard, r.a());
     try r.c.tick(connect_ms, &r.heard, r.a());
     try testing.expectEqual(.connecting, r.c.state);
@@ -1244,7 +1377,6 @@ test "dap (#325): the adapter's stderr read, at most what's kept, and closed wit
 }
 
 test "dap (#327): runInTerminal heard from an adapter swala started (said in initialize), answered with the process; refused over TCP and when hostile" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1317,7 +1449,6 @@ test "dap (#327): runInTerminal heard from an adapter swala started (said in ini
 }
 
 test "dap (#327): over TCP runInTerminal isn't offered and is refused when asked" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
