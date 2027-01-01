@@ -79,7 +79,9 @@ pub fn commandLine(a: std.mem.Allocator, argv: []const []const u8) error{ OutOfM
                 if (k > 0) try buf.append(a, ' ');
                 try appendArg(a, &buf, rest);
             }
-            if (std.mem.count(u8, buf.items[from..], "\"") > 2) {
+            // One argument keeps its own pair for cmd to take off: one
+            // more would turn its quotes inside out (a quoted `&` run).
+            if (i + 2 < argv.len and std.mem.count(u8, buf.items[from..], "\"") > 2) {
                 try buf.insert(a, from, '"');
                 try buf.append(a, '"');
             }
@@ -579,6 +581,7 @@ test "#671: argv as a Windows command line, read back as it was (std's rules); a
         .{ .argv = &.{ "cmd.exe", "/d", "/C", "echo a& exit" }, .line = "cmd.exe /d /C \"echo a& exit\"" },
         .{ .argv = &.{ "cmd.exe", "/c", "C:\\run.cmd", "x" }, .line = "cmd.exe /c C:\\run.cmd x" },
         .{ .argv = &.{ "other.exe", "/c", "a b", "c d" }, .line = "other.exe /c \"a b\" \"c d\"" },
+        .{ .argv = &.{ "cmd.exe", "/c", "echo \"a&b\"" }, .line = "cmd.exe /c \"echo \\\"a&b\\\"\"" },
     };
     for (cmd_cases) |c| {
         const got = try commandLine(testing.allocator, c.argv);
@@ -792,6 +795,18 @@ test "#684 review: cmd.exe /c runs a script whose path has a space with an argum
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(testing.allocator);
     try expectOutput(&p, &got, "arg=[an arg]");
+}
+
+test "#684 review: cmd.exe /c with one argument holding a quoted & doesn't run what follows it" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r = try Rig.init();
+    defer r.deinit();
+    var p = try r.spawn(&.{ "/d", "/c", "echo \"a&echo INJ\"& echo done" }, .{ .rows = 24, .cols = 80 });
+    defer p.deinit();
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(testing.allocator);
+    // Echoed as written, the & inside the quotes: not a second command.
+    try expectOutput(&p, &got, "a&echo INJ");
 }
 
 /// How many processes run in `p`'s job.
