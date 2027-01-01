@@ -10,8 +10,8 @@
 //! sockets on Windows are AFD handles that connect by blocking, and
 //! Winsock calls don't take them.
 //! https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsaeventselect
-// ponytail: zui has no TCP stream yet (forinda/z-ui issue to file: its
-// `debug/sock.zig` is a private twin of this); this file and the Linux
+// ponytail: zui has no TCP stream yet (forinda/z-ui#1122; its
+// `debug/sock.zig` is a private twin of this): this file and the Linux
 // connect in `dap/Client.zig` go once it ships. One event for reading,
 // writing and the connection: a wake reads and writes both. An IP
 // address only, no name looked up.
