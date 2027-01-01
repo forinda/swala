@@ -48,10 +48,12 @@
 
   // Terminal profiles: programs a new terminal can run, by name, each a
   // "path" (absolute or found on PATH), "args", "env" (null unsets) and
-  // "cwd". None set: the shells in /etc/shells are offered. A folder's
+  // "cwd". None set: the shells in /etc/shells are offered (Windows:
+  // PowerShell, Windows PowerShell, Command Prompt, Git Bash). A folder's
   // own profiles apply once it's trusted.
   "terminal.profiles": {},
-  // The profile Ctrl+` and Ctrl+Shift+` open; null: $SHELL.
+  // The profile Ctrl+` and Ctrl+Shift+` open; null: $SHELL (Windows:
+  // PowerShell, else Windows PowerShell, else Command Prompt).
   "terminal.default_profile": null,
 
   // The whole window's zoom in percent, 50 to 300. Ctrl+Shift+= and
@@ -171,14 +173,16 @@
   // ${fileBasename}, ${fileBasenameNoExtension}, ${workspaceFolder}…)
   // filled in and quoted, run in a terminal in the folder open; "repl"
   // the program Run Selection sends lines to; false turns one off.
+  // "windows" (its own "run" and "repl", or false) is used on Windows,
+  // through cmd.exe: a "run" or "repl" you set stands there too.
   "runners": {
-    "python": { "run": "python3 -u ${file}", "repl": "python3 -q" },
+    "python": { "run": "python3 -u ${file}", "repl": "python3 -q", "windows": { "run": "python -u ${file}", "repl": "python -q" } },
     "javascript": { "run": "node ${file}", "repl": "node" },
     "typescript": { "run": "node ${file}" },
     "zig": { "run": "zig run ${file}" },
-    "c": { "run": "cd ${fileDirname} && cc ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
-    "cpp": { "run": "cd ${fileDirname} && c++ ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
-    "rust": { "run": "cd ${fileDirname} && rustc ${fileBasename} && ./${fileBasenameNoExtension}" },
+    "c": { "run": "cd ${fileDirname} && cc ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && gcc ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
+    "cpp": { "run": "cd ${fileDirname} && c++ ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && g++ ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
+    "rust": { "run": "cd ${fileDirname} && rustc --crate-name main ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && rustc --crate-name main ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
     "go": { "run": "go run ${file}" },
     "java": { "run": "java ${file}", "repl": "jshell" },
     "ruby": { "run": "ruby ${file}", "repl": "irb" },

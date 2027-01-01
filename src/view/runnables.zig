@@ -195,7 +195,8 @@ pub fn press(v: *View, lens: lenses.Lens) error{OutOfMemory}!?[]const u8 {
 /// trusted, and so must `file`'s own folder once its links are resolved
 /// (#571 review: a file opened from elsewhere isn't the folder's code).
 pub fn refusal(v: *View, file: ?[]const u8) ?[]const u8 {
-    if (builtin.os.tag != .linux) return "Running isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet.";
+    // #686: Linux and Windows, as the terminal.
+    if (!@import("../lsp/Servers.zig").here) return "Running isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet.";
     if (!v.hasProject()) return "Open the file's folder and trust it to run it.";
     const trust_why = "Trust this folder to run its code (Trust Folder).";
     if (!v.trust.trusts(v.project.root)) return trust_why;
@@ -284,6 +285,9 @@ fn start(v: *View, cfg: *runs.Config, debug: bool) error{OutOfMemory}!void {
     const io = (fs orelse return).io;
     const program = env_probe.which(&buf, io, &map, argv[0]);
     if (!std.fs.path.isAbsolute(program)) return v.say(.info, "{s} isn't installed", .{argv[0]});
+    // A batch file is read by cmd.exe, its arguments too: never started
+    // as a program (#686, as the terminal refuses one).
+    if (builtin.os.tag == .windows and @import("../terminal/conpty.zig").isScript(program)) return v.say(.info, "{s} is a batch file (.cmd or .bat): a runner can't start one directly", .{std.fs.path.basename(program)});
     const vars_out = try a.alloc(env_probe.Var, env.len);
     for (env, vars_out) |x, *o| o.* = .{ .name = x.name, .value = x.value };
     const s = try of(v);

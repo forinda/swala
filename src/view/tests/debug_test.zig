@@ -56,8 +56,7 @@ const Rig = struct {
         r.enabled = .{&r.plug};
         r.p.config.enabled = &r.enabled;
         (try debugging.of(&r.h.view)).launcher = r.fake.launch();
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        try std.testing.expect(try r.h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/main.zig", .{r.h.view.project.root})));
+        try std.testing.expect(try r.h.view.openFile(try r.mainPath()));
         try r.h.frame();
     }
 
@@ -120,11 +119,23 @@ const Rig = struct {
         try std.testing.expectEqual(.running, (try debugging.of(&r.h.view)).session.state);
     }
 
+    /// The test tool's absolute path (a debugger's program runs in the
+    /// folder, not here).
+    fn fakeTool(r: *Rig) ![]const u8 {
+        return std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, @import("build_options").fake_tool, r.arena.allocator());
+    }
+
+    /// main.zig's path in the folder, as the system writes it.
+    fn mainPath(r: *Rig) ![]const u8 {
+        return std.fs.path.join(r.arena.allocator(), &.{ r.h.view.project.root, "main.zig" });
+    }
+
     /// Stopped at line `line` (from 1) of main.zig, column `column`.
     fn stopAt(r: *Rig, line: u32, column: u32) ![]const []const u8 {
         const a = r.arena.allocator();
         try r.fake.send("{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":\"breakpoint\",\"threadId\":1}}");
-        const frames = try std.fmt.allocPrint(a, "{{\"stackFrames\":[{{\"id\":7,\"name\":\"main\",\"source\":{{\"path\":\"{s}/main.zig\"}},\"line\":{d},\"column\":{d}}}]}}", .{ r.h.view.project.root, line, column });
+        // The path as JSON: a Windows one's backslashes escaped.
+        const frames = try std.fmt.allocPrint(a, "{{\"stackFrames\":[{{\"id\":7,\"name\":\"main\",\"source\":{{\"path\":{f}}},\"line\":{d},\"column\":{d}}}]}}", .{ std.json.fmt(try r.mainPath(), .{}), line, column });
         return r.serve(&.{
             .{ "threads", "{\"threads\":[{\"id\":1,\"name\":\"main\"}]}" },
             .{ "stackTrace", frames },
@@ -139,19 +150,18 @@ const Rig = struct {
     }
 };
 
-test "debugging (#615): off Linux, F5 says debugging isn't here yet, not that a configuration is missing" {
-    if (@import("builtin").os.tag == .linux) return error.SkipZigTest;
+test "debugging (#615): off Linux and Windows, F5 says debugging isn't here yet, not that a configuration is missing" {
+    if (@import("../../lsp/Servers.zig").here) return error.SkipZigTest;
     var h: Harness = undefined;
     try h.init("");
     defer h.deinit();
     try h.frame();
     h.key(.f5, .{});
     try h.frame();
-    try std.testing.expect(std.mem.startsWith(u8, h.view.notice.text(), "Debugging isn't on Windows yet"));
+    try std.testing.expect(std.mem.startsWith(u8, h.view.notice.text(), "Debugging isn't on this system yet"));
 }
 
 test "debugging (#325): an untrusted folder's launch.json listed as gated; agents refused, the person told why and nothing started" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -165,7 +175,6 @@ test "debugging (#325): an untrusted folder's launch.json listed as gated; agent
 }
 
 test "debugging (#325): trusted, the folder's configuration starts its debugger with its variables filled in; a second start refused while it runs; agents never start one" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -197,7 +206,6 @@ test "debugging (#325): trusted, the folder's configuration starts its debugger 
 }
 
 test "debugging (#325): a plugin's default for the shown Zig file runs for the person in an untrusted folder; Open launch.json makes one" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -230,11 +238,10 @@ test "debugging (#325): a plugin's default for the shown Zig file runs for the p
     const made = try r.p.read(".swala/launch.json");
     defer std.testing.allocator.free(made);
     try std.testing.expectEqualStrings(debugging.template, made);
-    try std.testing.expect(std.mem.endsWith(u8, r.h.view.document.?.target, ".swala/launch.json"));
+    try std.testing.expect(std.mem.endsWith(u8, r.h.view.document.?.target, ".swala" ++ std.fs.path.sep_str ++ "launch.json"));
 }
 
 test "debugging (#325 review): a broken launch.json said, plugins' defaults still offered; a folder switched ends the session" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -263,7 +270,6 @@ fn has(list: []const []const u8, x: []const u8) bool {
 }
 
 test "debugging (#326): a stop shows its file with the caret at its line and UTF-16 column, the line highlighted and said; F10 steps, the highlight gone; F5 continues; Shift+F5 stops" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -312,7 +318,6 @@ test "debugging (#326): a stop shows its file with the caret at its line and UTF
 }
 
 test "debugging (#326): F5 with nothing being debugged starts the only configuration; agents' steps answered in JSON; nothing running answered" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -346,7 +351,6 @@ test "debugging (#326): F5 with nothing being debugged starts the only configura
 }
 
 test "debugging (#326): the Run and Debug view: Ctrl+Shift+D toggles it; its tree reads the stack, variables, watches and breakpoints" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -388,7 +392,6 @@ test "debugging (#326): the Run and Debug view: Ctrl+Shift+D toggles it; its tre
 }
 
 test "debugging (#326): watches kept per folder in the state folder; an agent's refused untrusted; removed by index" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -408,12 +411,11 @@ test "debugging (#326): watches kept per folder in the state folder; an agent's 
 }
 
 test "debugging (#326): Edit Breakpoint on the caret's line: filled, nothing added before Save; Save sets the fields, a running session told; Remove takes it out" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
     try r.h.w.resize(900, 700, 1);
-    const path = try std.fmt.allocPrint(r.arena.allocator(), "{s}/main.zig", .{r.h.view.project.root});
+    const path = try r.mainPath();
     _ = try r.run(Buffer.local, "edit_breakpoint_here", "{}");
     try r.h.frame();
     const d = try debugging.of(&r.h.view);
@@ -445,7 +447,6 @@ test "debugging (#326): Edit Breakpoint on the caret's line: filled, nothing add
 }
 
 test "debugging (#326 review): continue_debugging run as a command starts nothing (a remote client names the local author too); only the key does" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -457,7 +458,6 @@ test "debugging (#326 review): continue_debugging run as a command starts nothin
 }
 
 test "debugging (#326 review): Ctrl+Shift+D gives the tree the keys and F6 reaches it; View › Outline after it shows the Outline alone" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -486,7 +486,6 @@ fn focusedNode(r: *Rig, role: anytype, label: []const u8) bool {
 }
 
 test "debugging (#326 review): Restart without the adapter's starts the same configuration again once it ends; a Stop or a folder switch in between starts nothing" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -513,7 +512,6 @@ fn says(r: *Rig, role: anytype, label_part: []const u8) ?zui.semantics.Node {
 }
 
 test "debugging (#327): the Debug Console: Ctrl+Shift+Y opens it with the field's keys; Enter evaluates, the answer in its document; Up and Down walk what was typed; Escape the text's; Clear empties it; the tab listed once a session started" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -597,7 +595,6 @@ test "debugging (#327): the Debug Console: Ctrl+Shift+Y opens it with the field'
 }
 
 test "debugging (#327): an agent's debug_evaluate refused untrusted; trusted, a token and its result in debug_session" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -611,7 +608,6 @@ test "debugging (#327): an agent's debug_evaluate refused untrusted; trusted, a 
 }
 
 test "debugging (#327): paused, the pointer resting on a name asks its value (hover) and shows it over the name; off it, gone" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -660,7 +656,6 @@ test "debugging (#327): paused, the pointer resting on a name asks its value (ho
 }
 
 test "debugging (#327): debug_evaluate at the window with none fills the console's field with the expression at the caret" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -673,7 +668,6 @@ test "debugging (#327): debug_evaluate at the window with none fills the console
 }
 
 test "debugging (#327): a debugger's runInTerminal runs its program in a terminal tab, the text keeping the keys; the adapter told its process" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -681,7 +675,11 @@ test "debugging (#327): a debugger's runInTerminal runs its program in a termina
     r.h.view.terminals.gpa = std.testing.allocator;
     r.h.view.terminals.io = std.testing.io;
     try r.started();
-    try r.fake.send("{\"seq\":30,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{\"title\":\"Debuggee\",\"cwd\":\"/tmp\",\"args\":[\"/bin/sh\",\"-c\",\"echo hi; sleep 5\"]}}");
+    // The program the same on every system: the test tool, hanging.
+    var req: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer req.deinit();
+    try std.json.Stringify.value(.{ .seq = 30, .type = "request", .command = "runInTerminal", .arguments = .{ .title = "Debuggee", .cwd = r.h.view.project.root, .args = &[_][]const u8{ try r.fakeTool(), "hang" } } }, .{}, &req.writer);
+    try r.fake.send(req.written());
     var pid: ?i64 = null;
     var rounds: usize = 0;
     while (pid == null and rounds < 200) : (rounds += 1) {
@@ -694,11 +692,10 @@ test "debugging (#327): a debugger's runInTerminal runs its program in a termina
     }
     try std.testing.expectEqual(@as(i64, r.h.view.terminals.list.items[0].pty.pid), pid.?);
     try std.testing.expect(r.h.view.terminals.shown);
-    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "runs sh in a terminal") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r.h.view.notice.text(), "runs fake-tool") != null);
 }
 
 test "debugging (#327 review): a program asked for whose request is gone (the session ended, Stop, a folder switch) runs nothing when the dock next opens" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -707,7 +704,7 @@ test "debugging (#327 review): a program asked for whose request is gone (the se
     r.h.view.terminals.io = std.testing.io;
     try r.started();
     // Left from a request the session no longer waits on.
-    try r.h.view.terminals.openRun(99, .{ .name = "old", .path = "/bin/sh", .args = &.{ "-c", "sleep 5" }, .cwd = "/tmp" });
+    try r.h.view.terminals.openRun(99, .{ .name = "old", .path = try r.fakeTool(), .args = &.{"hang"}, .cwd = r.h.view.project.root });
     var i: usize = 0;
     while (i < 5) : (i += 1) try r.h.frame();
     try std.testing.expectEqual(@as(usize, 0), r.h.view.terminals.list.items.len);
@@ -727,7 +724,6 @@ test "debugging (#484 review): Step Over chosen in the palette with nothing debu
 }
 
 test "debugging (#484 review): paused on a breakpoint's line with an error there: the marker says all three" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -748,7 +744,6 @@ test "debugging (#484 review): paused on a breakpoint's line with an error there
 }
 
 test "debugging (#484 review): Edit Breakpoint open while an agent adds a line above: Save edits that breakpoint where it moved" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -773,7 +768,6 @@ test "debugging (#484 review): Edit Breakpoint open while an agent adds a line a
 }
 
 test "debugging (#484 review): two Deletes in one frame on a breakpoint's row take it out once, adding none back" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -796,7 +790,6 @@ test "debugging (#484 review): two Deletes in one frame on a breakpoint's row ta
 }
 
 test "debugging (#484 review): what the old folder's session says while it ends stays out of the new folder's console" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -813,7 +806,6 @@ test "debugging (#484 review): what the old folder's session says while it ends 
 }
 
 test "debugging (#506): the Paused notice sits above the bottom dock: a click on the Debug Console field's right part focuses it; with the panel on the right, left of it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();

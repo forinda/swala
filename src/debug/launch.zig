@@ -264,7 +264,7 @@ const Filler = struct {
                 return "";
             };
             const base = std.fs.path.basename(file);
-            const rel = if (v.root) |r| (if (std.mem.startsWith(u8, file, r) and file.len > r.len and file[r.len] == '/') file[r.len + 1 ..] else file) else file;
+            const rel = if (v.root) |r| relativeTo(file, r) else file;
             if (std.mem.eql(u8, n, "file")) return file;
             if (std.mem.eql(u8, n, "fileBasename")) return base;
             if (std.mem.eql(u8, n, "fileBasenameNoExtension")) return base[0 .. base.len - std.fs.path.extension(base).len];
@@ -276,6 +276,14 @@ const Filler = struct {
         return null;
     }
 };
+
+/// `file` relative to `root` when inside it, else as it is; a root ending
+/// in its separator (`/`, `C:\\`) too (#684 review).
+fn relativeTo(file: []const u8, root: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, file, root) or file.len == root.len or root.len == 0) return file;
+    if (std.fs.path.isSep(root[root.len - 1])) return file[root.len..];
+    return if (std.fs.path.isSep(file[root.len])) file[root.len + 1 ..] else file;
+}
 
 /// `v` with each string filled in; keys and other values as they are.
 fn fillValue(arena: std.mem.Allocator, v: std.json.Value, map: *const Map, root: ?[]const u8, extra: tool_path.Extra) error{ OutOfMemory, Unknown }!std.json.Value {
@@ -555,4 +563,28 @@ test "fillArg (#571): one argument filled as launch.json's strings are, ${symbol
     try std.testing.expectError(error.Unsupported, fillArg(a, "${input:x}", &map, vars, &why));
     try std.testing.expect(std.mem.indexOf(u8, why, "input:x") != null);
     try std.testing.expectError(error.NeedsFile, fillArg(a, "${file}", &map, .{ .root = "/w" }, &why));
+}
+
+test "fillArg (#684 review): on Windows ${relativeFile} and ${relativeFileDirname} relative to the folder by `\\`" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var map: Map = .init(std.testing.allocator);
+    defer map.deinit();
+    var why: []const u8 = "";
+    const vars: Vars = .{ .root = "C:\\work", .file = "C:\\work\\src\\main.py" };
+    try std.testing.expectEqualStrings("src\\main.py", try fillArg(a, "${relativeFile}", &map, vars, &why));
+    try std.testing.expectEqualStrings("src", try fillArg(a, "${relativeFileDirname}", &map, vars, &why));
+    try std.testing.expectEqualStrings("C:\\workshop\\a.py", try fillArg(a, "${relativeFile}", &map, .{ .root = "C:\\work", .file = "C:\\workshop\\a.py" }, &why));
+    try std.testing.expectEqualStrings("work\\a.py", try fillArg(a, "${relativeFile}", &map, .{ .root = "C:\\", .file = "C:\\work\\a.py" }, &why));
+}
+
+test "fillArg (#684 review): a folder open at the root: ${relativeFile} relative to it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var map: Map = .init(std.testing.allocator);
+    defer map.deinit();
+    var why: []const u8 = "";
+    try std.testing.expectEqualStrings("w/a.zig", try fillArg(arena.allocator(), "${relativeFile}", &map, .{ .root = "/", .file = "/w/a.zig" }, &why));
 }

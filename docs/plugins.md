@@ -309,7 +309,7 @@ your request. `runtime: "node"` runs its own copy with Node.js. Its `install_hin
 `Needs <program>: <hint>`, and said again when it isn't installed. `default`
 puts it first among the composers offered, and only a plugin swala ships may say so (in one you install it's left
 out, warned). A plugin of composers is best `off_by_default`: what an agent does is asked for, not given. Composers
-are shown and started by the composer view ([Composer](using.md#composer)).
+are shown and started by the composer view ([Composer](composer.md)).
 
 A formatter is given the file's text on stdin and writes the formatted text on stdout, run in the folder open. It has
 5 seconds, and its output may be at most 8 times the input and 16 MiB. A non-zero exit, or output that isn't UTF-8,
@@ -331,14 +331,14 @@ a missing symbol, an ABI the runtime doesn't take), or whose highlights query do
 `lexer` rules instead, and the log says why; so is one that crashed swala last time, and every one in a static
 musl build of swala, which can't load libraries (the releases link glibc and load them). A grammar with a language's
 name swala or an earlier plugin has already is left out. Grammars are native code running inside swala: only
-plugins in the folders above are loaded, never a project's own. On Linux each grammar library is tried first in a
+plugins in the folders above are loaded, never a project's own. On Linux and Windows each grammar library is tried first in a
 child process of its own, `swala --plugin probe <library> <symbol>` with its queries on stdin: loaded, its language
 function called, its ABI checked, its queries compiled and a sample parsed, within 2 seconds. Only one that passes is
 loaded into swala; one that fails, crashes or hangs is colored by its `lexer` rules, said once in the window and in
 Output's `Grammars` channel, and never brought into swala. The probe catches a library that fails or crashes while
 loading, compiling its queries or parsing its sample; one that passes is parsed in swala from then on, so a grammar
 that crashes only on some later text still takes swala down (and is turned off at the next start).
-The answer is kept in `~/.cache/swala/grammars.txt` by the library's path, size and time, so a library is tried once
+The answer is kept in `~/.cache/swala/grammars.txt` (on Windows `%LOCALAPPDATA%\swala\grammars.txt`) by the library's path, size and time, so a library is tried once
 per version; a probe that ran out of time is tried again at the next start. A grammar with `lexer` rules and no
 `highlights` (`.env`'s) has no library: its files are colored by those rules alone.
 
@@ -358,8 +358,8 @@ largest grammars fit well: SQL's library is 13.6 MB, C++'s, C#'s and Kotlin's 5â
 grammar's `source` (`{ "repository": "https://â€¦", "rev": "<40 hex>", "path": "src" }`) is what the repo builds it
 from. It reads each plugin as one you install, so a composer's `default` is a problem; `--shipped` reads them as
 swala's own. Loading a grammar runs its code: check only plugins you would install. A swala that can't load grammar
-libraries (Windows, a static musl build) says so as a problem for each grammar, so its check never passes: check with
-a release build on glibc Linux (another machine, a VM or a container).
+libraries (a static musl build) says so as a problem for each grammar, so its check never passes: check with
+a release build on glibc Linux (another machine, a VM or a container) or on Windows.
 
 Plugins sit between the machine's settings and yours: a plugin's server replaces the shipped or machine one for its
 language, and yours replaces the plugin's. Two plugins with a server for one language: the first by id is used, and

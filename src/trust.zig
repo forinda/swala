@@ -42,10 +42,15 @@ pub const Trust = struct {
         // A path with `.` or `..` parts isn't where its text says: not
         // trusted by its text (callers pass real paths).
         if (std.fs.path.isAbsolute(folder) and !normal(folder)) return false;
-        const f = std.mem.trimEnd(u8, folder, "/");
+        const f = trimmed(folder);
         for (t.folders.items) |p| {
             if (std.mem.eql(u8, p, "/")) return true;
-            if (std.mem.startsWith(u8, f, p) and (f.len == p.len or f[p.len] == '/')) return true;
+            // A drive's root (`C:\\`) ends in its separator: all under it.
+            if (std.mem.indexOfScalar(u8, seps, p[p.len - 1]) != null) {
+                if (std.mem.startsWith(u8, folder, p) or std.mem.eql(u8, f, p)) return true;
+                continue;
+            }
+            if (std.mem.startsWith(u8, f, p) and (f.len == p.len or std.mem.indexOfScalar(u8, seps, f[p.len]) != null)) return true;
         }
         return false;
     }
@@ -53,7 +58,7 @@ pub const Trust = struct {
     /// Trusts `folder` (absolute, one line) or takes it out: only its own
     /// line, not a folder it's in.
     pub fn set(t: *Trust, gpa: std.mem.Allocator, folder: []const u8, trusted: bool) error{OutOfMemory}!void {
-        const f = if (folder.len > 1) std.mem.trimEnd(u8, folder, "/") else folder;
+        const f = trimmed(folder);
         if (!usable(f)) return;
         for (t.folders.items, 0..) |p, i| if (std.mem.eql(u8, p, f)) {
             if (trusted) return;
@@ -112,8 +117,20 @@ pub const Trust = struct {
 
 /// An absolute path on one line that fits.
 /// No `.` or `..` part.
+/// A path's separators: `\\` too on Windows (#684 review).
+const seps = if (@import("builtin").os.tag == .windows) "/\\" else "/";
+
+/// `path` without its trailing separators, a root keeping its own
+/// (`/`, `C:\\`: `C:` alone is drive-relative, #684 review).
+fn trimmed(path: []const u8) []const u8 {
+    const f = std.mem.trimEnd(u8, path, seps);
+    if (f.len == 0) return path[0..@min(path.len, 1)];
+    if (f.len == 2 and f[1] == ':' and path.len > 2) return path[0..3];
+    return f;
+}
+
 fn normal(path: []const u8) bool {
-    var parts = std.mem.splitScalar(u8, path, '/');
+    var parts = std.mem.splitAny(u8, path, seps);
     while (parts.next()) |p| if (std.mem.eql(u8, p, ".") or std.mem.eql(u8, p, "..")) return false;
     return true;
 }
@@ -171,4 +188,25 @@ test "trust: past max the oldest goes" {
     for (0..max + 1) |i| try t.set(testing.allocator, try std.fmt.bufPrint(&buf, "/f{d}", .{i}), true);
     try testing.expectEqual(max, t.folders.items.len);
     try testing.expect(!t.trusts("/f0") and t.trusts("/f256"));
+}
+
+test "trust (#684 review): on Windows a folder trusted trusts those inside it by `\\` too" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var t: Trust = .{};
+    defer t.deinit(testing.allocator);
+    try t.set(testing.allocator, "C:\\work\\", true);
+    try testing.expect(t.trusts("C:\\work"));
+    try testing.expect(t.trusts("C:\\work\\src"));
+    try testing.expect(t.trusts("C:\\work/src"));
+    try testing.expect(!t.trusts("C:\\workshop"));
+    try testing.expect(!t.trusts("C:\\work\\..\\other"));
+    // A drive's root trusts all of it, and reads back.
+    var r: Trust = .{};
+    defer r.deinit(testing.allocator);
+    try r.set(testing.allocator, "D:\\", true);
+    try testing.expectEqual(1, r.folders.items.len);
+    try testing.expectEqualStrings("D:\\", r.folders.items[0]);
+    try testing.expect(r.trusts("D:\\"));
+    try testing.expect(r.trusts("D:\\work\\src"));
+    try testing.expect(!r.trusts("C:\\work"));
 }

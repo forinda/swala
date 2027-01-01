@@ -52,8 +52,8 @@ fn remoteMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Enviro
         return 2;
     }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = remote.socketPath(&buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse {
-        std.debug.print("swala: no socket: set XDG_RUNTIME_DIR or SWALA_SOCKET\n", .{});
+    const path = remote.socketPathIn(&buf, env) orelse {
+        std.debug.print("swala: no socket: set {s} or SWALA_SOCKET\n", .{if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR"});
         return 1;
     };
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -149,7 +149,7 @@ fn gather(a: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map,
         .shell_version = if (linux) shellVersion(a, io, env) else null,
     });
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = remote.socketPath(&path_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse return;
+    const path = remote.socketPathIn(&path_buf, env) orelse return;
     // A swala stopped or busy: its rows left out, the rest printed.
     const reply = remote.callWithin(a, io, path, "info", null, info_ms) catch return;
     const value = std.json.parseFromSliceLeaky(std.json.Value, a, reply, .{}) catch return;
@@ -318,7 +318,7 @@ fn waitMain(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.
         try paths.append(.{ .string = real });
     }
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const socket = remote.socketPath(&buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")) orelse return null;
+    const socket = remote.socketPathIn(&buf, env) orelse return null;
     return waitRemote(gpa, io, socket, paths);
 }
 
@@ -489,13 +489,20 @@ pub fn main(init: std.process.Init) !u8 {
     // `--plugin probe`) before it's loaded here; answers kept in the cache
     // folder. Set before anything opens a file.
     var probe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (comptime builtin.os.tag == .linux and languages.Library.loads_grammars) {
+    // #672: on Windows the exe's own path (no /proc there).
+    var probe_exe: [std.fs.max_path_bytes]u8 = undefined;
+    var probe_argv: [3][]const u8 = .{ "/proc/self/exe", "--plugin", "probe" };
+    const probes = (builtin.os.tag == .linux or builtin.os.tag == .windows) and languages.Library.loads_grammars;
+    if (comptime builtin.os.tag == .windows) {
+        if (std.process.executablePath(io, &probe_exe)) |n| probe_argv[0] = probe_exe[0..n] else |_| probe_argv[0] = "";
+    }
+    if (comptime probes) if (probe_argv[0].len > 0) {
         const cache: ?[]const u8 = if (startup.cacheDir(&probe_buf, env.get("XDG_CACHE_HOME"), env.get("HOME"))) |d|
             std.fmt.bufPrint(probe_buf[d.len..], "{s}/grammars.txt", .{d}) catch null
         else
             null;
-        languages.prober = .{ .io = io, .argv = &.{ "/proc/self/exe", "--plugin", "probe" }, .cache = cache };
-    }
+        languages.prober = .{ .io = io, .argv = &probe_argv, .cache = cache };
+    };
     var s: Startup = undefined;
     s.init(gpa, io, env, &ui, path, phases, true) catch |e| switch (e) {
         error.CannotOpen => {
@@ -534,7 +541,9 @@ pub fn main(init: std.process.Init) !u8 {
     defer penv.deinit();
     s.files.env = &penv;
     defer s.files.env = null;
-    var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config };
+    // #670: on Windows servers are the window's `Sources` children (servers
+    // go before the Ui: `servers.deinit` runs first).
+    var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config, .sources = &ui.sources };
     var servers = try Servers.init(gpa, &s.config, &s.files, spawner.launch(), root);
     // #259: swala's own runtimes beside the user's plugins.
     var runtimes_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -766,7 +775,7 @@ pub fn main(init: std.process.Init) !u8 {
     // Commands from other programs (`swala --remote`, remote.zig): run on
     // the server's thread while no frame is being built.
     var remote_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const server: ?*remote.Server = if (remote.socketPath(&remote_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR"))) |p|
+    const server: ?*remote.Server = if (remote.socketPathIn(&remote_buf, env)) |p|
         remote.Server.start(gpa, io, p, app.handler(&ui)) catch |e| switch (e) {
             error.InUse => blk: {
                 std.log.info("remote: another swala serves {s}", .{p});
@@ -783,12 +792,23 @@ pub fn main(init: std.process.Init) !u8 {
     // git's editor for a rebase started here (#430): this swala, reached
     // through the socket it serves; a path a shell can't take quoted, none.
     var editor_buf: [std.fs.max_path_bytes + 16]u8 = undefined;
+    var sock_abs_buf: [2 * std.fs.max_path_bytes]u8 = undefined;
     if (server != null) {
         var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
         if (std.process.executablePath(io, &exe_buf)) |n| {
             if (std.mem.indexOfScalar(u8, exe_buf[0..n], '\'') == null) if (std.fmt.bufPrint(&editor_buf, "'{s}' --wait", .{exe_buf[0..n]})) |cmd| {
-                app.view.git_editor = cmd;
-                app.view.remote_socket = remote.socketPath(&remote_buf, env.get("SWALA_SOCKET"), env.get("XDG_RUNTIME_DIR")).?;
+                // Absolute: git runs the editor in the repository's folder,
+                // not this one (#684 review).
+                const sock = remote.socketPathIn(&remote_buf, env).?;
+                if (std.fs.path.isAbsolute(sock)) {
+                    app.view.git_editor = cmd;
+                    app.view.remote_socket = sock;
+                } else if (std.Io.Dir.cwd().realPathFile(io, ".", &sock_abs_buf)) |cwd_len| {
+                    if (std.fmt.bufPrint(sock_abs_buf[cwd_len..], "{c}{s}", .{ std.fs.path.sep, sock })) |tail| {
+                        app.view.git_editor = cmd;
+                        app.view.remote_socket = sock_abs_buf[0 .. cwd_len + tail.len];
+                    } else |_| {}
+                } else |_| {}
             } else |_| {};
         } else |e| std.log.info("rebase: swala's own path unknown ({t}): no rebase from here", .{e});
     }
@@ -1911,9 +1931,14 @@ const App = struct {
         // Profiles (#311): config.json's, else the shells there are.
         if (t.shells == null) {
             t.shells = .init(app.gpa);
-            var root = std.Io.Dir.cwd().openDir(app.io, "/", .{}) catch null;
-            defer if (root) |*r| r.close(app.io);
-            if (root) |r| t.shell_profiles = profiles.detect(t.shells.?.allocator(), app.io, r) catch &.{};
+            if (builtin.os.tag == .windows) {
+                // #671: from SystemRoot, ProgramFiles, COMSPEC and PATH.
+                if (t.env) |e| t.shell_profiles = profiles.detectWindows(t.shells.?.allocator(), app.io, &e.process) catch &.{};
+            } else {
+                var root = std.Io.Dir.cwd().openDir(app.io, "/", .{}) catch null;
+                defer if (root) |*r| r.close(app.io);
+                if (root) |r| t.shell_profiles = profiles.detect(t.shells.?.allocator(), app.io, r) catch &.{};
+            }
         }
         t.profiles = profiles.offered(f.arena, app.config.terminal_profiles, t.shell_profiles) catch t.shell_profiles;
         t.default_profile = app.config.terminal_default_profile;
@@ -3539,6 +3564,7 @@ test {
     _ = @import("lsp/catalog.zig");
     _ = @import("lsp/runtime.zig");
     _ = @import("terminal/pty.zig");
+    _ = @import("terminal/conpty.zig");
     _ = @import("terminal/colors.zig");
     _ = @import("terminal/vt.zig");
     _ = @import("terminal/keys.zig");
@@ -4942,7 +4968,9 @@ fn gitThroughSwala(r: *WaitRig, exe: []const u8, socket: []const u8, args: []con
     const gpa = std.testing.allocator;
     var env = try std.testing.environ.createMap(gpa);
     defer env.deinit();
-    const editor = try std.fmt.allocPrint(gpa, "{s} --wait", .{exe});
+    // Quoted on Windows: git runs its editor through sh, which would take
+    // the path's backslashes for escapes.
+    const editor = try std.fmt.allocPrint(gpa, if (builtin.os.tag == .windows) "'{s}' --wait" else "{s} --wait", .{exe});
     defer gpa.free(editor);
     for ([_][]const u8{ "GIT_EDITOR", "VISUAL", "EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_DIR", "GIT_WORK_TREE" }) |k| _ = env.swapRemove(k);
     try env.put("SWALA_SOCKET", socket);
@@ -5000,8 +5028,8 @@ fn expectGitOut(root: []const u8, args: []const []const u8, want: []const u8) !v
     try std.testing.expectEqualStrings(want, got);
 }
 
-test "git's editor (#427): core.editor \"swala --wait\" for commit, rebase -i, tag and merge, through a running swala" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+test "git's editor (#427, #673): core.editor \"swala --wait\" for commit, rebase -i, tag and merge, through a running swala" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
     const built = @import("test_options").swala_exe;
     if (built.len == 0) return error.SkipZigTest;
     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -5013,7 +5041,22 @@ test "git's editor (#427): core.editor \"swala --wait\" for commit, rebase -i, t
     // path is too long for a socket.
     var sock_buf: [std.fs.max_path_bytes]u8 = undefined;
     var socket = try std.fmt.bufPrint(&sock_buf, "{s}/s", .{r.root});
-    if (socket.len > std.Io.net.UnixAddress.max_len) {
+    // On Windows a folder of its own in %LOCALAPPDATA%: a checkout's may
+    // let others in, where swala doesn't serve (#673).
+    var sock_dir: ?[]const u8 = null;
+    defer if (sock_dir) |d| std.Io.Dir.cwd().deleteTree(std.testing.io, d) catch {};
+    remote.refuse_elevated = false;
+    defer remote.refuse_elevated = true;
+    if (builtin.os.tag == .windows) {
+        const local = std.testing.environ.getWindows(std.unicode.wtf8ToWtf16LeStringLiteral("LOCALAPPDATA")) orelse return error.SkipZigTest;
+        var n = std.unicode.wtf16LeToWtf8(&sock_buf, local);
+        var rand: [6]u8 = undefined;
+        std.testing.io.random(&rand);
+        n += (try std.fmt.bufPrint(sock_buf[n..], "\\swala-test-{x}", .{rand})).len;
+        try std.Io.Dir.cwd().createDirPath(std.testing.io, sock_buf[0..n]);
+        sock_dir = sock_buf[0..n];
+        socket = sock_buf[0 .. n + (try std.fmt.bufPrint(sock_buf[n..], "\\s", .{})).len];
+    } else if (socket.len > std.Io.net.UnixAddress.max_len) {
         const run = std.testing.environ.getPosix("XDG_RUNTIME_DIR") orelse return error.SkipZigTest;
         socket = try std.fmt.bufPrint(&sock_buf, "{s}/swala-test-{d}.sock", .{ run, std.os.linux.getpid() });
     }
@@ -5067,7 +5110,22 @@ test "rebase onto (#430): git rebase -i with this swala as its editor: the todo 
     defer r.deinit();
     var sock_buf: [std.fs.max_path_bytes]u8 = undefined;
     var socket = try std.fmt.bufPrint(&sock_buf, "{s}/s", .{r.root});
-    if (socket.len > std.Io.net.UnixAddress.max_len) {
+    // On Windows a folder of its own in %LOCALAPPDATA%: a checkout's may
+    // let others in, where swala doesn't serve (#673).
+    var sock_dir: ?[]const u8 = null;
+    defer if (sock_dir) |d| std.Io.Dir.cwd().deleteTree(std.testing.io, d) catch {};
+    remote.refuse_elevated = false;
+    defer remote.refuse_elevated = true;
+    if (builtin.os.tag == .windows) {
+        const local = std.testing.environ.getWindows(std.unicode.wtf8ToWtf16LeStringLiteral("LOCALAPPDATA")) orelse return error.SkipZigTest;
+        var n = std.unicode.wtf16LeToWtf8(&sock_buf, local);
+        var rand: [6]u8 = undefined;
+        std.testing.io.random(&rand);
+        n += (try std.fmt.bufPrint(sock_buf[n..], "\\swala-test-{x}", .{rand})).len;
+        try std.Io.Dir.cwd().createDirPath(std.testing.io, sock_buf[0..n]);
+        sock_dir = sock_buf[0..n];
+        socket = sock_buf[0 .. n + (try std.fmt.bufPrint(sock_buf[n..], "\\s", .{})).len];
+    } else if (socket.len > std.Io.net.UnixAddress.max_len) {
         const run = std.testing.environ.getPosix("XDG_RUNTIME_DIR") orelse return error.SkipZigTest;
         socket = try std.fmt.bufPrint(&sock_buf, "{s}/swala-rebase-test-{d}.sock", .{ run, std.os.linux.getpid() });
     }

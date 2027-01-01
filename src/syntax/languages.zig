@@ -73,13 +73,14 @@ pub const Library = struct {
 
     const Fn = *const fn () callconv(.c) @FieldType(ts.Language, "raw");
 
-    /// Whether this build loads grammar libraries at all: only through
-    /// libc's `dlopen`. Without libc, and in a static musl build (the
-    /// released binaries), std's `DynLib` is its own ELF loader, which
-    /// doesn't run a library's relocations: a grammar loaded by it has
-    /// null pointers, and compiling its queries crashes.
+    /// Whether this build loads grammar libraries at all: through libc's
+    /// `dlopen`, or Windows' loader (#672, `dynlib.zig`). Without libc,
+    /// and in a static musl build (the released binaries), std's `DynLib`
+    /// is its own ELF loader, which doesn't run a library's relocations:
+    /// a grammar loaded by it has null pointers, and compiling its queries
+    /// crashes.
     pub const loads_grammars = switch (builtin.os.tag) {
-        .windows => false,
+        .windows => true,
         .linux => builtin.link_libc and !(builtin.abi.isMusl() and builtin.link_mode == .static),
         else => true,
     };
@@ -92,8 +93,7 @@ pub const Library = struct {
             .unloaded => {},
         }
         lib.state = .failed;
-        // ponytail: std has no Windows loader yet; LoadLibraryW when
-        // swala runs there. Without libc, or statically linked to musl,
+        // ponytail: without libc, or statically linked to musl,
         // std's loader can't run a library's relocations: a loader of
         // swala's own that runs them, or a dynamically linked release.
         if (comptime !loads_grammars) {
@@ -109,7 +109,7 @@ pub const Library = struct {
                 return null;
             }
         }
-        var dl = std.DynLib.open(lib.path) catch |e| {
+        var dl = @import("dynlib.zig").Lib.open(lib.path) catch |e| {
             log.warn("{s}: {s}: {t}; colored by the lexer", .{ name, lib.path, e });
             return null;
         };
@@ -369,7 +369,7 @@ test "a plugin's grammar in a build that can't load one (the static release): ne
 }
 
 test "a plugin's grammar (#215): loaded from its library once; one that won't load is null, once" {
-    // This build loads no grammar libraries (Windows, Linux without libc).
+    // This build loads no grammar libraries (Linux without libc, static musl).
     if (!Library.loads_grammars) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
@@ -390,7 +390,7 @@ test "a plugin's grammar (#215): loaded from its library once; one that won't lo
 }
 
 test "a plugin's grammar probed first (#362): one that works loads; one that faults never loads in swala, the lexer colors, its verdict kept" {
-    if (!Library.loads_grammars or builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!Library.loads_grammars or (builtin.os.tag != .linux and builtin.os.tag != .windows)) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;

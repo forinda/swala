@@ -119,6 +119,15 @@ watched_from: i32 = -1,
 watched_to: i32 = -1,
 /// The adapter's stderr's fd watched, or -1.
 watched_err: i32 = -1,
+/// Windows (#679): the connection's event watched, and where (unwatched
+/// at `deinit`, before the client closes it); its watch failing said once.
+watched_event: ?*anyopaque = null,
+event_sources: ?*zui.Sources = null,
+event_said: bool = false,
+/// Windows: the adapter's stdin watched writable while output waits (a
+/// watch made again would put off its retry, as `Servers.watching_in`);
+/// by handle, so a restarted adapter's new stdin is watched afresh.
+watched_in: ?*anyopaque = null,
 /// Its failure said already: its end isn't said again.
 failed_said: bool = false,
 /// The debuggee stopped, as the adapter tells it; null while it runs.
@@ -218,6 +227,7 @@ pub fn deinit(s: *Session) void {
         s.client.disconnect(true) catch {};
         s.client.writable();
     }
+    if (builtin.os.tag == .windows) if (s.watched_event) |e| if (s.event_sources) |src| src.unwatchFd(e);
     s.client.deinit();
     s.dropPause();
     s.wants.deinit(s.gpa);
@@ -930,11 +940,13 @@ pub const Modified = struct {
 
 /// The adapter's ends watched, so what it says wakes the window.
 pub fn watchIn(s: *Session, sources: *zui.Sources) void {
-    // zui watches handles on Windows (z-ui#1064); a session runs on Linux only.
-    if (comptime builtin.os.tag == .windows) return;
+    // Windows (#679): zui reads a child adapter's stdout and stderr and
+    // wakes the window itself (z-ui#1064); its stdin is watched while
+    // output waits, and a connection's event once.
+    if (comptime builtin.os.tag == .windows) return s.watchWindows(sources);
     const live = s.state != .idle and s.client.state != .dead;
-    const from = if (live) s.client.from else -1;
-    const to = if (live and s.client.wantsWrite()) s.client.to else -1;
+    const from = if (live) s.client.from.fdOf() else -1;
+    const to = if (live and s.client.wantsWrite()) s.client.to.fdOf() else -1;
     if (s.watched_from != from) {
         if (s.watched_from >= 0) sources.unwatchFd(s.watched_from);
         s.watched_from = -1;
@@ -943,7 +955,7 @@ pub fn watchIn(s: *Session, sources: *zui.Sources) void {
         } else |e| log.warn("the adapter's output isn't watched: {t}", .{e});
     }
     // Its stderr wakes the window too, for Output's Debug channel.
-    const err = if (live) s.client.err else -1;
+    const err = if (live) s.client.err.fdOf() else -1;
     if (s.watched_err != err) {
         if (s.watched_err >= 0) sources.unwatchFd(s.watched_err);
         s.watched_err = -1;
@@ -957,6 +969,43 @@ pub fn watchIn(s: *Session, sources: *zui.Sources) void {
         if (to >= 0 and to != from) if (sources.watchFd(to, .{ .writable = true })) |_| {
             s.watched_to = to;
         } else |e| log.warn("the adapter's input isn't watched: {t}", .{e});
+    }
+}
+
+fn watchWindows(s: *Session, sources: *zui.Sources) void {
+    // The session over: its event (reset, never firing) let go of, so it
+    // holds none of zui's watches; watched again at the next connect.
+    if (s.client.state == .dead) if (s.watched_event) |e| {
+        sources.unwatchFd(e);
+        s.watched_event = null;
+    };
+    if (s.client.state != .dead) if (s.client.sock_event) |e| if (s.watched_event == null) {
+        // Tried each frame until it holds (zui's watches full now may not
+        // be later).
+        if (sources.watchFd(e, .{ .readable = true })) |_| {
+            s.watched_event = e;
+            s.event_sources = sources;
+        } else |err| {
+            if (!s.event_said) log.warn("the adapter's connection isn't watched: {t}", .{err});
+            s.event_said = true;
+        }
+    };
+    // The stdin watch goes with its child (`Sources.kill`): another
+    // child's stdin (a restart) isn't watched yet.
+    const c = s.client.child orelse {
+        s.watched_in = null;
+        return;
+    };
+    const stdin = (sources.pipes(c.process) orelse return).stdin orelse return;
+    if (s.watched_in != null and s.watched_in != stdin) s.watched_in = null;
+    const wants = s.state != .idle and s.client.wantsWrite();
+    if (wants and s.watched_in == null) {
+        if (sources.watchFd(stdin, .{ .writable = true })) |_| {
+            s.watched_in = stdin;
+        } else |err| log.warn("the adapter's input isn't watched: {t}", .{err});
+    } else if (!wants and s.watched_in != null) {
+        sources.unwatchFd(stdin);
+        s.watched_in = null;
     }
 }
 
@@ -1030,7 +1079,6 @@ pub fn json(s: *const Session, arena: std.mem.Allocator) error{OutOfMemory}![]co
 }
 
 test "debug session (#484 review): out of memory setting watches while paused: the list set stays whole, nothing leaks or is freed twice" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1051,7 +1099,6 @@ test "debug session (#484 review): out of memory setting watches while paused: t
 }
 
 test "debug session (#484 review): a step answered or a restart clears the stop's reason; a stop come before the restart's answer kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1077,7 +1124,6 @@ test "debug session (#484 review): a step answered or a restart clears the stop'
 }
 
 test "debug session (#484 review): after Stop, a late stop doesn't bring it back, a program to start is refused" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1088,7 +1134,7 @@ test "debug session (#484 review): after Stop, a late stop doesn't bring it back
     try r.send("{{\"seq\":3,\"type\":\"event\",\"event\":\"stopped\",\"body\":{{\"reason\":\"breakpoint\",\"threadId\":1}}}}", .{});
     try testing.expectEqual(.ending, r.s.state);
     try testing.expect(r.s.paused() == null);
-    try r.send("{{\"seq\":4,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}", .{});
+    try r.send("{{\"seq\":4,\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}", .{});
     for (r.said.items) |x| try testing.expect(x != .run_in_terminal and x != .paused);
     const ans = (try r.asked("runInTerminal"))[0];
     try testing.expect(!flagOf(ans, "success"));
@@ -1100,16 +1146,16 @@ test "debug session (#484 review): the adapter's stderr watched, waking the wind
     r.init();
     defer r.deinit();
     r.f.with_errors = true;
+    r.f.real_pipes = true; // a Linux fd to watch
     try running(&r);
-    try testing.expect(r.s.client.err >= 0);
+    try testing.expect(r.s.client.err.isOpen());
     var sources = zui.Sources.init(testing.allocator);
     defer sources.deinit();
     r.s.watchIn(&sources);
-    try testing.expectEqual(r.s.client.err, r.s.watched_err);
+    try testing.expectEqual(r.s.client.err.fdOf(), r.s.watched_err);
 }
 
 test "debug session (#484 review): a file's older setBreakpoints answered after its newer one changes nothing" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1130,6 +1176,9 @@ test "debug session (#484 review): a file's older setBreakpoints answered after 
 // --- tests
 
 const testing = std.testing;
+
+/// A local absolute path's start in tests: on Windows a drive's (#679).
+const test_root = if (@import("builtin").os.tag == .windows) "C:/" else "/";
 const linux = std.os.linux;
 const Fake = @import("../lsp/test_server.zig").Fake;
 
@@ -1199,7 +1248,6 @@ const Rig = struct {
 const full_caps = "{\"supportsConfigurationDoneRequest\":true,\"supportTerminateDebuggee\":true,\"supportsConditionalBreakpoints\":true}";
 
 test "debug session (#325): initialize, launch, then on initialized each file's breakpoints and configurationDone; answers verify them" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1256,7 +1304,6 @@ test "debug session (#325): initialize, launch, then on initialized each file's 
 }
 
 test "debug session (#325): a breakpoint toggled while it runs sent again for that file alone; a file emptied sent empty; two toggles one request" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1287,7 +1334,6 @@ test "debug session (#325): a breakpoint toggled while it runs sent again for th
 }
 
 test "debug session (#325): launch refused said once and ended; the adapter going away said; stop asks the debuggee to end; one at a time" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1351,15 +1397,47 @@ test "debug session (#325): over a loopback port: connected, initialize sent" {
     try r.s.start(r.f.launch(), &.{}, .{ .debugger = null, .port = port, .request = .attach, .arguments = .null }, "Attach", "debugpy");
     const accepted = linux.accept4(listener, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
     try testing.expectEqual(.SUCCESS, linux.errno(accepted));
-    r.f.in = @intCast(accepted);
-    r.f.out = @intCast(linux.dup(r.f.in));
+    r.f.in = .{ .fd = @intCast(accepted) };
+    r.f.out = .{ .fd = @intCast(linux.dup(r.f.in.fd)) };
     try r.pump();
     try testing.expectEqual(1, (try r.asked("initialize")).len);
     try testing.expectEqual(0, r.f.launches);
 }
 
+test "debug session (#679): over a loopback port on Windows: connected, its event watched once, initialize sent; unwatched at the end" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const winsock = @import("../lsp/winsock.zig");
+    const l = try winsock.Listener.open();
+    defer l.close();
+    const ev = winsock.makeEvent() orelse return error.Failed;
+    defer winsock.closeEvent(ev);
+    var sources = zui.Sources.init(testing.allocator);
+    defer sources.deinit();
+    var r: Rig = undefined;
+    r.init();
+    defer r.deinit();
+    try r.s.start(r.f.launch(), &.{}, .{ .debugger = null, .port = l.port, .request = .attach, .arguments = .null }, "Attach", "debugpy");
+    r.s.watchIn(&sources);
+    try testing.expect(r.s.watched_event != null);
+    try testing.expectEqual(r.s.client.sock_event, r.s.watched_event);
+    r.s.watchIn(&sources);
+    const accepted = try l.accept(ev);
+    r.f.in = .{ .socket = accepted };
+    r.f.out = .{ .socket = accepted };
+    defer r.f.out = .none;
+    // `asked` gives what came since it was last asked.
+    var inits: usize = 0;
+    var tries: usize = 0;
+    while (inits == 0 and tries < 200) : (tries += 1) {
+        try r.pump();
+        inits += (try r.asked("initialize")).len;
+        if (inits == 0) std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
+    }
+    try testing.expectEqual(1, inits);
+    try testing.expectEqual(0, r.f.launches);
+}
+
 test "debug session (#325 review): a setBreakpoints given up or refused is sent again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1398,7 +1476,7 @@ fn stopWith(r: *Rig, frames: []const u8) !void {
     try r.answer(st, true, frames);
 }
 
-const two_frames = "{\"stackFrames\":[{\"id\":10,\"name\":\"memcpy\",\"line\":0},{\"id\":11,\"name\":\"main\",\"source\":{\"path\":\"/p/a.zig\"},\"line\":12,\"column\":5},{\"id\":12,\"name\":\"start\",\"source\":{\"path\":\"/p/b.zig\"},\"line\":3}]}";
+const two_frames = "{\"stackFrames\":[{\"id\":10,\"name\":\"memcpy\",\"line\":0},{\"id\":11,\"name\":\"main\",\"source\":{\"path\":\"" ++ test_root ++ "p/a.zig\"},\"line\":12,\"column\":5},{\"id\":12,\"name\":\"start\",\"source\":{\"path\":\"" ++ test_root ++ "p/b.zig\"},\"line\":3}]}";
 
 /// Running: initialized, launched.
 fn running(r: *Rig) !void {
@@ -1409,7 +1487,6 @@ fn running(r: *Rig) !void {
 }
 
 test "debug session (#326): a stop asks threads and the stack; the first frame with a file shown, its scopes asked, the first cheap scope's variables" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1419,7 +1496,7 @@ test "debug session (#326): a stop asks threads and the stack; the first frame w
     try testing.expectEqual(2, p.threads.loaded.len);
     try testing.expectEqual(1, p.frame.?);
     const show = r.said.items[r.said.items.len - 1].show;
-    try testing.expectEqualStrings("/p/a.zig", show.path);
+    try testing.expectEqualStrings(test_root ++ "p/a.zig", show.path);
     try testing.expectEqual(12, show.line);
     try testing.expectEqual(5, show.column);
     try testing.expectEqualStrings("breakpoint", show.reason);
@@ -1449,7 +1526,6 @@ test "debug session (#326): a stop asks threads and the stack; the first frame w
 }
 
 test "debug session (#326): steps: sent with the thread, the pause dropped once answered; one at a time; refused said; pause while running" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1488,7 +1564,6 @@ test "debug session (#326): steps: sent with the thread, the pause dropped once 
 }
 
 test "debug session (#326): two pauses: the older one's answers dropped; continued drops the pause; a timed-out stack said" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1508,7 +1583,6 @@ test "debug session (#326): two pauses: the older one's answers dropped; continu
 }
 
 test "debug session (#326): watches evaluated in the frame shown, again in another frame; set while running, at the next stop; opened ones kept across steps" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1552,7 +1626,6 @@ test "debug session (#326): watches evaluated in the frame shown, again in anoth
 }
 
 test "debug session (#326): restart: the adapter's own with the launch arguments, else Unsupported" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1566,7 +1639,6 @@ test "debug session (#326): restart: the adapter's own with the launch arguments
 }
 
 test "debug session (#326): out of memory taking a stack answer: no leak, and a later end still ends it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1587,7 +1659,6 @@ test "debug session (#326): out of memory taking a stack answer: no leak, and a 
 }
 
 test "debug session (#326): an answer for the frame shown before, or for a watch list changed since, dropped" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1609,7 +1680,6 @@ test "debug session (#326): an answer for the frame shown before, or for a watch
 }
 
 test "debug session (#327): a console evaluation in the frame shown, echoed and answered in the console in order with the output; kept for agents; refused idle, too long, a hover without the adapter's support" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1654,7 +1724,6 @@ test "debug session (#327): a console evaluation in the frame shown, echoed and 
 }
 
 test "debug session (#327): a hover's value for its pause and frame only; a console answer written after a step" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1703,12 +1772,11 @@ test "debug session (#327): a hover's value for its pause and frame only; a cons
 }
 
 test "debug session (#327): runInTerminal handed to the window once; answered with the process or why not; one at a time; not answered in time refused; dropped at the end" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
     try running(&r);
-    const run = "{{\"seq\":{d},\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"/tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}";
+    const run = "{{\"seq\":{d},\"type\":\"request\",\"command\":\"runInTerminal\",\"arguments\":{{\"cwd\":\"" ++ test_root ++ "tmp\",\"args\":[\"/bin/echo\",\"hi\"]}}}}";
     r.said.clearRetainingCapacity();
     try r.send(run, .{70});
     var token: u64 = 0;

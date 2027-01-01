@@ -4,7 +4,7 @@ const zon = @import("build.zig.zon");
 
 /// The user's docs under `docs/` (#276), checked with the README by
 /// `src/readme.zig`; a new one goes here and there.
-pub const docs = [_][]const u8{ "install", "using", "keys", "commands", "configuring", "plugins", "themes", "building", "troubleshooting" };
+pub const docs = [_][]const u8{ "install", "using", "editing", "source-control", "language-servers", "running", "terminal", "composer", "media", "keys", "commands", "configuring", "plugins", "themes", "building", "troubleshooting" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -61,6 +61,9 @@ pub fn build(b: *std.Build) void {
     // Windows).
     const fake_ssh = b.addExecutable(.{ .name = "fake-ssh", .root_module = b.createModule(.{ .root_source_file = b.path("src/git/testdata/fake_ssh.zig"), .target = target, .optimize = optimize }) });
     options.addOptionPath("fake_ssh", fake_ssh.getEmittedBin());
+    // A fake formatter for format.zig's tests on every system (#669).
+    const fake_tool = b.addExecutable(.{ .name = "fake-tool", .root_module = b.createModule(.{ .root_source_file = b.path("src/testdata/fake_tool.zig"), .target = target, .optimize = optimize }) });
+    options.addOptionPath("fake_tool", fake_tool.getEmittedBin());
     setUp(b, swala.root_module, options, target, optimize);
     // What the tests know of the build (#427): the built swala, for git
     // to run as its editor. The app's own module has none (it would
@@ -142,7 +145,7 @@ pub fn build(b: *std.Build) void {
     });
     setUp(b, test_module, options, target, optimize);
     const test_options = b.addOptions();
-    if (target.result.os.tag == .linux) test_options.addOptionPath("swala_exe", swala.getEmittedBin()) else test_options.addOption([]const u8, "swala_exe", "");
+    if (target.result.os.tag == .linux or target.result.os.tag == .windows) test_options.addOptionPath("swala_exe", swala.getEmittedBin()) else test_options.addOption([]const u8, "swala_exe", "");
     test_module.addOptions("test_options", test_options);
     const tests = b.addTest(.{ .root_module = test_module, .filters = test_filters });
     // The tests compiled, not run: for a target this machine can't run
@@ -238,8 +241,11 @@ pub fn build(b: *std.Build) void {
             wait_run.expectStdErrMatch(c[2]);
             test_step.dependOn(&wait_run.step);
         }
-        // `swala --plugin probe` (#362): swala itself as the grammar
-        // probe's child: a grammar that works, one too old (refused).
+    }
+    // `swala --plugin probe` (#362): swala itself as the grammar probe's
+    // child: a grammar that works, one too old (refused); on Windows too
+    // (#672), where swala is a windowed program writing to pipes.
+    if (target.result.os.tag == .linux or target.result.os.tag == .windows) {
         const probe_ok = b.addRunArtifact(swala);
         probe_ok.addArgs(&.{ "--plugin", "probe" });
         probe_ok.addFileArg(test_grammar.getEmittedBin());

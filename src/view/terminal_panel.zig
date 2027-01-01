@@ -34,9 +34,6 @@
 //!
 //! - Bold and italic cells drawn in synthetic bold and italic.
 
-/// zui watches fds here, handles on Windows (z-ui#1064), where the
-/// terminal doesn't run.
-const posix_fds = @import("builtin").os.tag != .windows;
 const std = @import("std");
 const builtin = @import("builtin");
 const zui = @import("zui");
@@ -47,6 +44,10 @@ fn menuSrc() std.builtin.SourceLocation {
 /// The terminal menu's place (#487), so a right press on it is told apart.
 const menu_src = menuSrc();
 const pty_mod = @import("../terminal/pty.zig");
+const conpty = @import("../terminal/conpty.zig");
+/// Windows (#671): a terminal's process handle is watched (its exit),
+/// and one event for every terminal's reads; Linux: each primary fd.
+const on_windows = builtin.os.tag == .windows;
 const vt = @import("../terminal/vt.zig");
 const keys = @import("../terminal/keys.zig");
 const Colors = @import("../terminal/colors.zig").Colors;
@@ -90,6 +91,8 @@ pub const Term = struct {
     input: std.ArrayList(u8) = .empty,
     /// Its fd is watched in zui's `Sources` (the window wakes on output).
     watched: bool = false,
+    /// Its watch's failure said (#684 review): once.
+    watch_said: bool = false,
     /// It ended and said so.
     ended: bool = false,
     /// Its pty is closed (the shell's side gone).
@@ -111,7 +114,7 @@ pub const Term = struct {
     id: zui.Id = .none,
 
     fn deinit(t: *Term, gpa: std.mem.Allocator, sources: ?*zui.Sources) void {
-        if (comptime posix_fds) if (t.watched) if (sources) |s| s.unwatchFd(t.pty.primary);
+        if (t.watched) if (sources) |s| s.unwatchFd(t.pty.waitable());
         // An agent's program killed, not only hung up: one ignoring
         // SIGHUP doesn't outlive its release (#516 review).
         if (t.capture != null) t.pty.kill();
@@ -199,6 +202,12 @@ pub const Terminals = struct {
     /// Shells whose tab closed before they ended (one ignoring SIGHUP a
     /// while): reaped by `pump` once they end, never waited for.
     orphans: std.ArrayList(pty_mod.Pid) = .empty,
+    /// Windows (#671): the event every terminal's finished read sets
+    /// (`conpty.makeEvent`), made at the first spawn; watched once.
+    read_event: ?*anyopaque = null,
+    event_watched: bool = false,
+    /// Its watch failing said once.
+    event_said: bool = false,
     /// The environment shells start in, as language servers': set by the
     /// app (`Servers.Spawner`'s).
     env: ?*const env_probe.Env = null,
@@ -330,6 +339,11 @@ pub const Terminals = struct {
         }
         p.list.deinit(gpa);
         p.find.deinit(gpa);
+        if (comptime on_windows) if (p.read_event) |e| {
+            if (p.event_watched) if (sources) |s| s.unwatchFd(e);
+            conpty.closeEvent(e);
+            p.read_event = null;
+        };
         // Swala ending: those still running are init's to reap.
         for (p.orphans.items) |pid| _ = pty_mod.Pty.reapPid(pid);
         p.orphans.deinit(gpa);
@@ -651,25 +665,48 @@ pub const Terminals = struct {
             };
             try argv.append(gpa, prog);
             try argv.appendSlice(gpa, x.args);
+        } else if (on_windows) {
+            try argv.append(gpa, profiles_mod.windowsShell(&prog_buf, io, &env) orelse {
+                p.failed = "No shell found: PowerShell, Windows PowerShell and Command Prompt aren't there; add one to terminal.profiles. No terminal opened.";
+                return;
+            });
         } else try argv.append(gpa, pty_mod.shell(&env));
         const sh = argv.items[0];
         // The folder asked for first (#556 review): Open in Terminal's
         // is the point of it; a run's comes in its own profile.
-        const cwd = asked_cwd orelse (if (prof) |x| x.cwd else null) orelse p.root orelse env.get("HOME");
+        const cwd = asked_cwd orelse (if (prof) |x| x.cwd else null) orelse p.root orelse (if (on_windows) env.get("USERPROFILE") else null) orelse env.get("HOME");
         const colors = p.colors orelse @import("../terminal/colors.zig").forUi(&zui.Theme.dark);
         const screen = try vt.Screen.create(gpa, io, rows, cols, colors);
         errdefer screen.destroy();
-        const name = try gpa.dupe(u8, if (prof) |x| x.name else std.fs.path.basename(sh));
+        // Windows: the default shell named as its profile is.
+        const name = try gpa.dupe(u8, if (prof) |x| x.name else if (on_windows) profiles_mod.windowsName(sh) else std.fs.path.basename(sh));
         errdefer gpa.free(name);
         const t = try gpa.create(Term);
         errdefer gpa.destroy(t);
         try p.list.ensureUnusedCapacity(gpa, 1);
-        const pt = pty_mod.Pty.spawn(gpa, .{ .argv = argv.items, .env = &env, .cwd = cwd, .size = .{ .rows = rows, .cols = cols } }) catch |e| switch (e) {
+        if (on_windows and p.read_event == null) p.read_event = conpty.makeEvent();
+        // No event, no output heard while the window sleeps: not opened
+        // (#684 review).
+        if (on_windows and p.read_event == null) {
+            log.warn("{s}: no terminal: no event for its output", .{sh});
+            p.failed = "The terminal couldn't start its shell.";
+            gpa.free(name);
+            gpa.destroy(t);
+            screen.destroy();
+            return;
+        }
+        const pt = pty_mod.Pty.spawn(gpa, .{ .argv = argv.items, .env = &env, .cwd = cwd, .size = .{ .rows = rows, .cols = cols }, .event = p.read_event, .end_with_job = run != null }) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 log.warn("{s}: no terminal: {t}", .{ sh, e });
-                // #615: no pty there yet (ConPTY is the upgrade).
-                p.failed = if (builtin.os.tag != .linux) "The terminal isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet." else "The terminal couldn't start its shell.";
+                p.failed = if (e == error.Script)
+                    std.fmt.bufPrint(&p.failed_buf, "{s} is a .bat or .cmd file, which can't run on its own: run cmd.exe with /c and the file. No terminal opened.", .{sh}) catch "A .bat or .cmd file can't run on its own: run cmd.exe with /c and the file."
+                else if (e == error.Unsupported and on_windows)
+                    "The terminal needs Windows 10 version 1809 or later."
+                else if (builtin.os.tag != .linux and !on_windows)
+                    "The terminal isn't " ++ @import("../lsp/Servers.zig").not_here ++ " yet."
+                else
+                    "The terminal couldn't start its shell.";
                 gpa.free(name);
                 gpa.destroy(t);
                 screen.destroy();
@@ -771,18 +808,53 @@ pub const Terminals = struct {
             if (pty_mod.Pty.reapPid(p.orphans.items[k])) _ = p.orphans.swapRemove(k) else k += 1;
         }
         if (p.orphans.items.len > 0) f.redrawIn(100);
+        if (comptime on_windows) if (p.read_event) |e| {
+            // Cleared before the reads it tells of are looked at.
+            conpty.resetEvent(e);
+            if (!p.event_watched) if (f.sources) |s| {
+                // Tried each frame until it's watched (zui's watches full
+                // now may not be later); meanwhile looked at every 50 ms
+                // (#684 review).
+                if (s.watchFd(e, .{ .readable = true })) |_| {
+                    p.event_watched = true;
+                } else |err| {
+                    if (!p.event_said) log.warn("terminals: output not watched: {t}", .{err});
+                    p.event_said = true;
+                }
+            };
+            if (!p.event_watched and p.list.items.len > 0) f.redrawIn(50);
+        };
         var buf: [64 * 1024]u8 = undefined;
         for (p.list.items) |t| {
-            if (comptime posix_fds) if (!t.watched and !t.closed) if (f.sources) |s| {
-                s.watchFd(t.pty.primary, .{ .readable = true }) catch |e| log.warn("terminal {d}: output not watched: {t}", .{ t.number, e });
-                t.watched = true;
+            // Linux the primary fd until it's closed; Windows the process
+            // until it has ended (a signalled handle wakes every turn).
+            // Linux the primary fd until it's closed; Windows the process
+            // until it has ended (a signalled handle wakes every turn: the
+            // end then waits on `settling`'s redraws, not the watch).
+            const live = if (on_windows) !t.ended and !t.pty.settling() else !t.closed;
+            if (!t.watched and live) if (f.sources) |s| {
+                // Watched once it takes; until then tried each frame and
+                // the window woken to look (#684 review), said once.
+                if (s.watchFd(t.pty.waitable(), .{ .readable = true })) {
+                    t.watched = true;
+                } else |e| {
+                    if (!t.watch_said) log.warn("terminal {d}: output not watched: {t}", .{ t.number, e });
+                    t.watch_said = true;
+                    f.redrawIn(50);
+                }
             };
+            if (on_windows and t.watched and !live) {
+                if (f.sources) |s| s.unwatchFd(t.pty.waitable());
+                t.watched = false;
+            }
             var got: usize = 0;
             while (!t.closed and got < max_read) {
                 const n = t.pty.read(&buf) catch {
                     t.closed = true;
-                    if (comptime posix_fds) if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.primary);
-                    t.watched = false;
+                    if (!on_windows) {
+                        if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.waitable());
+                        t.watched = false;
+                    }
                     break;
                 };
                 if (n == 0) break;
@@ -810,14 +882,31 @@ pub const Terminals = struct {
                 if (t.capture) |c| c.exit = e;
                 var b: [96]u8 = undefined;
                 const said = switch (e) {
-                    .code => |c| std.fmt.bufPrint(&b, "\r\n[Process exited with code {d}]\r\nPress Enter to close.\r\n", .{c}),
+                    // Windows' NTSTATUS codes read better in hex too.
+                    .code => |c| if (c > 255)
+                        std.fmt.bufPrint(&b, "\r\n[Process exited with code {d} (0x{X:0>8})]\r\nPress Enter to close.\r\n", .{ c, c })
+                    else
+                        std.fmt.bufPrint(&b, "\r\n[Process exited with code {d}]\r\nPress Enter to close.\r\n", .{c}),
                     .signal => |s| std.fmt.bufPrint(&b, "\r\n[Process ended by signal {d}]\r\nPress Enter to close.\r\n", .{s}),
                 } catch unreachable;
                 t.screen.feed(said);
+                if (on_windows) {
+                    if (t.watched) if (f.sources) |s| s.unwatchFd(t.pty.waitable());
+                    t.watched = false;
+                }
             };
             // A shell gone but not reaped yet: look again soon.
             if (t.closed and !t.ended) f.redrawIn(50);
+            // Windows: its end waits on output settling.
+            if (t.pty.settling()) f.redrawIn(20);
         }
+        // Windows: starting a read clears the event every terminal's
+        // reads share, so one that finished while another started is
+        // looked for here, after the last read began.
+        if (on_windows) for (p.list.items) |t| if (t.pty.hasOutput()) {
+            f.redrawIn(0);
+            break;
+        };
     }
 
     /// `bytes` for the shown terminal's shell, the view back at the
@@ -1212,6 +1301,10 @@ pub const Terminals = struct {
         if (p.kill_number) |n| {
             p.kill_number = null;
             for (p.list.items, 0..) |t, i| if (t.number == n) {
+                // Kill on Windows ends its job, what the shell started
+                // too; a hangup leaves a program with a window of its own
+                // running (#684 review).
+                if (on_windows) t.pty.kill();
                 p.close(i, f.sources);
                 break;
             };

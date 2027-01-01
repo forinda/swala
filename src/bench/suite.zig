@@ -1532,7 +1532,7 @@ const LspSink = struct {
         if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
         _ = linux.close(from[1]);
         l.read_end = to[0];
-        return .{ .to_server = to[1], .from_server = from[0] };
+        return .{ .to_server = .{ .fd = to[1] }, .from_server = .{ .fd = from[0] } };
     }
 
     fn build(l: *LspSink, f: *zui.Ui.Frame) !void {

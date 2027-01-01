@@ -2026,12 +2026,12 @@ pub fn check(gpa: std.mem.Allocator, io: Io, path: []const u8, swala_version: []
             if (st.size > max_library) warn("{s}: grammar {s}: {d:.1} MiB, over swala's {d} MiB for a grammar's library", .{ lib, name, mib(st.size), max_library >> 20 });
         }
         // This system's library, whatever the repo builds. A build that
-        // loads none (Windows, a static musl build) can't check it: a
+        // loads none (a static musl build) can't check it: a
         // problem, so a check there is never taken for a pass (review of
         // #354).
         const host = try std.fmt.allocPrint(a, "{t}-{t}", .{ builtin.cpu.arch, builtin.os.tag });
         if (!languages.Library.loads_grammars) {
-            warn("{s}: grammar {s}: this swala can't load grammar libraries (Windows, or a static build), so its library and queries weren't checked: check it with a release build", .{ manifest, name });
+            warn("{s}: grammar {s}: this swala can't load grammar libraries (a static build), so its library and queries weren't checked: check it with a release build", .{ manifest, name });
             continue;
         }
         if (l.tsLanguage() == null) {
@@ -3380,7 +3380,7 @@ test "plugin check (#513): a composer's default is a problem in a plugin for the
 }
 
 test "plugin check (#97): a plugin the repo takes has no problems" {
-    // This build loads no grammar libraries (Windows, Linux without libc).
+    // This build loads no grammar libraries (Linux without libc, static musl).
     if (!languages.Library.loads_grammars) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

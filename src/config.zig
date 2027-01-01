@@ -43,6 +43,7 @@
 //! `set_option` command sets one.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const jsonc = @import("jsonc.zig");
 const languages = @import("syntax/languages.zig");
@@ -420,7 +421,15 @@ pub const FormatterPick = struct { language: []const u8, name: []const u8 };
 /// "python3 -u ${file}", "repl": "python3 -q" }`, each a shell command
 /// (`/bin/sh -c`) with launch.json's variables filled in, quoted; null
 /// a layer below's left alone, `false` (the whole entry) none.
-pub const LanguageRunner = struct { language: []const u8, run: ?[]const u8 = null, repl: ?[]const u8 = null };
+pub const LanguageRunner = struct {
+    language: []const u8,
+    run: ?[]const u8 = null,
+    repl: ?[]const u8 = null,
+    /// `windows.run` and `windows.repl` (#686): used on Windows over the
+    /// others; a layer's own `run` or `repl` drops the one below's.
+    windows_run: ?[]const u8 = null,
+    windows_repl: ?[]const u8 = null,
+};
 
 /// A runner's command, at most.
 pub const max_runner_command = 4096;
@@ -795,9 +804,17 @@ pub const Config = struct {
             } else if (std.mem.eql(u8, key, "runners")) {
                 const over = try parseRunners(a, v, file);
                 // A command a layer sets alone keeps the other below.
+                // A layer's own run or repl stands on Windows too: the
+                // windows one below isn't kept over it (#686).
                 for (over) |*r| for (c.runners) |old| if (std.mem.eql(u8, old.language, r.language)) {
-                    if (r.run == null) r.run = old.run;
-                    if (r.repl == null) r.repl = old.repl;
+                    if (r.run == null) {
+                        r.run = old.run;
+                        if (r.windows_run == null) r.windows_run = old.windows_run;
+                    }
+                    if (r.repl == null) {
+                        r.repl = old.repl;
+                        if (r.windows_repl == null) r.windows_repl = old.windows_repl;
+                    }
                 };
                 c.runners = try merge(LanguageRunner, "language", a, c.runners, over);
             } else if (std.mem.eql(u8, key, "env")) {
@@ -1030,12 +1047,16 @@ pub const Config = struct {
                 .object => |o| {
                     var fit = o.iterator();
                     while (fit.next()) |f| {
+                        if (std.mem.eql(u8, f.key_ptr.*, "windows")) {
+                            parseWindowsRunner(&r, f.value_ptr.*, file);
+                            continue;
+                        }
                         const which: *?[]const u8 = if (std.mem.eql(u8, f.key_ptr.*, "run")) &r.run else if (std.mem.eql(u8, f.key_ptr.*, "repl")) &r.repl else {
-                            log.warn("{s}: runners.{s}.{s}: not run or repl; left out", .{ file, name, f.key_ptr.* });
+                            log.warn("{s}: runners.{s}.{s}: not run, repl or windows; left out", .{ file, name, f.key_ptr.* });
                             continue;
                         };
                         const cmd = f.value_ptr.*;
-                        if (cmd != .string or cmd.string.len > max_runner_command or std.mem.indexOfAny(u8, cmd.string, "\x00\n\r") != null) {
+                        if (!oneLine(cmd)) {
                             log.warn("{s}: runners.{s}.{s}: not a one-line command of at most {d} bytes; left out", .{ file, name, f.key_ptr.*, max_runner_command });
                             continue :each;
                         }
@@ -1052,10 +1073,53 @@ pub const Config = struct {
         return out.items;
     }
 
+    fn oneLine(cmd: std.json.Value) bool {
+        return cmd == .string and cmd.string.len <= max_runner_command and std.mem.indexOfAny(u8, cmd.string, "\x00\n\r") == null;
+    }
+
+    /// A runner's `windows` (#686): `false` none on Windows, else its
+    /// `run` and `repl`; what doesn't read warned and left out alone.
+    fn parseWindowsRunner(r: *LanguageRunner, v: std.json.Value, file: []const u8) void {
+        switch (v) {
+            .bool => |b| if (!b) {
+                r.windows_run = "";
+                r.windows_repl = "";
+            } else log.warn("{s}: runners.{s}.windows: true isn't a runner; left out", .{ file, r.language }),
+            .object => |o| {
+                var it = o.iterator();
+                while (it.next()) |f| {
+                    const which: *?[]const u8 = if (std.mem.eql(u8, f.key_ptr.*, "run")) &r.windows_run else if (std.mem.eql(u8, f.key_ptr.*, "repl")) &r.windows_repl else {
+                        log.warn("{s}: runners.{s}.windows.{s}: not run or repl; left out", .{ file, r.language, f.key_ptr.* });
+                        continue;
+                    };
+                    if (!oneLine(f.value_ptr.*)) {
+                        log.warn("{s}: runners.{s}.windows.{s}: not a one-line command of at most {d} bytes; left out", .{ file, r.language, f.key_ptr.*, max_runner_command });
+                        continue;
+                    }
+                    which.* = f.value_ptr.string;
+                }
+            },
+            else => log.warn("{s}: runners.{s}.windows: not an object or false; left out", .{ file, r.language }),
+        }
+    }
+
     /// The runner for a language, by any of its names; its commands
-    /// empty when turned off.
+    /// empty when turned off; on Windows its `windows` commands over the
+    /// others.
     pub fn runnerFor(c: *const Config, names: []const []const u8) ?LanguageRunner {
-        for (names) |n| for (c.runners) |r| if (std.mem.eql(u8, r.language, n)) return r;
+        return c.runnerOn(builtin.os.tag, names);
+    }
+
+    /// `runnerFor` as it reads on `os`.
+    pub fn runnerOn(c: *const Config, os: std.Target.Os.Tag, names: []const []const u8) ?LanguageRunner {
+        for (names) |n| for (c.runners) |r| if (std.mem.eql(u8, r.language, n)) {
+            var out = r;
+            if (os == .windows) {
+                if (r.windows_run) |x| out.run = x;
+                if (r.windows_repl) |x| out.repl = x;
+            }
+            return out;
+        };
         return null;
     }
 
@@ -3260,4 +3324,35 @@ test "runners (#572): run and repl per language by name, a layer's one command o
     try testing.expectEqualStrings("python3 -q", over.repl.?);
     try testing.expectEqualStrings("", c.runnerFor(&.{"go"}).?.run.?);
     try testing.expect(isGated("runners"));
+}
+
+test "runners (#686): a language's windows run and repl used on Windows only; a layer's own run over the one below drops the windows one below; false none; bad ones left out" {
+    const level = testing.log_level;
+    defer testing.log_level = level;
+    testing.log_level = .err;
+    var c = try Config.parse(testing.allocator,
+        \\{ "runners": { "python": { "run": "python3 -u ${file}", "repl": "python3 -q", "windows": { "run": "python -u \"${file}\"", "repl": "python -q" } },
+        \\               "c": { "run": "gcc", "windows": false }, "go": { "run": "go run", "windows": 3 },
+        \\               "rust": { "run": "cargo", "windows": { "run": "a\nb" } } } }
+    , "config.json");
+    defer c.deinit();
+    const names: []const []const u8 = &.{"python"};
+    try testing.expectEqualStrings("python -u \"${file}\"", c.runnerOn(.windows, names).?.run.?);
+    try testing.expectEqualStrings("python -q", c.runnerOn(.windows, names).?.repl.?);
+    try testing.expectEqualStrings("python3 -u ${file}", c.runnerOn(.linux, names).?.run.?);
+    // false: none on Windows, the other as it is.
+    try testing.expectEqualStrings("", c.runnerOn(.windows, &.{"c"}).?.run.?);
+    try testing.expectEqualStrings("gcc", c.runnerOn(.linux, &.{"c"}).?.run.?);
+    // A wrong windows value is left out, the rest kept.
+    try testing.expectEqualStrings("go run", c.runnerOn(.windows, &.{"go"}).?.run.?);
+    try testing.expectEqualStrings("cargo", c.runnerOn(.windows, &.{"rust"}).?.run.?);
+    // Your own run over the shipped one: it runs on Windows too, the
+    // shipped windows run dropped; the repl you didn't set keeps its.
+    try c.apply(testing.allocator, "{ \"runners\": { \"python\": { \"run\": \"py ${file}\" } } }", "user");
+    try testing.expectEqualStrings("py ${file}", c.runnerOn(.windows, names).?.run.?);
+    try testing.expectEqualStrings("python -q", c.runnerOn(.windows, names).?.repl.?);
+    // A layer's windows alone keeps the run below.
+    try c.apply(testing.allocator, "{ \"runners\": { \"python\": { \"windows\": { \"run\": \"w\" } } } }", "folder");
+    try testing.expectEqualStrings("w", c.runnerOn(.windows, names).?.run.?);
+    try testing.expectEqualStrings("py ${file}", c.runnerOn(.linux, names).?.run.?);
 }
