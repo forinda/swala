@@ -82,6 +82,19 @@ pub const Capabilities = struct {
 
 /// Why a session ended badly, in words (`Heard.gone`).
 pub const max_why = 160;
+
+/// Whether `path`, from the adapter, names a file on this machine by an
+/// absolute path, on `os`: POSIX's `/…`; on Windows only a drive's
+/// (`C:\…` or `C:/…`), never a share (`\\host\share`, `//host/share`),
+/// a device or `\\?\` path, or a rooted one without a drive: touching a
+/// share would send the user's Windows credentials to its host (#679).
+pub fn localAbsolute(os: std.Target.Os.Tag, path: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, path, 0) != null or path.len > std.fs.max_path_bytes) return false;
+    if (os != .windows) return std.fs.path.isAbsolutePosix(path);
+    if (path.len < 3 or !std.ascii.isAlphabetic(path[0]) or path[1] != ':' or (path[2] != '\\' and path[2] != '/')) return false;
+    // No other drive or stream named further in (`C:\a:b`).
+    return std.mem.indexOfScalarPos(u8, path, 2, ':') == null;
+}
 /// Most requests waiting for an answer.
 pub const max_pending = 1024;
 /// Longest command name a request may have.
@@ -669,7 +682,7 @@ fn runRequest(arena: std.mem.Allocator, seq: i64, args: std.json.Value, reason: 
         reason.* = "it names no folder to run in";
         return null;
     };
-    if (!std.fs.path.isAbsolute(cwd) or std.mem.indexOfScalar(u8, cwd, 0) != null) {
+    if (!localAbsolute(builtin.os.tag, cwd)) {
         reason.* = "its folder isn't an absolute path";
         return null;
     }
@@ -1458,4 +1471,14 @@ test "dap (#327): over TCP runInTerminal isn't offered and is refused when asked
     try testing.expect(r.last() != .run_in_terminal);
     const ans = (try r.asked("runInTerminal"))[0];
     try testing.expect(!flag(ans, "success"));
+}
+
+test "dap (#679 review): a local absolute path only: on Windows a drive's, never a share, a device path or a rooted one" {
+    const w = std.Target.Os.Tag.windows;
+    try testing.expect(localAbsolute(w, "C:\\a\\b.zig"));
+    try testing.expect(localAbsolute(w, "c:/a/b.zig"));
+    for ([_][]const u8{ "\\\\host\\share\\x", "//host/share/x", "\\\\?\\UNC\\host\\share\\x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "\\x", "/x", "C:x", "C:", "C:\\a:b", "a\\b", "C:\\a\x00b" }) |p| try testing.expect(!localAbsolute(w, p));
+    try testing.expect(localAbsolute(.linux, "/home/a.zig"));
+    try testing.expect(!localAbsolute(.linux, "a.zig"));
+    try testing.expect(!localAbsolute(.linux, "/a\x00b"));
 }

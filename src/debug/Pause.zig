@@ -186,8 +186,9 @@ pub fn takeFrames(p: *Pause, body: ?std.json.Value) error{OutOfMemory}!void {
         var file: []const u8 = "";
         if (f.object.get("source")) |s| if (s == .object) {
             const raw = s.object.get("path") orelse std.json.Value.null;
-            // Only an absolute path is a file to open.
-            if (raw == .string and std.fs.path.isAbsolutePosix(raw.string) and std.mem.indexOfScalar(u8, raw.string, 0) == null and raw.string.len <= std.fs.max_path_bytes)
+            // Only a local absolute path is a file to open (on Windows a
+            // drive's: a share's would reach its host).
+            if (raw == .string and @import("../dap/Client.zig").localAbsolute(@import("builtin").os.tag, raw.string))
                 file = try a.dupe(u8, raw.string);
         };
         try out.append(a, .{ .id = id, .name = try str(a, f.object.get("name"), max_name), .path = file, .line = line(f.object.get("line")), .column = line(f.object.get("column")) });
