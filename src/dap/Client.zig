@@ -163,9 +163,11 @@ const Pending = struct {
 gpa: std.mem.Allocator,
 state: State = .dead,
 pid: ?linux.pid_t = null,
+/// Its process as a child of zui's `Sources` (Windows), else null.
+child: ?lsp.Pipes.Proc = null,
 /// The adapter's input and output: one socket for TCP.
-to: i32 = -1,
-from: i32 = -1,
+to: lsp.End = .none,
+from: lsp.End = .none,
 reader: framing.Reader = .{},
 out: std.ArrayList(u8) = .empty,
 /// Bytes of `out` already written.
@@ -181,9 +183,9 @@ why_buf: [max_why]u8 = undefined,
 why_len: usize = 0,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
-/// The adapter's stderr when piped (#325), -1 otherwise; what it wrote,
-/// read by `readErrors`, waits in `errors` to be taken.
-err: i32 = -1,
+/// The adapter's stderr when piped (#325), `.none` otherwise; what it
+/// wrote, read by `readErrors`, waits in `errors` to be taken.
+err: lsp.End = .none,
 errors: std.ArrayList(u8) = .empty,
 /// `initialize` says `supportsRunInTerminalRequest`, and the request is
 /// heard (#327): an adapter swala started, not one over TCP.
@@ -211,6 +213,7 @@ pub fn start(c: *Client, launcher: Launch, argv: []const []const u8, adapter_id:
     const p = try launcher.call(launcher.ctx, argv, launcher.tool);
     c.reset();
     c.pid = p.pid;
+    c.child = p.child;
     c.to = p.to_server;
     c.from = p.from_server;
     c.err = p.errors;
@@ -258,8 +261,8 @@ pub fn connect(c: *Client, addr: std.Io.net.IpAddress, adapter_id: []const u8) C
     };
     c.reset();
     c.run_in_terminal = false;
-    c.to = fd;
-    c.from = fd;
+    c.to = .{ .fd = fd };
+    c.from = .{ .fd = fd };
     c.state = if (connected) .initializing else .connecting;
     try c.initialize(adapter_id);
 }
@@ -395,13 +398,10 @@ pub fn readable(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)
     var buf: [64 << 10]u8 = undefined;
     var total: usize = 0;
     while (total < max_read) {
-        const rc = linux.read(c.from, &buf, buf.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => {},
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| return c.finishFmt(.gone, "reading the adapter: {t}", .{e}),
-        }
+        const rc = c.from.read(&buf) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Failed => return c.finishFmt(.gone, "reading the adapter: {t}", .{e}),
+        };
         if (rc == 0) return c.finish(if (c.state == .disconnecting) .ended else .gone, "the adapter closed its output");
         total += rc;
         try c.take(arena, buf[0..rc], out);
@@ -429,25 +429,22 @@ pub fn writable(c: *Client) void {
     if (c.state == .connecting) {
         // Linux says no error while the connection is still being made:
         // it's made once the socket is writable (#353 review).
-        var pfd = [_]linux.pollfd{.{ .fd = c.to, .events = linux.POLL.OUT, .revents = 0 }};
+        var pfd = [_]linux.pollfd{.{ .fd = c.to.fdOf(), .events = linux.POLL.OUT, .revents = 0 }};
         const ready = linux.poll(&pfd, 1, 0);
         if (linux.errno(ready) != .SUCCESS or ready == 0) return;
         var err: i32 = 0;
         var len: linux.socklen_t = @sizeOf(i32);
-        if (linux.errno(linux.getsockopt(c.to, linux.SOL.SOCKET, linux.SO.ERROR, @ptrCast(&err), &len)) != .SUCCESS) return c.finish(.gone, "the adapter's connection failed");
+        if (linux.errno(linux.getsockopt(c.to.fdOf(), linux.SOL.SOCKET, linux.SO.ERROR, @ptrCast(&err), &len)) != .SUCCESS) return c.finish(.gone, "the adapter's connection failed");
         if (err == @backingInt(linux.E.INPROGRESS)) return;
         if (err != 0) return c.finishFmt(.gone, "couldn't connect to the adapter: {t}", .{@as(linux.E, @fromBackingInt(@intCast(err)))});
         c.state = .initializing;
     }
     while (c.state != .dead and c.written < c.out.items.len) {
         const left = c.out.items[c.written..];
-        const rc = linux.write(c.to, left.ptr, left.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => c.written += rc,
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| return c.finishFmt(.gone, "writing to the adapter: {t}", .{e}),
-        }
+        c.written += c.to.write(left) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Broken, error.Failed => return c.finishFmt(.gone, "writing to the adapter: {t}", .{e}),
+        };
     }
     if (c.written == c.out.items.len) {
         c.out.clearRetainingCapacity();
@@ -462,18 +459,13 @@ pub fn writable(c: *Client) void {
 pub fn close(c: *Client) void {
     // What it wrote last is kept for `errors`: why it went away.
     c.readErrors();
-    if (c.err >= 0) _ = linux.close(c.err);
-    c.err = -1;
-    if (c.to >= 0) _ = linux.close(c.to);
-    if (c.from >= 0 and c.from != c.to) _ = linux.close(c.from);
-    c.to = -1;
-    c.from = -1;
-    if (c.pid) |pid| {
-        _ = linux.kill(pid, .KILL);
-        var status: i32 = 0;
-        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
-    }
+    var p: lsp.Pipes = .{ .to_server = c.to, .from_server = c.from, .errors = c.err, .pid = c.pid, .child = c.child };
+    p.end();
+    c.to = .none;
+    c.from = .none;
+    c.err = .none;
     c.pid = null;
+    c.child = null;
     c.state = .dead;
     c.pending.clearRetainingCapacity();
     c.out.clearRetainingCapacity();
@@ -550,7 +542,7 @@ fn refuse(c: *Client, seq: i64, command: []const u8, reason: []const u8) error{O
 /// Answers the adapter's request `seq` (`command`): `body` on success,
 /// `message` (words) on a refusal. Nothing once the session is closed.
 pub fn answer(c: *Client, seq: i64, command: []const u8, success: bool, message: []const u8, body_value: anytype) error{OutOfMemory}!void {
-    if (c.to < 0) return;
+    if (!c.to.isOpen()) return;
     var body: std.Io.Writer.Allocating = .init(c.gpa);
     defer body.deinit();
     std.json.Stringify.value(.{
@@ -875,7 +867,6 @@ const Rig = struct {
 const full_caps = "{\"supportsConfigurationDoneRequest\":true,\"supportTerminateDebuggee\":true,\"supportsConditionalBreakpoints\":true}";
 
 test "dap (#323): initialize, then the adapter's capabilities; launch, initialized, configurationDone, events, disconnect" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -956,7 +947,6 @@ test "dap (#323): initialize, then the adapter's capabilities; launch, initializ
 }
 
 test "dap (#323): an adapter that never answers never holds the frames: requests given up, initialize and disconnect end it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err; // given up: warned
@@ -1004,7 +994,6 @@ test "dap (#323): an adapter that never answers never holds the frames: requests
 }
 
 test "dap (#323): what isn't DAP ends the session, said; the adapter going away too" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -1061,7 +1050,6 @@ test "dap (#323): what isn't DAP ends the session, said; the adapter going away 
 }
 
 test "dap (#323): the adapter's own requests refused; output cut at a character; too many requests refused" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1113,8 +1101,8 @@ test "dap (#323): over TCP: connected without blocking, initialize sent; a port 
     const accepted = linux.accept4(listener, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
     try testing.expectEqual(.SUCCESS, linux.errno(accepted));
     // The fake's ends: one socket, twice.
-    r.f.in = @intCast(accepted);
-    r.f.out = @intCast(linux.dup(r.f.in));
+    r.f.in = .{ .fd = @intCast(accepted) };
+    r.f.out = .{ .fd = @intCast(linux.dup(r.f.in.fd)) };
     try r.pump();
     try testing.expectEqual(.initializing, r.c.state);
     const init_ = (try r.asked("initialize"))[0];
@@ -1142,7 +1130,6 @@ test "dap (#323): over TCP: connected without blocking, initialize sent; a port 
 }
 
 test "dap (#353 review): a restarted session says no old failure; what was written dropped before more is queued" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -1220,8 +1207,8 @@ test "dap (#323): a connection that doesn't come in time ends the session" {
     };
     defer _ = linux.close(fds[1]);
     r.c.state = .connecting;
-    r.c.to = fds[0];
-    r.c.from = fds[0];
+    r.c.to = .{ .fd = fds[0] };
+    r.c.from = .{ .fd = fds[0] };
     try r.c.tick(0, &r.heard, r.a());
     try r.c.tick(connect_ms, &r.heard, r.a());
     try testing.expectEqual(.connecting, r.c.state);
@@ -1231,19 +1218,17 @@ test "dap (#323): a connection that doesn't come in time ends the session" {
 }
 
 test "dap (#325): the adapter's stderr read, at most what's kept, and closed with the session" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
     r.f.with_errors = true;
     try r.ready("{}");
-    const fd = r.c.err;
-    try testing.expect(fd >= 0);
+    try testing.expect(r.c.err.isOpen());
     var chunk: [16 << 10]u8 = @splat('e');
     var wrote: usize = 0;
     while (wrote < 128 << 10) {
-        const rc = linux.write(r.f.err, &chunk, chunk.len);
-        if (linux.errno(rc) != .SUCCESS) {
+        const rc = r.f.sendErr(&chunk);
+        if (rc == 0) {
             r.c.readErrors();
             continue;
         }
@@ -1252,8 +1237,9 @@ test "dap (#325): the adapter's stderr read, at most what's kept, and closed wit
     r.c.readErrors();
     try testing.expect(r.c.errors.items.len > 0 and r.c.errors.items.len <= lsp.max_errors);
     r.c.close();
-    try testing.expectEqual(-1, r.c.err);
-    try testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fd, linux.F.GETFD, 0)));
+    try testing.expect(!r.c.err.isOpen());
+    // Its read end closed: the adapter's writes go nowhere.
+    try testing.expectError(error.Broken, r.f.err.write("x"));
 }
 
 test "dap (#327): runInTerminal heard from an adapter swala started (said in initialize), answered with the process; refused over TCP and when hostile" {

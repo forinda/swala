@@ -2,14 +2,18 @@
 
 //! Test-only: a fake language server in the test's own thread (#46).
 //! `launch` hands the client two pipes, as a spawned server's stdin and
-//! stdout would be; the test reads what the client sent (`received`),
+//! stdout would be: in memory (#670: the same on every system), or
+//! Linux pipes (`real_pipes`); the test reads what the client sent (`received`),
 //! writes what a server would (`send`), closes either end to play a
 //! crash, and moves bytes both ways (`pump`) until nothing moves.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
 const framing = @import("framing.zig");
 const Client = @import("Client.zig");
+const pipes = @import("pipes.zig");
+const End = pipes.End;
 
 pub const Fake = struct {
     gpa: std.mem.Allocator,
@@ -17,8 +21,8 @@ pub const Fake = struct {
     arena: std.heap.ArenaAllocator,
     /// The fake's ends: what the client writes comes in on `in`; what
     /// the fake sends goes out on `out`.
-    in: i32 = -1,
-    out: i32 = -1,
+    in: End = .none,
+    out: End = .none,
     reader: framing.Reader = .{},
     queued: std.ArrayList(u8) = .empty,
     /// Times the client launched it.
@@ -34,7 +38,11 @@ pub const Fake = struct {
     gone_at_start: bool = false,
     /// The next launches pipe a stderr too (#325): its write end.
     with_errors: bool = false,
-    err: i32 = -1,
+    err: End = .none,
+    /// The next launches use Linux pipes, not pipes in memory (a write
+    /// to one whose reader is gone raises SIGPIPE).
+    real_pipes: bool = false,
+
     /// One message a line (#512: an ACP agent), not `Content-Length`
     /// frames.
     lines: bool = false,
@@ -44,7 +52,7 @@ pub const Fake = struct {
     }
 
     pub fn deinit(f: *Fake) void {
-        if (f.err >= 0) _ = linux.close(f.err);
+        f.err.close();
         f.closeIn();
         f.closeOut();
         f.reader.deinit(f.gpa);
@@ -70,45 +78,58 @@ pub const Fake = struct {
         f.reader.taken = 0;
         f.queued.clearRetainingCapacity();
         f.deaf = false;
-        var to: [2]i32 = undefined;
-        var from: [2]i32 = undefined;
-        if (linux.errno(linux.pipe2(&to, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
-        if (linux.errno(linux.pipe2(&from, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) {
-            for (to) |fd| _ = linux.close(fd);
-            return error.Failed;
-        }
-        var errors: i32 = -1;
-        var err_w: i32 = -1;
+        const to = try f.pipe();
+        const from = f.pipe() catch |e| {
+            var x = to;
+            x.writes.close();
+            x.reads.close();
+            return e;
+        };
+        var errors: End = .none;
+        var err_w: End = .none;
         if (f.with_errors) {
-            var e: [2]i32 = undefined;
-            if (linux.errno(linux.pipe2(&e, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) {
-                for (to ++ from) |fd| _ = linux.close(fd);
-                return error.Failed;
-            }
-            errors = e[0];
-            err_w = e[1];
+            const e = f.pipe() catch |e| {
+                var x = to;
+                var y = from;
+                for ([_]*End{ &x.writes, &x.reads, &y.writes, &y.reads }) |end| end.close();
+                return e;
+            };
+            errors = e.reads;
+            err_w = e.writes;
         }
-        f.in = to[0];
-        f.out = from[1];
+        f.in = to.reads;
+        f.out = from.writes;
         f.launches += 1;
         if (f.gone_at_start) f.closeIn();
         if (f.with_errors) {
-            if (f.err >= 0) _ = linux.close(f.err);
+            f.err.close();
             f.err = err_w;
         }
-        return .{ .to_server = to[1], .from_server = from[0], .errors = errors };
+        return .{ .to_server = to.writes, .from_server = from.reads, .errors = errors };
+    }
+
+    const Pair = struct { writes: End, reads: End };
+
+    /// A pipe's two ends: in memory, or Linux's (`real_pipes`).
+    fn pipe(f: *Fake) Client.LaunchError!Pair {
+        if (f.real_pipes) {
+            if (builtin.os.tag != .linux) return error.Failed;
+            var fds: [2]i32 = undefined;
+            if (linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true, .CLOEXEC = true })) != .SUCCESS) return error.Failed;
+            return .{ .writes = .{ .fd = fds[1] }, .reads = .{ .fd = fds[0] } };
+        }
+        const ends = try pipes.memoryPair(f.gpa, 64 << 10);
+        return .{ .writes = ends.writes, .reads = ends.reads };
     }
 
     /// The server's stdout closed: as it crashing.
     pub fn closeOut(f: *Fake) void {
-        if (f.out >= 0) _ = linux.close(f.out);
-        f.out = -1;
+        f.out.close();
     }
 
     /// The server's stdin closed: the client's writes fail (EPIPE).
     pub fn closeIn(f: *Fake) void {
-        if (f.in >= 0) _ = linux.close(f.in);
-        f.in = -1;
+        f.in.close();
     }
 
     /// Sends `body` as a message (framed here).
@@ -121,6 +142,18 @@ pub const Fake = struct {
         f.flush();
     }
 
+    /// Writes `bytes` to its stderr (`with_errors`) as far as it takes.
+    pub fn sendErr(f: *Fake, bytes: []const u8) usize {
+        return f.err.write(bytes) catch 0;
+    }
+
+    /// Reads at most `n` bytes of what the client wrote, dropped (a
+    /// server reading slowly).
+    pub fn drainSome(f: *Fake, n: usize) usize {
+        var buf: [64 << 10]u8 = undefined;
+        return f.in.read(buf[0..@min(n, buf.len)]) catch 0;
+    }
+
     /// Sends raw bytes, framed or not.
     pub fn sendRaw(f: *Fake, bytes: []const u8) !void {
         try f.queued.appendSlice(f.gpa, bytes);
@@ -129,9 +162,8 @@ pub const Fake = struct {
 
     /// Writes what's queued, to where the pipe is full.
     pub fn flush(f: *Fake) void {
-        while (f.out >= 0 and f.queued.items.len > 0) {
-            const rc = linux.write(f.out, f.queued.items.ptr, f.queued.items.len);
-            if (linux.errno(rc) != .SUCCESS) break;
+        while (f.out.isOpen() and f.queued.items.len > 0) {
+            const rc = f.out.write(f.queued.items) catch break;
             const left = f.queued.items.len - rc;
             std.mem.copyForwards(u8, f.queued.items[0..left], f.queued.items[rc..]);
             f.queued.shrinkRetainingCapacity(left);
@@ -140,12 +172,12 @@ pub const Fake = struct {
 
     /// Reads what the client wrote; true when anything came.
     pub fn drain(f: *Fake) !bool {
-        if (f.in < 0 or f.deaf) return false;
+        if (!f.in.isOpen() or f.deaf) return false;
         var buf: [64 << 10]u8 = undefined;
         var any = false;
         while (true) {
-            const rc = linux.read(f.in, &buf, buf.len);
-            if (linux.errno(rc) != .SUCCESS or rc == 0) break;
+            const rc = f.in.read(&buf) catch break;
+            if (rc == 0) break;
             try f.reader.feed(f.gpa, buf[0..rc]);
             any = true;
         }

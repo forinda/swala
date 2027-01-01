@@ -15,6 +15,7 @@
 //! list is read, so lists written before that clean themselves.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const log = std.log.scoped(.swala);
 
 /// Most entries kept.
@@ -198,10 +199,31 @@ pub const Recent = struct {
 /// Whether `path` is inside `folder` (both absolute and real, as kept):
 /// below it by whole names, not `folder` itself, and not a sibling whose
 /// name only starts the same (`/code/app2` isn't in `/code/app`).
+/// On Windows names are compared in any ASCII case, as the system
+/// does (`c:\p` is `C:\p`, #670).
 pub fn inside(folder: []const u8, path: []const u8) bool {
-    if (folder.len == 0) return false;
-    if (!std.mem.startsWith(u8, path, folder) or path.len == folder.len) return false;
-    return std.fs.path.isSep(folder[folder.len - 1]) or std.fs.path.isSep(path[folder.len]);
+    return insideOn(builtin.os.tag, folder, path);
+}
+
+/// `inside` as on `os`.
+pub fn insideOn(os: std.Target.Os.Tag, folder: []const u8, path: []const u8) bool {
+    if (folder.len == 0 or path.len <= folder.len) return false;
+    const start = path[0..folder.len];
+    if (!(if (os == .windows) std.ascii.eqlIgnoreCase(start, folder) else std.mem.eql(u8, start, folder))) return false;
+    const sep = struct {
+        fn of(o: std.Target.Os.Tag, c: u8) bool {
+            return c == '/' or (o == .windows and c == '\\');
+        }
+    }.of;
+    return sep(os, folder[folder.len - 1]) or sep(os, path[folder.len]);
+}
+
+test "#670 review: inside, in any case on Windows only" {
+    try std.testing.expect(insideOn(.windows, "C:\\p", "c:\\p\\s.json"));
+    try std.testing.expect(!insideOn(.linux, "/P", "/p/s.json"));
+    try std.testing.expect(insideOn(.linux, "/p", "/p/s.json"));
+    try std.testing.expect(!insideOn(.windows, "C:\\p", "C:\\p2\\s.json"));
+    try std.testing.expect(!insideOn(.windows, "C:\\p", "C:\\p"));
 }
 
 /// An absolute path on one line that fits.

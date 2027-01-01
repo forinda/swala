@@ -15,10 +15,11 @@
 //! isn't a JSON-RPC object, or output it stops reading (`max_out`) kills
 //! it (`state` `.dead`): never the editor. A write to a server that went
 //! away (EPIPE) is a death too, with SIGPIPE ignored.
-// ponytail: Linux only (the pipes are read with Linux's syscalls, as
-// zui's `Sources` watches fds only there). zui's `Sources.spawn` and
-// `kill` (forinda/z-ui#633) could take the spawning, pipes and reaping
-// over: a story of its own. No timeout for `initialize`
+// The pipes are `pipes.zig`'s ends (#670): Linux fds, or on Windows a
+// child of zui's `Sources` (`pipes.spawnChild`), or a test's in memory.
+// ponytail: Linux spawns and reaps with its own fds and wait4; zui's
+// `Sources.spawn` there too would be one way for both: a story of its
+// own. No timeout for `initialize`
 // or requests: a server that never answers is only killed once its
 // unread input passes `max_out`.
 
@@ -28,6 +29,9 @@ const builtin = @import("builtin");
 const linux = std.os.linux;
 const framing = @import("framing.zig");
 const position = @import("position.zig");
+pub const pipes = @import("pipes.zig");
+/// One end of a server's pipe (#670).
+pub const End = pipes.End;
 const Buffer = @import("../Buffer.zig");
 const Rope = Buffer.Rope;
 
@@ -90,10 +94,9 @@ pub const Capabilities = struct {
     }
 };
 
-/// The client's ends of the server's stdin and stdout, and its process.
 /// A started server's ends: its stdin, stdout, its stderr when piped
-/// (#361: `spawnWith` `.pipe`; -1 when it's swala's), its process.
-pub const Pipes = struct { to_server: i32, from_server: i32, errors: i32 = -1, pid: ?linux.pid_t = null };
+/// (#361: `spawnWith` `.pipe`; `.none` when it's swala's), its process.
+pub const Pipes = pipes.Pipes;
 
 /// At most this much of a server's stderr waits to be taken (`errors`);
 /// past it, what comes is dropped until it's taken.
@@ -449,8 +452,13 @@ pub const max_read = 4 << 20;
 gpa: std.mem.Allocator,
 state: State = .dead,
 pid: ?linux.pid_t = null,
-to: i32 = -1,
-from: i32 = -1,
+/// Its process as a child of zui's `Sources` (Windows), else null.
+child: ?Pipes.Proc = null,
+/// Counts its starts: which run of the server an answer is for (a pid
+/// is null on Windows and in tests).
+serial: u32 = 0,
+to: End = .none,
+from: End = .none,
 reader: framing.Reader = .{},
 out: std.ArrayList(u8) = .empty,
 /// Bytes of `out` already written.
@@ -469,8 +477,8 @@ ts_version_len: usize = 0,
 ts_source: TsSource = .none,
 /// `max_out`; less in tests.
 out_limit: usize = max_out,
-/// Its stderr's read end when piped (#361), else -1.
-err: i32 = -1,
+/// Its stderr's read end when piped (#361), else `.none`.
+err: End = .none,
 /// What it wrote to stderr, not yet taken (`readErrors`; the owner
 /// takes and clears it).
 errors: std.ArrayList(u8) = .empty,
@@ -493,23 +501,19 @@ pub fn readErrors(c: *Client) void {
     readErrorsFrom(c.gpa, &c.err, &c.errors);
 }
 
-/// `readErrors` for any client (#325: a debug adapter's): what `fd`
-/// holds into `errors`, `fd` closed and -1 at its end.
-pub fn readErrorsFrom(gpa: std.mem.Allocator, fd: *i32, errors: *std.ArrayList(u8)) void {
-    if (fd.* < 0) return;
+/// `readErrors` for any client (#325: a debug adapter's): what `end`
+/// holds into `errors`, `end` closed and `.none` at its end.
+pub fn readErrorsFrom(gpa: std.mem.Allocator, end: *End, errors: *std.ArrayList(u8)) void {
+    if (!end.isOpen()) return;
     var buf: [16 << 10]u8 = undefined;
     var total: usize = 0;
     while (total < max_err_read) {
-        const rc = linux.read(fd.*, &buf, @min(buf.len, max_err_read - total));
-        switch (linux.errno(rc)) {
-            .SUCCESS => {},
-            .INTR => continue,
-            .AGAIN => return,
-            else => {},
-        }
-        if (linux.errno(rc) != .SUCCESS or rc == 0) {
-            _ = linux.close(fd.*);
-            fd.* = -1;
+        const rc = end.read(buf[0..@min(buf.len, max_err_read - total)]) catch |e| switch (e) {
+            error.WouldBlock => return,
+            error.Failed => 0,
+        };
+        if (rc == 0) {
+            end.close();
             return;
         }
         total += rc;
@@ -528,10 +532,12 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
     ignoreSigpipe();
     const p = try launch.call(launch.ctx, argv, launch.tool);
     c.state = .starting;
+    c.serial +%= 1;
     c.pid = p.pid;
+    c.child = p.child;
     c.to = p.to_server;
     c.from = p.from_server;
-    if (c.err >= 0) _ = linux.close(c.err);
+    c.err.close();
     c.err = p.errors;
     c.reader.buf.clearRetainingCapacity();
     c.reader.taken = 0;
@@ -540,7 +546,11 @@ pub fn start(c: *Client, launch: Launch, argv: []const []const u8, root_uri: []c
     c.pending.clearRetainingCapacity();
     c.caps = .{};
     const name = std.fs.path.basename(root_uri);
-    const pid = if (builtin.os.tag == .linux) @as(?i64, linux.getpid()) else null;
+    const pid: ?i64 = switch (builtin.os.tag) {
+        .linux => linux.getpid(),
+        .windows => std.os.windows.GetCurrentProcessId(),
+        else => null,
+    };
     const folders = &[_]struct { uri: []const u8, name: []const u8 }{.{ .uri = root_uri, .name = name }};
     const offered = .{
         .general = .{ .positionEncodings = &[_][]const u8{ "utf-8", "utf-16" } },
@@ -653,16 +663,13 @@ pub fn readable(c: *Client, arena: std.mem.Allocator, out: *std.ArrayList(Heard)
     var buf: [64 << 10]u8 = undefined;
     var total: usize = 0;
     while (total < max_read) {
-        const rc = linux.read(c.from, &buf, buf.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => {},
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| {
+        const rc = c.from.read(&buf) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Failed => {
                 log.info("server's output: {t}; stopped", .{e});
                 return c.kill();
             },
-        }
+        };
         if (rc == 0) {
             log.info("server closed its output; stopped", .{});
             return c.kill();
@@ -696,16 +703,13 @@ pub fn take(c: *Client, arena: std.mem.Allocator, bytes: []const u8, out: *std.A
 pub fn writable(c: *Client) void {
     while (c.state != .dead and c.written < c.out.items.len) {
         const left = c.out.items[c.written..];
-        const rc = linux.write(c.to, left.ptr, left.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => c.written += rc,
-            .AGAIN => break,
-            .INTR => continue,
-            else => |e| {
+        c.written += c.to.write(left) catch |e| switch (e) {
+            error.WouldBlock => break,
+            error.Broken, error.Failed => {
                 log.info("server's input: {t}; stopped", .{e});
                 return c.kill();
             },
-        }
+        };
     }
     if (c.written == c.out.items.len) {
         c.out.clearRetainingCapacity();
@@ -1090,6 +1094,11 @@ pub fn didChangeWatchedFiles(c: *Client, changes: []const FileEvent) error{OutOf
     try c.notify("workspace/didChangeWatchedFiles", .{ .changes = changes });
 }
 
+/// Bytes written to the client's side and not yet taken by the server.
+pub fn unwritten(c: *const Client) usize {
+    return c.out.items.len - c.written;
+}
+
 /// Ready, offering it, and room for another request.
 fn can(c: *const Client, offered: bool) bool {
     return c.state == .ready and offered and c.pending.count() < max_pending;
@@ -1109,16 +1118,12 @@ pub fn shutdown(c: *Client, wait_ms: u32) void {
         c.notify("exit", null) catch {};
         c.writable();
     }
-    if (c.to >= 0) {
-        _ = linux.close(c.to);
-        c.to = -1;
-    }
-    if (c.pid) |pid| {
+    c.to.close();
+    if (c.pid != null) {
+        var p: Pipes = .{ .to_server = .none, .from_server = .none, .pid = c.pid };
         var waited: u32 = 0;
         while (waited < wait_ms) : (waited += 10) {
-            var status: i32 = 0;
-            const rc = linux.wait4(pid, &status, linux.W.NOHANG, null);
-            if (linux.errno(rc) != .SUCCESS or rc == pid) {
+            if (p.exited()) {
                 c.pid = null;
                 break;
             }
@@ -1132,21 +1137,14 @@ pub fn shutdown(c: *Client, wait_ms: u32) void {
 /// Ends the server now: pipes closed, the process killed and reaped.
 pub fn kill(c: *Client) void {
     // Its last words (a crash's) are read before its stderr closes.
-    if (c.err >= 0) {
-        c.readErrors();
-        if (c.err >= 0) _ = linux.close(c.err);
-        c.err = -1;
-    }
-    if (c.to >= 0) _ = linux.close(c.to);
-    if (c.from >= 0) _ = linux.close(c.from);
-    c.to = -1;
-    c.from = -1;
-    if (c.pid) |pid| {
-        _ = linux.kill(pid, .KILL);
-        var status: i32 = 0;
-        while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
-    }
+    c.readErrors();
+    var p: Pipes = .{ .to_server = c.to, .from_server = c.from, .errors = c.err, .pid = c.pid, .child = c.child };
+    p.end();
+    c.to = .none;
+    c.from = .none;
+    c.err = .none;
     c.pid = null;
+    c.child = null;
     c.state = .dead;
     c.pending.clearRetainingCapacity();
     c.out.clearRetainingCapacity();
@@ -1952,8 +1950,7 @@ pub fn spawn(io: std.Io, argv: []const []const u8, env: ?*const std.process.Envi
 /// `spawn`, its stderr swala's (`inherit`) or piped (`pipe`, #361: the
 /// Output panel's channel), nonblocking too.
 pub fn spawnWith(io: std.Io, argv: []const []const u8, env: ?*const std.process.Environ.Map, errors: enum { inherit, pipe }) LaunchError!Pipes {
-    // ponytail: pipes as Linux fds only; Windows' handles and
-    // overlapped reads are #614's language servers story.
+    // Windows' go through zui's `Sources` (`pipes.spawnChild`, #670).
     if (builtin.os.tag != .linux) return error.Failed;
     const child = std.process.spawn(io, .{ .argv = argv, .environ_map = env, .stdin = .pipe, .stdout = .pipe, .stderr = if (errors == .pipe) .pipe else .inherit }) catch |e| return switch (e) {
         error.FileNotFound => error.NotFound,
@@ -1963,8 +1960,8 @@ pub fn spawnWith(io: std.Io, argv: []const []const u8, env: ?*const std.process.
             return error.Failed;
         },
     };
-    const p: Pipes = .{ .to_server = child.stdin.?.handle, .from_server = child.stdout.?.handle, .errors = if (child.stderr) |e| e.handle else -1, .pid = child.id.? };
-    for ([_]i32{ p.to_server, p.from_server, p.errors }) |fd| {
+    const p: Pipes = .{ .to_server = .{ .fd = child.stdin.?.handle }, .from_server = .{ .fd = child.stdout.?.handle }, .errors = if (child.stderr) |e| .{ .fd = e.handle } else .none, .pid = child.id.? };
+    for ([_]i32{ p.to_server.fdOf(), p.from_server.fdOf(), p.errors.fdOf() }) |fd| {
         if (fd < 0) continue;
         const flags = linux.fcntl(fd, linux.F.GETFL, 0);
         _ = linux.fcntl(fd, linux.F.SETFL, flags | @as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
@@ -2014,7 +2011,6 @@ const Rig = struct {
 };
 
 test "a server's settings go as initializationOptions" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2028,7 +2024,6 @@ test "a server's settings go as initializationOptions" {
 }
 
 test "initialize's capabilities are JSON objects, never empty arrays (zls and marksman refuse those)" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2054,7 +2049,6 @@ test "initialize's capabilities are JSON objects, never empty arrays (zls and ma
 }
 
 test "initialize offers UTF-8 and UTF-16; the server's pick is used, UTF-16 without one" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2100,7 +2094,6 @@ fn apply(gpa: std.mem.Allocator, text: *std.ArrayList(u8), change: std.json.Valu
 }
 
 test "edits go as incremental changes the server can apply: insert, a multi-cursor delete, undo; versions go up" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2151,7 +2144,6 @@ test "edits go as incremental changes the server can apply: insert, a multi-curs
 }
 
 test "selection commands at many cursors reach the server as changes it can apply, their undo too (#3)" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2189,7 +2181,6 @@ test "selection commands at many cursors reach the server as changes it can appl
 }
 
 test "a character typed a byte at a time reaches the server whole: the edit that completes it sends the whole text" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const gpa = testing.allocator;
     var r: Rig = undefined;
     r.init();
@@ -2223,7 +2214,6 @@ test "a character typed a byte at a time reaches the server whole: the edit that
 }
 
 test "a server syncing whole documents gets the whole text; so does one past 256 ops" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const gpa = testing.allocator;
     for ([_][]const u8{ "{\"capabilities\":{\"textDocumentSync\":1}}", incremental }) |caps| {
         var r: Rig = undefined;
@@ -2249,7 +2239,6 @@ test "a server syncing whole documents gets the whole text; so does one past 256
 }
 
 test "completion (#226): asked with its trigger; a list or a CompletionList read; hostile items left out" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2305,7 +2294,6 @@ test "completion (#226): asked with its trigger; a list or a CompletionList read
 }
 
 test "replies out of order are each matched; unknown ids and string ids are ignored" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2355,7 +2343,6 @@ test "replies out of order are each matched; unknown ids and string ids are igno
 }
 
 test "definition replies: a list of links takes its first; null and junk are no place" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2385,7 +2372,6 @@ test "definition replies: a list of links takes its first; null and junk are no 
 }
 
 test "hostile diagnostics: huge lines clamped, bad ranges skipped, unknown severities errors, too many cut" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2417,7 +2403,6 @@ test "hostile diagnostics: huge lines clamped, bad ranges skipped, unknown sever
 }
 
 test "the server's requests: configuration gets a null per item, unknown methods -32601" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2447,7 +2432,6 @@ test "the server's requests: configuration gets a null per item, unknown methods
 }
 
 test "plugin settings (#268): configuration answered per section from them; a change sent as didChangeConfiguration" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2473,7 +2457,6 @@ test "plugin settings (#268): configuration answered per section from them; a ch
 }
 
 test "JSON schemas (#505): settings pushed once ready; vscode/content heard (a string or [string]), answered or refused by its id; json/schemaContent" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2519,7 +2502,6 @@ test "JSON schemas (#505): settings pushed once ready; vscode/content heard (a s
 }
 
 test "JSON schemas (#505): a server not taking swala's schemas gets -32601 for vscode/content and no settings pushed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2537,7 +2519,6 @@ test "a body that isn't JSON-RPC closes the server" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     for ([_][]const u8{ "not json", "[1,2]", "{\"id\":1,\"result\":null}", "{\"jsonrpc\":\"1.0\"}" }) |bad| {
         var r: Rig = undefined;
         r.init();
@@ -2546,12 +2527,11 @@ test "a body that isn't JSON-RPC closes the server" {
         try r.f.send(bad);
         try r.pump();
         try testing.expectEqual(.dead, r.c.state);
-        try testing.expectEqual(-1, r.c.from);
+        try testing.expect(!r.c.from.isOpen());
     }
 }
 
 test "a server that crashes: dead, its pipes closed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2559,14 +2539,13 @@ test "a server that crashes: dead, its pipes closed" {
     r.f.closeOut();
     try r.pump();
     try testing.expectEqual(.dead, r.c.state);
-    try testing.expectEqual(-1, r.c.to);
+    try testing.expect(!r.c.to.isOpen());
 }
 
 test "a server that stops reading is killed once too much waits" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2598,6 +2577,7 @@ test "a write to a server gone (EPIPE) is a death, not swala's" {
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
+    r.f.real_pipes = true; // a Linux pipe: its write raises SIGPIPE
     const gpa = testing.allocator;
     try r.ready(incremental);
     r.f.closeIn();
@@ -2618,6 +2598,7 @@ test "a request to a server gone (EPIPE) gives no id: nothing waits for an answe
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
+    r.f.real_pipes = true; // a Linux pipe: its write raises SIGPIPE
     try r.ready("{\"capabilities\":{\"workspaceSymbolProvider\":true}}");
     r.f.closeIn();
     try testing.expectEqual(null, try r.c.askWorkspaceSymbols("x"));
@@ -2628,7 +2609,6 @@ test "every prefix and byte flip of a good stream from a server: no panic" {
     const log_level = std.testing.log_level;
     defer std.testing.log_level = log_level;
     std.testing.log_level = .err; // its warnings are expected (#62)
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     const stream = "Content-Length: 58\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{\"a\":1}}}" ++
         "Content-Length: 150\r\n\r\n{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///a\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":2}}}]}}" ++
         "Content-Length: 98\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"uri\":\"file:///a\",\"range\":{\"start\":{\"line\":0,\"character\":0}}}]}";
@@ -2666,7 +2646,6 @@ fn takeAll(gpa: std.mem.Allocator) !void {
 }
 
 test "out of memory anywhere while taking messages in: an error, nothing leaked" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     try testing.checkAllAllocationFailures(testing.allocator, takeAll, .{});
 }
 
@@ -2686,7 +2665,7 @@ test "a real process's stderr (#361): piped, kept in `errors` (its last words to
     const launch: Launch = .{ .ctx = &spawned, .call = Spawned.call };
     // It reads `initialize`'s first line, says oops and ends.
     try c.start(launch, &.{ "/bin/sh", "-c", "echo starting >&2; read x; echo oops >&2; exit 3" }, "file:///p", null);
-    try testing.expect(c.err >= 0);
+    try testing.expect(c.err.isOpen());
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var heard: std.ArrayList(Heard) = .empty;
@@ -2699,14 +2678,14 @@ test "a real process's stderr (#361): piped, kept in `errors` (its last words to
     }
     try testing.expectEqual(.dead, c.state);
     try testing.expectEqualStrings("starting\noops\n", c.errors.items);
-    try testing.expectEqual(-1, c.err);
+    try testing.expect(!c.err.isOpen());
 
     // More than `max_errors` waiting: the rest dropped until taken.
     var fds: [2]i32 = undefined;
     try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true })));
     defer _ = linux.close(fds[1]);
     c.errors.clearRetainingCapacity();
-    c.err = fds[0];
+    c.err = .{ .fd = fds[0] };
     const chunk: [4096]u8 = @splat('x');
     var put: usize = 0;
     while (put < max_errors + 8192) : (put += chunk.len) {
@@ -2726,11 +2705,11 @@ test "readErrors (#379 review): a server writing stderr without pause doesn't ho
     defer c.errors.deinit(testing.allocator);
     var fds: [2]i32 = undefined;
     try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true })));
-    defer _ = linux.close(fds[0]);
+    defer c.err.close();
     defer _ = linux.close(fds[1]);
     // A pipe holding more than a call reads (F_SETPIPE_SZ).
     if (linux.errno(linux.fcntl(fds[1], 1031, 4 * max_err_read)) != .SUCCESS) return error.SkipZigTest;
-    c.err = fds[0];
+    c.err = .{ .fd = fds[0] };
     const chunk: [4096]u8 = @splat('x');
     var put: usize = 0;
     while (put < 2 * max_err_read) : (put += chunk.len) _ = linux.write(fds[1], &chunk, chunk.len);
@@ -2739,7 +2718,7 @@ test "readErrors (#379 review): a server writing stderr without pause doesn't ho
     var left: c_int = 0;
     _ = linux.ioctl(fds[0], linux.T.FIONREAD, @intFromPtr(&left));
     try testing.expectEqual(max_err_read, @as(usize, @intCast(left)));
-    try testing.expect(c.err >= 0);
+    try testing.expect(c.err.isOpen());
 }
 
 test "a real process: its exit is heard through a Sources watch and it is reaped; a missing one says so" {
@@ -2766,7 +2745,7 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     const pid = spawned.pid.?;
     var sources = @import("zui").Sources.init(testing.allocator);
     defer sources.deinit();
-    if (c.from >= 0) try sources.watchFd(c.from, .{ .readable = true });
+    if (c.from.isOpen()) try sources.watchFd(c.from.fdOf(), .{ .readable = true });
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var heard: std.ArrayList(Heard) = .empty;
@@ -2774,7 +2753,7 @@ test "a real process: its exit is heard through a Sources watch and it is reaped
     while (c.state != .dead and waited < 500) : (waited += 1) {
         if (sources.tick(0)) {
             const got = try sources.take(arena.allocator());
-            for (got.fds) |fd| if (fd.fd == c.from) try c.readable(arena.allocator(), &heard);
+            for (got.fds) |fd| if (fd.fd == c.from.fdOf()) try c.readable(arena.allocator(), &heard);
         } else {
             var ts: linux.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
             _ = linux.nanosleep(&ts, null);
@@ -2830,7 +2809,6 @@ test "inlay hints (#298 review): a long label is cut before a character, not in 
 }
 
 test "initialize (#317): the server's name and version from serverInfo, whole characters on one line" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2842,7 +2820,6 @@ test "initialize (#317): the server's name and version from serverInfo, whole ch
 }
 
 test "$/typescriptVersion (#537): the version and where it comes from, on one line, bounded; a new initialize forgets it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2869,7 +2846,6 @@ test "$/typescriptVersion (#537): the version and where it comes from, on one li
 }
 
 test "code lens (#570): offered with refresh; asked for a document; lenses read with their line, title, command and the lens itself; hostile ones left out" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2920,7 +2896,6 @@ test "code lens (#570): offered with refresh; asked for a document; lenses read 
 }
 
 test "code lens (#570): workspace/codeLens/refresh is answered null and heard" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -2961,7 +2936,6 @@ test "code lens (#570): every prefix and byte flip of a reply reads without a cr
 }
 
 test "pull diagnostics (#652): offered; asked with the previous result; full, unchanged and related reports read; a refusal and a retrigger heard" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -3022,7 +2996,6 @@ test "pull diagnostics (#652): offered; asked with the previous result; full, un
 }
 
 test "pull diagnostics (#652): not asked of a server without the capability; workspace/diagnostic/refresh answered null and heard" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest; // language servers: Linux only
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -3063,4 +3036,118 @@ test "pull diagnostics (#652): every prefix and byte flip of a report reads with
     try many.appendSlice(a, "}}");
     const v = try std.json.parseFromSliceLeaky(std.json.Value, a, many.items, .{});
     try testing.expectEqual(max_related, (try pulledOf(a, 1, v)).related.len);
+}
+
+/// The real server tests' rig (#670): `fake_tool lsp` through zui's
+/// `Sources` on Windows, a Linux pipe pair elsewhere, pumped as a frame
+/// would.
+const RealRig = struct {
+    sources: @import("zui").Sources,
+    io: std.Io,
+    clock: i64 = 0,
+
+    fn call(ctx: *anyopaque, argv: []const []const u8, _: ?*Tool) LaunchError!Pipes {
+        const r: *RealRig = @ptrCast(@alignCast(ctx));
+        if (builtin.os.tag == .windows) return pipes.spawnChild(&r.sources, r.io, argv, null, .pipe);
+        return spawnWith(r.io, argv, null, .pipe);
+    }
+
+    fn spawner(r: *RealRig) Launch {
+        return .{ .ctx = r, .call = call };
+    }
+
+    /// One frame's reading and writing.
+    fn round(r: *RealRig, c: *Client, a: std.mem.Allocator, h: *std.ArrayList(Heard)) !void {
+        r.clock += 5;
+        // Windows: zui reads the pipes (and reaps) in its tick.
+        _ = r.sources.tick(r.clock);
+        _ = try r.sources.take(a);
+        c.writable();
+        try c.readable(a, h);
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+
+    /// Ticks until zui has reaped every child (Windows; nothing to wait for elsewhere).
+    fn reaped(r: *RealRig) !void {
+        if (builtin.os.tag != .windows) return;
+        var rounds: usize = 0;
+        while (r.sources.procs.items.len > 0 and rounds < 400) : (rounds += 1) {
+            r.clock += 5;
+            _ = r.sources.tick(r.clock);
+            try testing.io.sleep(.fromMilliseconds(5), .awake);
+        }
+        try testing.expectEqual(0, r.sources.procs.items.len);
+    }
+
+    /// The first diagnostic's message for a `bytes`-long didOpen.
+    fn openAndHear(r: *RealRig, c: *Client, a: std.mem.Allocator, bytes: usize) ![]const u8 {
+        var heard: std.ArrayList(Heard) = .empty;
+        var rounds: usize = 0;
+        while (c.state != .ready and rounds < 2000) : (rounds += 1) try r.round(c, a, &heard);
+        try testing.expectEqual(.ready, c.state);
+        const text = try testing.allocator.alloc(u8, bytes);
+        defer testing.allocator.free(text);
+        @memset(text, 'x');
+        var e = try @import("../Editor.zig").init(testing.allocator, text);
+        defer e.deinit();
+        var doc: Doc = .{ .uri = try testing.allocator.dupe(u8, "file:///p/a"), .language = "zig" };
+        defer doc.deinit(testing.allocator);
+        try c.didOpen(&doc, &e.buffer);
+        rounds = 0;
+        while (rounds < 8000) : (rounds += 1) {
+            try r.round(c, a, &heard);
+            for (heard.items) |h| if (h == .diagnostics) return h.diagnostics.items[0].message;
+        }
+        return error.TestUnexpectedResult;
+    }
+};
+
+test "#670: a real server process (Linux and Windows): ready, a 1 MiB didOpen reaches it whole, its stderr kept; killed, then reaped" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: RealRig = .{ .sources = .init(testing.allocator), .io = testing.io };
+    defer r.sources.deinit();
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    try c.start(r.spawner(), &.{ @import("build_options").fake_tool, "lsp" }, "file:///p", null);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // Past the 4 KiB a Windows pipe holds.
+    try testing.expectEqualStrings("1048576 bytes", try r.openAndHear(&c, arena.allocator(), 1 << 20));
+    c.readErrors();
+    try testing.expectEqualStrings("starting\n", c.errors.items);
+    c.kill();
+    try testing.expectEqual(.dead, c.state);
+    try r.reaped();
+}
+
+test "#670 review: a real server's 1 MiB message read whole (Linux and Windows)" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: RealRig = .{ .sources = .init(testing.allocator), .io = testing.io };
+    defer r.sources.deinit();
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    try c.start(r.spawner(), &.{ @import("build_options").fake_tool, "lsp", "big" }, "file:///p", null);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const said = try r.openAndHear(&c, arena.allocator(), 10);
+    // The message is cut to its bound; what matters is that the whole
+    // frame came through and was read.
+    try testing.expect(std.mem.startsWith(u8, said, "10 bytesyyy"));
+    c.kill();
+    try r.reaped();
+}
+
+test "#670: shutdown of a server that never goes (Linux and Windows): it waits at most its time, then the server is killed and reaped" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: RealRig = .{ .sources = .init(testing.allocator), .io = testing.io };
+    defer r.sources.deinit();
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    try c.start(r.spawner(), &.{ @import("build_options").fake_tool, "hang" }, "file:///p", null);
+    const t0 = std.Io.Clock.awake.now(testing.io);
+    c.shutdown(200);
+    const took = t0.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
+    try testing.expectEqual(.dead, c.state);
+    try testing.expect(took < 2000);
+    try r.reaped();
 }

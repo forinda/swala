@@ -794,7 +794,6 @@ const Rig = struct {
 };
 
 test "session (#514): started, a session opened at the folder, files and terminals not offered; a prompt, its chunks, a tool card, its end" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -841,7 +840,6 @@ test "session (#514): started, a session opened at the folder, files and termina
 }
 
 test "session (#514): a permission answered, one cancelled with the turn; files and terminals refused" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -904,7 +902,6 @@ test "session (#514): a permission answered, one cancelled with the turn; files 
 }
 
 test "session (#514, security review): a mode is the agent's once it says so: refused, it stays; its own switch followed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -938,7 +935,6 @@ test "session (#514, security review): a mode is the agent's once it says so: re
 }
 
 test "session (#514, security review): a permission question names its tool call, shows what it does, says when its title was cut or missing" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -984,7 +980,6 @@ test "session (#514, security review): a permission question names its tool call
 }
 
 test "session (#514): sign-in asked by the agent, then the session; the agent's death said, started again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1024,7 +1019,6 @@ test "session (#514): sign-in asked by the agent, then the session; the agent's 
 }
 
 test "session (#515): files offered when asked for: reads and writes queued with their lines, answered or refused; bad ones refused at once" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();
@@ -1078,7 +1072,6 @@ test "session (#515): files offered when asked for: reads and writes queued with
 }
 
 test "session (#517): reopened by session/load when the agent offers it, its replay the transcript; else a new one, said; a refused load a new one" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     {
         var r: Rig = undefined;
         r.init();
@@ -1129,7 +1122,6 @@ test "session (#517): reopened by session/load when the agent offers it, its rep
 }
 
 test "session (#517 review): a reopen asked for applies to one start: a stop or the agent's end drops it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
     var r: Rig = undefined;
     r.init();
     defer r.deinit();

@@ -541,7 +541,9 @@ pub fn main(init: std.process.Init) !u8 {
     defer penv.deinit();
     s.files.env = &penv;
     defer s.files.env = null;
-    var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config };
+    // #670: on Windows servers are the window's `Sources` children (servers
+    // go before the Ui: `servers.deinit` runs first).
+    var spawner: Servers.Spawner = .{ .io = io_servers, .gpa = gpa, .env = &penv, .config = &s.config, .sources = &ui.sources };
     var servers = try Servers.init(gpa, &s.config, &s.files, spawner.launch(), root);
     // #259: swala's own runtimes beside the user's plugins.
     var runtimes_buf: [std.fs.max_path_bytes]u8 = undefined;

@@ -702,7 +702,7 @@ pub fn poll(v: *View, f: *zui.Ui.Frame) error{OutOfMemory}!void {
     }
     if (s.file_asks.items.len > 0) f.redrawIn(0);
     try pumpTerms(v, c, f);
-    if (s.client.err >= 0) s.client.readErrors();
+    if (s.client.err.isOpen()) s.client.readErrors();
     if (s.client.errors.items.len > 0) {
         if (v.output) |o| if (chosen(v, c)) |b| o.append(try channel(f.arena, b), s.client.errors.items);
         s.client.errors.clearRetainingCapacity();
@@ -1102,9 +1102,9 @@ pub fn flush(v: *View, f: *zui.Ui.Frame) void {
     const sources = f.sources orelse return;
     const cl = &c.session.client;
     const live = cl.state != .dead;
-    watch(sources, &c.watched_from, if (live) cl.from else -1, .{ .readable = true });
-    watch(sources, &c.watched_err, if (live) cl.err else -1, .{ .readable = true });
-    watch(sources, &c.watched_to, if (live and cl.wantsWrite() and cl.to != cl.from) cl.to else -1, .{ .writable = true });
+    watch(sources, &c.watched_from, if (live) cl.from.fdOf() else -1, .{ .readable = true });
+    watch(sources, &c.watched_err, if (live) cl.err.fdOf() else -1, .{ .readable = true });
+    watch(sources, &c.watched_to, if (live and cl.wantsWrite() and cl.to.fdOf() != cl.from.fdOf()) cl.to.fdOf() else -1, .{ .writable = true });
 }
 
 fn watch(sources: *zui.Sources, at: *i32, fd: i32, how: zui.Sources.Ready) void {
