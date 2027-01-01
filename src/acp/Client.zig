@@ -776,6 +776,7 @@ var old: linux.Sigaction = undefined;
 
 /// A write to an agent gone is EPIPE, not a signal ending swala.
 fn ignoreSigpipe() void {
+    if (builtin.os.tag != .linux) return;
     _ = linux.sigaction(.PIPE, null, &old);
     if (old.handler.handler != linux.SIG.DFL) return;
     const ign: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };

@@ -5,8 +5,9 @@
 //! blocking. An end is a Linux fd (a pipe, or a socket both ways), a
 //! stream of a child started through zui's `Sources.spawn` (Windows:
 //! zui reads its stdout and stderr overlapped and wakes the window;
-//! forinda/z-ui#1064), or a pipe in memory (the tests' fake server, on
-//! every system).
+//! forinda/z-ui#1064), a Windows TCP connection (`winsock.zig`, #679:
+//! a debug adapter's port), or a pipe in memory (the tests' fake server,
+//! on every system).
 //! https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipes
 
 const std = @import("std");
@@ -14,6 +15,8 @@ const builtin = @import("builtin");
 const linux = std.os.linux;
 const zui = @import("zui");
 const Sources = zui.Sources;
+pub const winsock = @import("winsock.zig");
+const windows = builtin.os.tag == .windows;
 
 pub const ReadError = error{ WouldBlock, Failed };
 pub const WriteError = error{ WouldBlock, Broken, Failed };
@@ -39,6 +42,8 @@ pub const End = union(enum) {
     none,
     fd: i32,
     child: Child,
+    /// Windows: a TCP connection (#679), both ways.
+    socket: winsock.Socket,
     /// A pipe in memory, its writing end (`writes`) or its reading end.
     memory: struct { pipe: *Memory, writes: bool },
 
@@ -64,6 +69,7 @@ pub const End = union(enum) {
                 error.NoPipe => 0,
                 error.ReadFailed => error.Failed,
             },
+            .socket => |s| return if (windows) winsock.recv(s, buf) else unreachable,
             .memory => |m| {
                 const p = m.pipe;
                 if (p.bytes.items.len == 0) return if (p.writer_gone) 0 else error.WouldBlock;
@@ -99,6 +105,7 @@ pub const End = union(enum) {
                 error.BrokenPipe, error.NoPipe => error.Broken,
                 error.WriteFailed => error.Failed,
             },
+            .socket => |s| return if (windows) winsock.send(s, bytes) else unreachable,
             .memory => |m| {
                 const p = m.pipe;
                 if (p.reader_gone) return error.Broken;
@@ -117,6 +124,7 @@ pub const End = union(enum) {
             .none => {},
             .fd => |fd| _ = linux.close(fd),
             .child => |c| if (c.stream == null) c.sources.closeStdin(c.process),
+            .socket => |s| if (windows) winsock.close(s) else unreachable,
             .memory => |m| {
                 const p = m.pipe;
                 if (m.writes) p.writer_gone = true else p.reader_gone = true;
@@ -159,6 +167,7 @@ pub const Pipes = struct {
     /// `from_server` may be one socket: closed once.
     pub fn end(p: *Pipes) void {
         if (p.to_server == .fd and p.from_server == .fd and p.to_server.fd == p.from_server.fd) p.from_server = .none;
+        if (p.to_server == .socket and p.from_server == .socket and p.to_server.socket.handle == p.from_server.socket.handle) p.from_server = .none;
         p.to_server.close();
         p.from_server.close();
         p.errors.close();

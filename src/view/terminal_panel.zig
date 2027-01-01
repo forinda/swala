@@ -204,6 +204,8 @@ pub const Terminals = struct {
     /// (`conpty.makeEvent`), made at the first spawn; watched once.
     read_event: ?*anyopaque = null,
     event_watched: bool = false,
+    /// Its watch failing said once.
+    event_said: bool = false,
     /// The environment shells start in, as language servers': set by the
     /// app (`Servers.Spawner`'s).
     env: ?*const env_probe.Env = null,
@@ -681,6 +683,16 @@ pub const Terminals = struct {
         errdefer gpa.destroy(t);
         try p.list.ensureUnusedCapacity(gpa, 1);
         if (on_windows and p.read_event == null) p.read_event = conpty.makeEvent();
+        // No event, no output heard while the window sleeps: not opened
+        // (#684 review).
+        if (on_windows and p.read_event == null) {
+            log.warn("{s}: no terminal: no event for its output", .{sh});
+            p.failed = "The terminal couldn't start its shell.";
+            gpa.free(name);
+            gpa.destroy(t);
+            screen.destroy();
+            return;
+        }
         const pt = pty_mod.Pty.spawn(gpa, .{ .argv = argv.items, .env = &env, .cwd = cwd, .size = .{ .rows = rows, .cols = cols }, .event = p.read_event, .end_with_job = run != null }) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
@@ -798,9 +810,17 @@ pub const Terminals = struct {
             // Cleared before the reads it tells of are looked at.
             conpty.resetEvent(e);
             if (!p.event_watched) if (f.sources) |s| {
-                s.watchFd(e, .{ .readable = true }) catch |err| log.warn("terminals: output not watched: {t}", .{err});
-                p.event_watched = true;
+                // Tried each frame until it's watched (zui's watches full
+                // now may not be later); meanwhile looked at every 50 ms
+                // (#684 review).
+                if (s.watchFd(e, .{ .readable = true })) |_| {
+                    p.event_watched = true;
+                } else |err| {
+                    if (!p.event_said) log.warn("terminals: output not watched: {t}", .{err});
+                    p.event_said = true;
+                }
             };
+            if (!p.event_watched and p.list.items.len > 0) f.redrawIn(50);
         };
         var buf: [64 * 1024]u8 = undefined;
         for (p.list.items) |t| {
@@ -1273,6 +1293,10 @@ pub const Terminals = struct {
         if (p.kill_number) |n| {
             p.kill_number = null;
             for (p.list.items, 0..) |t, i| if (t.number == n) {
+                // Kill on Windows ends its job, what the shell started
+                // too; a hangup leaves a program with a window of its own
+                // running (#684 review).
+                if (on_windows) t.pty.kill();
                 p.close(i, f.sources);
                 break;
             };

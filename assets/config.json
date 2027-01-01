@@ -173,14 +173,16 @@
   // ${fileBasename}, ${fileBasenameNoExtension}, ${workspaceFolder}…)
   // filled in and quoted, run in a terminal in the folder open; "repl"
   // the program Run Selection sends lines to; false turns one off.
+  // "windows" (its own "run" and "repl", or false) is used on Windows,
+  // through cmd.exe: a "run" or "repl" you set stands there too.
   "runners": {
-    "python": { "run": "python3 -u ${file}", "repl": "python3 -q" },
+    "python": { "run": "python3 -u ${file}", "repl": "python3 -q", "windows": { "run": "python -u ${file}", "repl": "python -q" } },
     "javascript": { "run": "node ${file}", "repl": "node" },
     "typescript": { "run": "node ${file}" },
     "zig": { "run": "zig run ${file}" },
-    "c": { "run": "cd ${fileDirname} && cc ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
-    "cpp": { "run": "cd ${fileDirname} && c++ ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}" },
-    "rust": { "run": "cd ${fileDirname} && rustc ${fileBasename} && ./${fileBasenameNoExtension}" },
+    "c": { "run": "cd ${fileDirname} && cc ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && gcc ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
+    "cpp": { "run": "cd ${fileDirname} && c++ ${fileBasename} -o ${fileBasenameNoExtension} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && g++ ${fileBasename} -o \"${fileBasenameNoExtension}.exe\" && \".\\${fileBasenameNoExtension}.exe\"" } },
+    "rust": { "run": "cd ${fileDirname} && rustc ${fileBasename} && ./${fileBasenameNoExtension}", "windows": { "run": "cd /d ${fileDirname} && rustc ${fileBasename} && \".\\${fileBasenameNoExtension}.exe\"" } },
     "go": { "run": "go run ${file}" },
     "java": { "run": "java ${file}", "repl": "jshell" },
     "ruby": { "run": "ruby ${file}", "repl": "irb" },

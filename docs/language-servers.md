@@ -58,9 +58,10 @@ An untrusted folder can't choose, and runs swala's own TypeScript rather than th
 
 ## The environment servers start in
 
-Servers start in your login shell's environment, so direnv, mise or asdf apply. Started from the desktop, swala asks
+On Linux and macOS, servers start in your login shell's environment, so direnv, mise or asdf apply. Started from the desktop, swala asks
 `$SHELL -l -i` for it, with `SWALA_RESOLVING_ENVIRONMENT=1` set so your rc files can skip slow setup. Started from a
-terminal, swala keeps the environment it was given. Each folder you trust is asked too.
+terminal, swala keeps the environment it was given. Each folder you trust is asked too. On Windows no shell is
+asked: servers get the environment swala started with.
 
 `env` in `config.json` adds or unsets variables on top.
 

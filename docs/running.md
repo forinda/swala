@@ -2,7 +2,7 @@
 
 swala can run the file you're editing, run entry points and tests from above their code, run the project's tasks,
 and debug a program with breakpoints. Everything here runs the project's code, so it works only in a
-[trusted folder](using.md).
+[trusted folder](using.md). It all works on Linux and Windows. On Windows, shell commands run through cmd.exe.
 
 ## Running code
 
@@ -19,13 +19,15 @@ to a terminal tab of its own. Running it again closes the last run's tab.
 | Ctrl+Alt+M | Stop Running: kills what Run File started |
 
 The commands come from config.json's `runners` (see [configuring](configuring.md)). The REPL's is
-`runners.<language>.repl`.
+`runners.<language>.repl`. On Windows, `runners.<language>.windows` holds that system's `run` and `repl`.
 
 Good to know:
 - The file is saved first. `run.save_first` controls this.
 - An untitled file runs through a copy. Its language comes from its `#!` line or modeline.
 - Each language gets one REPL terminal, started the first time you send to it.
 - If the program isn't installed, swala says so.
+- On Windows, a file name holding `&`, `%` or `^` stays a name. A value holding `"` can't be quoted for cmd.exe, so
+  swala refuses to run it. A runner's program can't be a `.cmd` or `.bat` file.
 
 ### Run and Debug an entry point
 
@@ -89,7 +91,7 @@ runs in that file's folder.
 
 ```jsonc
 { "version": "2.0.0", "tasks": [
-  { "label": "build", "type": "shell",            // shell: through /bin/sh -c; process: the program itself
+  { "label": "build", "type": "shell",            // shell: /bin/sh -c (cmd.exe on Windows); process: the program
     "command": "zig build", "args": [],           // ${workspaceFolder}, ${file}… filled
     "options": { "cwd": "${workspaceFolder}", "env": { "A": "1" } },
     "group": { "kind": "build", "isDefault": true }, // or "build", "test"
@@ -144,6 +146,7 @@ channel. **Stop Debugging** ends the session.
 
 Good to know:
 - One session runs at a time.
+- Debugging works on Linux and Windows, with a debugger swala starts or one listening on a port (`debugServer`).
 - Only you can start a debugger, never an agent. Agents can set a breakpoint's condition or log message, or add a
   watch, only in a trusted folder.
 

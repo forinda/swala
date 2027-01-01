@@ -13,6 +13,10 @@
 //!   answers `initialize` with full text sync, and each `didOpen` with
 //!   a diagnostic saying how many bytes its text had (`lsp big`: that
 //!   message then 1 MiB of `y`); exits 3 at its stdin's end.
+//! - `dap` (#679): a debug adapter: says `starting` on stderr, answers
+//!   every request with success (`initialize` followed by the
+//!   `initialized` event), and exits 0 once `disconnect` is answered, 3
+//!   at its stdin's end.
 
 const std = @import("std");
 
@@ -47,6 +51,7 @@ pub fn main(init: std.process.Init) !u8 {
         try err.interface.writeAll("error: expected ; at 1:5\nmore\n");
         return 2;
     }
+    if (std.mem.eql(u8, mode, "dap")) return dap(init.arena.allocator(), &in.interface, &out.interface, &err.interface);
     if (std.mem.eql(u8, mode, "lsp")) return lsp(init.arena.allocator(), &in.interface, &out.interface, &err.interface, args.len > 2 and std.mem.eql(u8, args[2], "big"));
     if (std.mem.eql(u8, mode, "upper")) {
         while (true) {
@@ -59,7 +64,7 @@ pub fn main(init: std.process.Init) !u8 {
         }
         return 0;
     }
-    try err.interface.writeAll("fake-tool: upper, fail, hang, trickle, orphan or lsp\n");
+    try err.interface.writeAll("fake-tool: upper, fail, hang, trickle, orphan, lsp or dap\n");
     return 64;
 }
 
@@ -90,5 +95,33 @@ fn lsp(a: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer, err: *std.
             try out.print("Content-Length: {d}\r\n\r\n{s}", .{ r.len, r });
             try out.flush();
         }
+    }
+}
+
+fn dap(a: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer, err: *std.Io.Writer) !u8 {
+    try err.writeAll("starting\n");
+    var seq: i64 = 1;
+    while (true) {
+        var len: ?usize = null;
+        while (true) {
+            const line = in.takeDelimiterInclusive('\n') catch return 3;
+            const t = std.mem.trim(u8, line, "\r\n");
+            if (t.len == 0) break;
+            if (std.mem.startsWith(u8, t, "Content-Length: ")) len = try std.fmt.parseInt(usize, t["Content-Length: ".len..], 10);
+        }
+        const body = in.readAlloc(a, len orelse return 2) catch return 3;
+        const msg = try std.json.parseFromSliceLeaky(std.json.Value, a, body, .{});
+        if (!std.mem.eql(u8, (msg.object.get("type") orelse continue).string, "request")) continue;
+        const command = msg.object.get("command").?.string;
+        const reply = try std.fmt.allocPrint(a, "{{\"seq\":{d},\"type\":\"response\",\"request_seq\":{d},\"success\":true,\"command\":\"{s}\",\"body\":{{}}}}", .{ seq, msg.object.get("seq").?.integer, command });
+        seq += 1;
+        try out.print("Content-Length: {d}\r\n\r\n{s}", .{ reply.len, reply });
+        if (std.mem.eql(u8, command, "initialize")) {
+            const ev = try std.fmt.allocPrint(a, "{{\"seq\":{d},\"type\":\"event\",\"event\":\"initialized\"}}", .{seq});
+            seq += 1;
+            try out.print("Content-Length: {d}\r\n\r\n{s}", .{ ev.len, ev });
+        }
+        try out.flush();
+        if (std.mem.eql(u8, command, "disconnect")) return 0;
     }
 }

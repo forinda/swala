@@ -123,6 +123,9 @@ const win = struct {
     extern "kernel32" fn CreateFileW(name: [*:0]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?HANDLE) callconv(.winapi) HANDLE;
     extern "kernel32" fn GetFileInformationByHandleEx(h: HANDLE, class: c_int, info: *anyopaque, len: u32) callconv(.winapi) c_int;
     extern "kernel32" fn GetCurrentProcess() callconv(.winapi) HANDLE;
+    extern "kernel32" fn GetFullPathNameW(name: [*:0]const u16, len: u32, buf: [*]u16, file: ?*?[*:0]u16) callconv(.winapi) u32;
+    extern "kernel32" fn GetFileAttributesW(name: [*:0]const u16) callconv(.winapi) u32;
+    extern "kernel32" fn GetFinalPathNameByHandleW(h: HANDLE, buf: [*]u16, len: u32, flags: u32) callconv(.winapi) u32;
     extern "advapi32" fn OpenProcessToken(process: HANDLE, access: u32, token: *HANDLE) callconv(.winapi) c_int;
     extern "advapi32" fn GetTokenInformation(token: HANDLE, class: c_int, info: ?*anyopaque, len: u32, returned: *u32) callconv(.winapi) c_int;
     extern "advapi32" fn GetLengthSid(sid: *anyopaque) callconv(.winapi) u32;
@@ -236,6 +239,9 @@ const win = struct {
         if (h == w.INVALID_HANDLE_VALUE) return null;
         var keep = false;
         defer if (!keep) w.CloseHandle(h);
+        // Its folders above checked once it's held: none of them can be
+        // renamed away, or a junction put in its place, from then on.
+        if (!plainAncestors(&wide)) return null;
         var info: extern struct { attributes: u32, tag: u32 } = undefined;
         if (GetFileInformationByHandleEx(h, 9, &info, @sizeOf(@TypeOf(info))) == 0) return null; // FileAttributeTagInfo
         if (info.attributes & 0x400 != 0 or info.attributes & 0x10 == 0) return null; // a reparse point, or not a folder
@@ -271,6 +277,47 @@ const win = struct {
         }
         keep = true;
         return h;
+    }
+
+    /// `name` in the folder `held` by its final path (`X:\\…`, no
+    /// junction on it), in `buf`; null for a share's or one too long.
+    fn socketIn(held: HANDLE, name: []const u8, buf: []u8) ?[]const u8 {
+        var wide: [std.fs.max_path_bytes:0]u16 = undefined;
+        const n = GetFinalPathNameByHandleW(held, &wide, wide.len, 0); // FILE_NAME_NORMALIZED, VOLUME_NAME_DOS
+        if (n == 0 or n >= wide.len) return null;
+        var full: []const u16 = wide[0..n];
+        const long = std.unicode.utf8ToUtf16LeStringLiteral("\\\\?\\");
+        if (std.mem.startsWith(u16, full, long)) full = full[long.len..];
+        if (full.len < 3 or full[1] != ':' or full[2] != '\\') return null; // a share's (`UNC\\…`)
+        if (full.len * 3 > buf.len) return null;
+        const k = std.unicode.wtf16LeToWtf8(buf, full);
+        const sep: usize = if (buf[k - 1] == '\\') 0 else 1;
+        if (k + sep + name.len > buf.len) return null;
+        if (sep == 1) buf[k] = '\\';
+        @memcpy(buf[k + sep ..][0..name.len], name);
+        return buf[0 .. k + sep + name.len];
+    }
+
+    /// Whether every folder above `dir` (made absolute) on a drive is a
+    /// plain folder, no junction or link: one there could be pointed
+    /// elsewhere between the check and the bind, the held folder with
+    /// it (#684 review). A share's path, or one not read: false. Called
+    /// with `dir` held: a folder holding an open one can't be renamed.
+    fn plainAncestors(dir: [*:0]const u16) bool {
+        var full: [std.fs.max_path_bytes:0]u16 = undefined;
+        const n = GetFullPathNameW(dir, full.len, &full, null);
+        if (n == 0 or n >= full.len) return false;
+        // `X:\` and what's under it only.
+        if (n < 3 or full[1] != ':' or full[2] != '\\') return false;
+        var i: usize = 3;
+        while (i < n) : (i += 1) {
+            if (full[i] != '\\') continue;
+            full[i] = 0;
+            const a = GetFileAttributesW(@ptrCast(&full));
+            full[i] = '\\';
+            if (a == 0xFFFF_FFFF or a & 0x400 != 0 or a & 0x10 == 0) return false; // gone, a reparse point, or not a folder
+        }
+        return true;
     }
 
     /// Whether the DACL is one entry allowing the user alone (tests).
@@ -409,19 +456,19 @@ pub const Server = struct {
     /// A socket left by one that's gone is replaced.
     // ponytail: Linux and Windows only (#615, #673): on macOS nothing
     // checks who connects (`fromUs`); getpeereid there is the upgrade.
-    pub fn start(gpa: std.mem.Allocator, io: Io, path: []const u8, handler: Handler) StartError!*Server {
+    pub fn start(gpa: std.mem.Allocator, io: Io, asked: []const u8, handler: Handler) StartError!*Server {
         if (!served) return error.Unavailable;
         if (builtin.os.tag == .windows and refuse_elevated and win.elevated()) {
             log.info("remote: running as administrator; not serving (your other programs would drive it)", .{});
             return error.Unavailable;
         }
-        const address = net.UnixAddress.init(path) catch return error.Unavailable;
         // On Windows its folder, %LOCALAPPDATA%\swala, made when it isn't
         // there (taking %LOCALAPPDATA%'s permissions), and only one others
         // can't reach into, before anything at the path is touched; held
         // until the socket is the user's alone.
         const folder: if (builtin.os.tag == .windows) std.os.windows.HANDLE else void = if (builtin.os.tag == .windows) held: {
-            const d = std.fs.path.dirname(path) orelse return error.Unavailable;
+            // A bare name is in the working folder (#684 review).
+            const d = std.fs.path.dirname(asked) orelse ".";
             Io.Dir.cwd().createDirPath(io, d) catch {};
             break :held win.holdPrivate(d) orelse {
                 log.warn("remote: others can reach into {s}; not serving", .{d});
@@ -429,6 +476,18 @@ pub const Server = struct {
             };
         } else {};
         defer if (builtin.os.tag == .windows) std.os.windows.CloseHandle(folder);
+        // On Windows the socket made through the held folder's own path,
+        // not the one asked: it holds no junction, and the folders on it
+        // hold the one held, so none can be renamed away (#684 review).
+        var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const path = if (builtin.os.tag == .windows)
+            win.socketIn(folder, std.fs.path.basename(asked), &real_buf) orelse {
+                log.warn("remote: {s}'s folder can't be named; not serving", .{asked});
+                return error.Unavailable;
+            }
+        else
+            asked;
+        const address = net.UnixAddress.init(path) catch return error.Unavailable;
         switch (there(io, path)) {
             .nothing => {},
             // Anything at the path that isn't a socket is someone's file:
@@ -1081,6 +1140,23 @@ test "remote on Windows (#673 review): an elevated swala doesn't serve; nor in a
     var link2 = try std.process.spawn(testing.io, .{ .argv = &.{ "cmd", "/c", "mklink", "/J", to_private, private_dir }, .stdout = .ignore, .stderr = .ignore });
     _ = try link2.wait(testing.io);
     try testing.expect(win.holdPrivate(to_private) == null);
+    // A private folder reached through a junction higher up: refused
+    // too, as what the junction leads to can change (#684 review).
+    var sub_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try Io.Dir.cwd().createDirPath(testing.io, try std.fmt.bufPrint(&sub_buf, "{s}\\sub", .{private_dir}));
+    try testing.expect(win.holdPrivate(try std.fmt.bufPrint(&sub_buf, "{s}\\sub", .{to_private})) == null);
+    // Held, the folders above it can't be renamed away either (and a
+    // junction put in their place).
+    {
+        const held = win.holdPrivate(try std.fmt.bufPrint(&sub_buf, "{s}\\sub", .{private_dir})) orelse return error.TestUnexpectedResult;
+        defer std.os.windows.CloseHandle(held);
+        var moved_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const moved = try std.fmt.bufPrint(&moved_buf, "{s}-moved", .{private_dir});
+        if (Io.Dir.cwd().rename(private_dir, Io.Dir.cwd(), moved, testing.io)) |_| {
+            Io.Dir.cwd().rename(moved, Io.Dir.cwd(), private_dir, testing.io) catch {};
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
     const sock = try std.fmt.bufPrint(grant_buf[0..], "{s}\\s.sock", .{open_dir});
     try testing.expectError(error.Unavailable, Server.start(testing.allocator, testing.io, sock, t.handler()));
     try testing.expectEqual(There.nothing, there(testing.io, sock));
