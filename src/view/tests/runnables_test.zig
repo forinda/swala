@@ -17,6 +17,13 @@ const runnables = @import("../runnables.zig");
 
 const agent: Buffer.Author = 9;
 
+/// #686: Linux and Windows; the runner's program `sh`, on Windows
+/// `cmd`, one word more before the file's (`k`).
+const here = builtin.os.tag == .linux or builtin.os.tag == .windows;
+const win = builtin.os.tag == .windows;
+const k: usize = if (win) 1 else 0;
+const cwd_dir = if (win) "C:\\tmp" else "/tmp";
+
 const main_zig = "const std = @import(\"std\");\n\npub fn main() void {}\n";
 
 const Rig = struct {
@@ -38,7 +45,7 @@ const Rig = struct {
         const a = r.arena.allocator();
         try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "main.zig", .data = main_zig });
         const template = try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"type\":\"fake-dap\",\"program\":\"${file}\"}", .{});
-        r.runner = .{ .tag = "zig-main", .title = "Zig", .languages = &.{"zig"}, .command = &.{ "sh", "-c", "echo ${symbol} \"$@\"", "${fileBasename}", "${args}" }, .debug = if (debug) template else null };
+        r.runner = .{ .tag = "zig-main", .title = "Zig", .languages = &.{"zig"}, .command = if (win) &.{ "cmd", "/d", "/c", "echo ${symbol}", "${fileBasename}", "${args}" } else &.{ "sh", "-c", "echo ${symbol} \"$@\"", "${fileBasename}", "${args}" }, .debug = if (debug) template else null };
         r.plug = .{ .id = "zig", .name = "Zig", .version = "1", .path = "/p/zig", .source = .user, .runners = (&r.runner)[0..1] };
         r.enabled = .{&r.plug};
         r.p.config.enabled = &r.enabled;
@@ -48,7 +55,7 @@ const Rig = struct {
         r.h.view.terminals.gpa = std.testing.allocator;
         r.h.view.terminals.io = std.testing.io;
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        try std.testing.expect(try r.h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/main.zig", .{r.h.view.project.root})));
+        try std.testing.expect(try r.h.view.openFile(try std.fmt.bufPrint(&buf, "{s}" ++ std.fs.path.sep_str ++ "main.zig", .{r.h.view.project.root})));
         // The tree parsed on its thread: frames until the lenses come.
         for (0..200) |_| {
             try r.h.frame();
@@ -89,7 +96,7 @@ const Rig = struct {
 };
 
 test "runnables (#571): Zig's main shows Run and Debug above it as lenses of source run, the line moved down; no Debug without the runner's template; none with no runner" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -107,7 +114,7 @@ test "runnables (#571): Zig's main shows Run and Debug above it as lenses of sou
 }
 
 test "runnables (#571): untrusted, Run says why and starts nothing; trusted, the runner's command filled into the terminal's slot, the folder its working one" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(false);
     defer r.deinit();
@@ -121,17 +128,17 @@ test "runnables (#571): untrusted, Run says why and starts nothing; trusted, the
     const w = r.h.view.terminals.want_run.?;
     try std.testing.expectEqual(.runner, w.owner);
     try std.testing.expect(std.fs.path.isAbsolute(w.profile.path));
-    try std.testing.expectEqualStrings("sh", std.fs.path.basename(w.profile.path));
-    try std.testing.expectEqual(3, w.profile.args.len);
-    try std.testing.expectEqualStrings("echo main \"$@\"", w.profile.args[1]);
-    try std.testing.expectEqualStrings("main.zig", w.profile.args[2]);
+    try std.testing.expect(std.ascii.eqlIgnoreCase(if (win) "cmd.exe" else "sh", std.fs.path.basename(w.profile.path)));
+    try std.testing.expectEqual(3 + k, w.profile.args.len);
+    try std.testing.expectEqualStrings(if (win) "echo main" else "echo main \"$@\"", w.profile.args[1 + k]);
+    try std.testing.expectEqualStrings("main.zig", w.profile.args[2 + k]);
     try std.testing.expectEqualStrings(r.h.view.project.root, w.profile.cwd.?);
     try std.testing.expectEqualStrings("Run main (main.zig)", w.profile.name);
     try std.testing.expectEqual(1, r.h.view.runs.?.recent.list.items.len);
 }
 
 test "runnables (#571): the configuration's arguments, environment and folder kept; a second Run and Run Last pass them; bad words said, nothing kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(false);
     defer r.deinit();
@@ -141,27 +148,27 @@ test "runnables (#571): the configuration's arguments, environment and folder ke
     try r.onMain();
     _ = try r.run(Buffer.local, "edit_run_configuration", "{}");
     try std.testing.expect(r.h.view.runs.?.open);
-    try runnables.applyForTest(&r.h.view, "a 'b", "", "/tmp");
+    try runnables.applyForTest(&r.h.view, "a 'b", "", cwd_dir);
     try std.testing.expect(r.h.view.runs.?.open); // still open, said
     try std.testing.expect(std.mem.indexOf(u8, r.h.view.runs.?.why, "quote") != null);
     try std.testing.expectEqual(null, r.h.view.terminals.want_run);
-    try runnables.applyForTest(&r.h.view, "a 'b c'", "X=1", "/tmp");
+    try runnables.applyForTest(&r.h.view, "a 'b c'", "X=1", cwd_dir);
     try std.testing.expect(!r.h.view.runs.?.open);
     for ([_][]const u8{ "run_without_debugging", "run_last" }) |name| {
         r.h.view.terminals.keepRun(.runner, null);
         _ = try r.run(Buffer.local, name, "{}");
         const w = r.h.view.terminals.want_run.?;
-        try std.testing.expectEqual(5, w.profile.args.len);
-        try std.testing.expectEqualStrings("a", w.profile.args[3]);
-        try std.testing.expectEqualStrings("b c", w.profile.args[4]);
+        try std.testing.expectEqual(5 + k, w.profile.args.len);
+        try std.testing.expectEqualStrings("a", w.profile.args[3 + k]);
+        try std.testing.expectEqualStrings("b c", w.profile.args[4 + k]);
         try std.testing.expectEqualStrings("X", w.profile.env[0].name);
-        try std.testing.expectEqualStrings("/tmp", w.profile.cwd.?);
+        try std.testing.expectEqualStrings(cwd_dir, w.profile.cwd.?);
     }
     try std.testing.expectEqual(1, r.h.view.runs.?.recent.list.items.len);
 }
 
 test "runnables (#571): agents can't run entry points: the run commands refused, a Run lens through run_code_lens too" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(false);
     defer r.deinit();
@@ -177,7 +184,7 @@ test "runnables (#571): agents can't run entry points: the run commands refused,
 }
 
 test "runnables (#571): a file with unsaved edits saved before it runs" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(false);
     defer r.deinit();
@@ -194,7 +201,7 @@ test "runnables (#571): a file with unsaved edits saved before it runs" {
 }
 
 test "runnables (#571 review): a file outside the folder runs only when its own folder is trusted, the folder open trusted or not; Run Last after a folder switch runs nothing of the old folder's" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(false);
     defer r.deinit();
@@ -224,5 +231,20 @@ test "runnables (#571 review): a file outside the folder runs only when its own 
     try r.onMain();
     _ = try r.run(Buffer.local, "run_without_debugging", "{}");
     try std.testing.expect(r.said("Trust"));
+    try std.testing.expectEqual(null, r.h.view.terminals.want_run);
+}
+
+test "runnables (#686): on Windows a runner whose program is a batch file is refused in words, nothing started" {
+    if (!win) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(false);
+    defer r.deinit();
+    try r.trust();
+    try r.p.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "run.CMD", .data = "@echo x\r\n" });
+    const prog = try std.fs.path.join(r.arena.allocator(), &.{ r.h.view.project.root, "run.CMD" });
+    r.runner.command = try r.arena.allocator().dupe([]const u8, &.{ prog, "${file}" });
+    try r.onMain();
+    _ = try r.run(Buffer.local, "run_without_debugging", "{}");
+    try std.testing.expect(r.said("run.CMD is a batch file"));
     try std.testing.expectEqual(null, r.h.view.terminals.want_run);
 }

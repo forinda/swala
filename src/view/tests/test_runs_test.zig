@@ -24,9 +24,12 @@ const main_zig = "const std = @import(\"std\");\n\ntest \"adds\" {}\n\ntest \"su
 
 /// Prints `--- <status>: <test>` for its arguments' pairs, and exits as
 /// the last word says.
-const pass_adds: []const []const u8 = &.{ "sh", "-c", "echo \"--- PASS: $0\"", "${test}" };
-const fail_one: []const []const u8 = &.{ "sh", "-c", "echo \"--- FAIL: $0\"; exit 1", "${test}" };
-const all_mixed: []const []const u8 = &.{ "sh", "-c", "echo '--- PASS: adds'; echo '--- FAIL: subs'; exit 1" };
+/// #686: through cmd.exe on Windows, its output from the pseudo-console.
+const here = builtin.os.tag == .linux or builtin.os.tag == .windows;
+const win = builtin.os.tag == .windows;
+const pass_adds: []const []const u8 = if (win) &.{ "cmd", "/d", "/c", "echo --- PASS: ${test}" } else &.{ "sh", "-c", "echo \"--- PASS: $0\"", "${test}" };
+const fail_one: []const []const u8 = if (win) &.{ "cmd", "/d", "/c", "echo --- FAIL: ${test}& exit /b 1" } else &.{ "sh", "-c", "echo \"--- FAIL: $0\"; exit 1", "${test}" };
+const all_mixed: []const []const u8 = if (win) &.{ "cmd", "/d", "/c", "echo --- PASS: adds& echo --- FAIL: subs& exit /b 1" } else &.{ "sh", "-c", "echo '--- PASS: adds'; echo '--- FAIL: subs'; exit 1" };
 
 const Rig = struct {
     h: Harness,
@@ -55,7 +58,7 @@ const Rig = struct {
         try r.h.w.resize(900, 700, 1);
         try r.h.view.trust.set(std.testing.allocator, r.h.view.project.root, true);
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        try std.testing.expect(try r.h.view.openFile(try std.fmt.bufPrint(&buf, "{s}/main.zig", .{r.h.view.project.root})));
+        try std.testing.expect(try r.h.view.openFile(try std.fmt.bufPrint(&buf, "{s}" ++ std.fs.path.sep_str ++ "main.zig", .{r.h.view.project.root})));
         for (0..200) |_| {
             try r.h.frame();
             if (r.h.view.editor.lenses.of(runnables.source).len > 0) break;
@@ -101,7 +104,7 @@ const Rig = struct {
 };
 
 test "test runs (#573): a test's lenses are Run Test and Debug Test, Run All on the file's first when its runner has one; a passing run marks it passed, said and on the status bar" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(pass_adds, all_mixed, null);
     defer r.deinit();
@@ -120,7 +123,7 @@ test "test runs (#573): a test's lenses are Run Test and Debug Test, Run All on 
 }
 
 test "test runs (#573): a failing test marked failed with an error decoration at its line, until the text moves; Rerun Failed Tests runs it again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(fail_one, null, null);
     defer r.deinit();
@@ -148,7 +151,7 @@ test "test runs (#573): a failing test marked failed with an error decoration at
 }
 
 test "test runs (#573): Run All with a result pattern: each test's own result, the counts on Run All; Rerun Failed Tests the one failed" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(pass_adds, all_mixed, "^--- (?<status>\\w+): (?<test>\\S+)");
     defer r.deinit();
@@ -167,7 +170,7 @@ test "test runs (#573): Run All with a result pattern: each test's own result, t
 }
 
 test "test runs (#573): agents can't rerun tests; with none run yet, said" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(pass_adds, null, null);
     defer r.deinit();

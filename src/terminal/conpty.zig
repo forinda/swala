@@ -53,7 +53,10 @@ pub fn terminalEnv(a: std.mem.Allocator, env: ?*const std.process.Environ.Map, f
 /// `argvToCommandLineWindows`). argv[0] holding `"` can't be written
 /// safely: `InvalidArg0`. After `cmd.exe`'s `/c` or `/k`, what follows
 /// holding more than two quotes (a spaced script and a spaced argument)
-/// is wrapped in one more pair, which cmd takes off (#684 review).
+/// is wrapped in one more pair, which cmd takes off (#684 review). With
+/// `/s` before it and one command after, that command is written as it
+/// is in the pair `/s` takes off (#686): its quoting is cmd's to read,
+/// so what it quotes has to be quoted for cmd already.
 pub fn commandLine(a: std.mem.Allocator, argv: []const []const u8) error{ OutOfMemory, InvalidArg0 }![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(a);
@@ -69,11 +72,21 @@ pub fn commandLine(a: std.mem.Allocator, argv: []const []const u8) error{ OutOfM
     if (quote0) try buf.append(a, '"');
     const cmd = std.ascii.eqlIgnoreCase(std.fs.path.basenameWindows(arg0), "cmd.exe") or
         std.ascii.eqlIgnoreCase(std.fs.path.basenameWindows(arg0), "cmd");
+    var strip = false;
     for (argv[1..], 1..) |arg, i| {
         try buf.append(a, ' ');
         if (cmd and (std.ascii.eqlIgnoreCase(arg, "/c") or std.ascii.eqlIgnoreCase(arg, "/k")) and i + 1 < argv.len) {
             try buf.appendSlice(a, arg);
             try buf.append(a, ' ');
+            // #686: `/s` asked: cmd takes off exactly the first and last
+            // quote, so one command goes in that pair as it's written,
+            // its own quotes for cmd to read.
+            if (strip and i + 2 == argv.len) {
+                try buf.append(a, '"');
+                try buf.appendSlice(a, argv[i + 1]);
+                try buf.append(a, '"');
+                break;
+            }
             const from = buf.items.len;
             for (argv[i + 1 ..], 0..) |rest, k| {
                 if (k > 0) try buf.append(a, ' ');
@@ -87,6 +100,7 @@ pub fn commandLine(a: std.mem.Allocator, argv: []const []const u8) error{ OutOfM
             }
             break;
         }
+        if (cmd and std.ascii.eqlIgnoreCase(arg, "/s")) strip = true;
         try appendArg(a, &buf, arg);
     }
     return buf.toOwnedSlice(a);
@@ -582,6 +596,12 @@ test "#671: argv as a Windows command line, read back as it was (std's rules); a
         .{ .argv = &.{ "cmd.exe", "/c", "C:\\run.cmd", "x" }, .line = "cmd.exe /c C:\\run.cmd x" },
         .{ .argv = &.{ "other.exe", "/c", "a b", "c d" }, .line = "other.exe /c \"a b\" \"c d\"" },
         .{ .argv = &.{ "cmd.exe", "/c", "echo \"a&b\"" }, .line = "cmd.exe /c \"echo \\\"a&b\\\"\"" },
+        // #686: with /s the one command is written as it is, in the one
+        // pair /s takes off: its own quotes reach cmd untouched.
+        .{ .argv = &.{ "cmd.exe", "/d", "/s", "/c", "python -u \"C:\\a b\\x.py\"" }, .line = "cmd.exe /d /s /c \"python -u \"C:\\a b\\x.py\"\"" },
+        .{ .argv = &.{ "cmd.exe", "/D", "/S", "/C", "echo hi" }, .line = "cmd.exe /D /S /C \"echo hi\"" },
+        // /s after /c is the command's, not cmd's.
+        .{ .argv = &.{ "cmd.exe", "/c", "/s" }, .line = "cmd.exe /c /s" },
     };
     for (cmd_cases) |c| {
         const got = try commandLine(testing.allocator, c.argv);
@@ -807,6 +827,19 @@ test "#684 review: cmd.exe /c with one argument holding a quoted & doesn't run w
     defer got.deinit(testing.allocator);
     // Echoed as written, the & inside the quotes: not a second command.
     try expectOutput(&p, &got, "a&echo INJ");
+}
+
+test "#686: cmd.exe /d /s /c runs one command as written: its quotes reach cmd whole, a quoted & echoed, the rest run" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r = try Rig.init();
+    defer r.deinit();
+    var p = try r.spawn(&.{ "/d", "/s", "/c", "echo \"a&echo INJ\"& echo done" }, .{ .rows = 24, .cols = 80 });
+    defer p.deinit();
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(testing.allocator);
+    try expectOutput(&p, &got, "done");
+    try testing.expect(std.mem.indexOf(u8, got.items, "\"a&echo INJ\"") != null);
+    try testing.expect(std.mem.indexOf(u8, got.items, "\\\"") == null);
 }
 
 /// How many processes run in `p`'s job.
