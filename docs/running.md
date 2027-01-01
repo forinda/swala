@@ -2,7 +2,7 @@
 
 swala can run the file you're editing, run entry points and tests from above their code, run the project's tasks,
 and debug a program with breakpoints. Everything here runs the project's code, so it works only in a
-[trusted folder](using.md).
+[trusted folder](using.md), and only on Linux for now: on Windows, trusting the folder isn't enough.
 
 ## Running code
 

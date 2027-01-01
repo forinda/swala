@@ -714,7 +714,15 @@ pub fn writable(c: *Client) void {
     if (c.written == c.out.items.len) {
         c.out.clearRetainingCapacity();
         c.written = 0;
-    } else if (c.out.items.len - c.written > c.out_limit) {
+    } else if (c.written >= 64 << 10 and c.written >= c.out.items.len / 2) {
+        // A server that never quite catches up: what it took let go of,
+        // so what's kept is what waits (#684 review).
+        const left = c.out.items.len - c.written;
+        std.mem.copyForwards(u8, c.out.items[0..left], c.out.items[c.written..]);
+        c.out.shrinkRetainingCapacity(left);
+        c.written = 0;
+    }
+    if (c.out.items.len - c.written > c.out_limit) {
         log.warn("server stopped reading ({d} bytes waiting); stopped", .{c.out.items.len - c.written});
         c.kill();
     }
@@ -2705,11 +2713,11 @@ test "readErrors (#379 review): a server writing stderr without pause doesn't ho
     defer c.errors.deinit(testing.allocator);
     var fds: [2]i32 = undefined;
     try testing.expectEqual(.SUCCESS, linux.errno(linux.pipe2(&fds, .{ .NONBLOCK = true })));
+    c.err = .{ .fd = fds[0] };
     defer c.err.close();
     defer _ = linux.close(fds[1]);
     // A pipe holding more than a call reads (F_SETPIPE_SZ).
     if (linux.errno(linux.fcntl(fds[1], 1031, 4 * max_err_read)) != .SUCCESS) return error.SkipZigTest;
-    c.err = .{ .fd = fds[0] };
     const chunk: [4096]u8 = @splat('x');
     var put: usize = 0;
     while (put < 2 * max_err_read) : (put += chunk.len) _ = linux.write(fds[1], &chunk, chunk.len);
@@ -3150,4 +3158,24 @@ test "#670: shutdown of a server that never goes (Linux and Windows): it waits a
     try testing.expectEqual(.dead, c.state);
     try testing.expect(took < 2000);
     try r.reaped();
+}
+
+test "#684 review: output to a server that never quite catches up keeps only what waits, not all it was ever sent" {
+    var c: Client = .init(testing.allocator);
+    defer c.deinit();
+    var ends = try pipes.memoryPair(testing.allocator, 4096);
+    defer ends.reads.close();
+    c.to = ends.writes;
+    c.state = .ready;
+    const chunk: [4096]u8 = @splat('x');
+    var buf: [3000]u8 = undefined;
+    // Each round 4 KiB more goes out and the server reads less than that:
+    // what waits grows slowly, what was written must not pile up too.
+    for (0..2000) |_| {
+        try c.out.appendSlice(c.gpa, &chunk);
+        c.writable();
+        _ = ends.reads.read(&buf) catch {};
+    }
+    try testing.expectEqual(.ready, c.state);
+    try testing.expect(c.out.items.len < 2 * c.unwritten() + (64 << 10));
 }

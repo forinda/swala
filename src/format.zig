@@ -165,21 +165,37 @@ pub const Job = struct {
             // A group of its own: what it starts (a script's commands)
             // is killed with it, pipes and all.
             .pgid = if (builtin.os.tag == .linux) 0 else null,
+            // On Windows started suspended, run only once it's in its
+            // job: nothing it starts is outside it (#684 review).
+            .start_suspended = builtin.os.tag == .windows,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .pipe,
         }) catch |e| return j.fail("{s} didn't start ({t})", .{ name, e });
         switch (builtin.os.tag) {
             .linux => if (child.id) |pid| j.group.store(@intCast(pid), .seq_cst),
-            // Put in a job of its own as soon as it's there: what it starts
-            // from then on is in it too.
-            // ponytail: what it starts before this line runs isn't (a
-            // process created suspended, then resumed, closes that gap).
-            .windows => if (win.CreateJobObjectW(null, null)) |job| {
-                if (win.AssignProcessToJobObject(job, child.id.?) != 0) {
-                    j.job = job;
-                    j.group.store(@intFromPtr(job), .seq_cst);
-                } else std.os.windows.CloseHandle(job);
+            // Put in a job of its own while suspended, then let run: what
+            // it starts is in the job too. No job, never run.
+            .windows => {
+                const job = win.CreateJobObjectW(null, null) orelse {
+                    child.kill(j.io);
+                    return j.fail("{s} didn't start (no job object)", .{name});
+                };
+                if (win.AssignProcessToJobObject(job, child.id.?) == 0) {
+                    std.os.windows.CloseHandle(job);
+                    child.kill(j.io);
+                    return j.fail("{s} didn't start (not put in a job object)", .{name});
+                }
+                j.job = job;
+                j.group.store(@intFromPtr(job), .seq_cst);
+                if (win.ResumeThread(child.thread_handle) == std.math.maxInt(u32)) {
+                    j.group.store(0, .release);
+                    _ = win.TerminateJobObject(job, 1);
+                    std.os.windows.CloseHandle(job);
+                    j.job = null;
+                    child.kill(j.io);
+                    return j.fail("{s} didn't start (not resumed)", .{name});
+                }
             },
             else => {},
         }
@@ -312,6 +328,7 @@ const win = if (builtin.os.tag == .windows) struct {
     extern "kernel32" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) callconv(.winapi) c_int;
     extern "kernel32" fn TerminateJobObject(job: HANDLE, code: c_uint) callconv(.winapi) c_int;
     extern "kernel32" fn GetExitCodeProcess(process: HANDLE, code: *u32) callconv(.winapi) c_int;
+    extern "kernel32" fn ResumeThread(thread: HANDLE) callconv(.winapi) u32;
 } else struct {};
 
 /// Whether `child` has exited (not reaped: `wait` takes it at once) by
@@ -711,6 +728,8 @@ test "formatters on every system (#669 review): one that writes a byte now and t
 }
 
 test "formatters on every system (#669): a cancel ends a run at once" {
+    // Elsewhere a program started runs to its end (`cancel`).
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
     const started = std.Io.Timestamp.now(testing.io, .awake);
     const j = try Job.start(testing.allocator, testing.io, &.{ @import("build_options").fake_tool, "hang" }, null, "x", null, .{ .timeout_ms = 20_000 });
     defer j.deinit();
@@ -722,6 +741,8 @@ test "formatters on every system (#669): a cancel ends a run at once" {
 }
 
 test "formatters on every system (#669): what it leaves holding stdin unread ends with it" {
+    // Elsewhere a program started runs to its end (`cancel`).
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return error.SkipZigTest;
     // 4 MiB fills any pipe: the feeder waits until the copy holding stdin
     // goes, which only the kill of what the run started does.
     const big = try testing.allocator.alloc(u8, 4 << 20);

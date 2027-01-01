@@ -51,7 +51,9 @@ pub fn terminalEnv(a: std.mem.Allocator, env: ?*const std.process.Environ.Map, f
 /// `argv` as `CreateProcessW`'s command line, read back by
 /// `CommandLineToArgvW` as it was: std's rules (its private
 /// `argvToCommandLineWindows`). argv[0] holding `"` can't be written
-/// safely: `InvalidArg0`.
+/// safely: `InvalidArg0`. After `cmd.exe`'s `/c` or `/k`, what follows
+/// holding more than two quotes (a spaced script and a spaced argument)
+/// is wrapped in one more pair, which cmd takes off (#684 review).
 pub fn commandLine(a: std.mem.Allocator, argv: []const []const u8) error{ OutOfMemory, InvalidArg0 }![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(a);
@@ -65,34 +67,51 @@ pub fn commandLine(a: std.mem.Allocator, argv: []const []const u8) error{ OutOfM
     if (quote0) try buf.append(a, '"');
     try buf.appendSlice(a, arg0);
     if (quote0) try buf.append(a, '"');
-    for (argv[1..]) |arg| {
+    const cmd = std.ascii.eqlIgnoreCase(std.fs.path.basenameWindows(arg0), "cmd.exe") or
+        std.ascii.eqlIgnoreCase(std.fs.path.basenameWindows(arg0), "cmd");
+    for (argv[1..], 1..) |arg, i| {
         try buf.append(a, ' ');
-        const quote = arg.len == 0 or for (arg) |c| {
-            if (c <= ' ' or c == '"') break true;
-        } else false;
-        if (!quote) {
+        if (cmd and (std.ascii.eqlIgnoreCase(arg, "/c") or std.ascii.eqlIgnoreCase(arg, "/k")) and i + 1 < argv.len) {
             try buf.appendSlice(a, arg);
-            continue;
-        }
-        try buf.append(a, '"');
-        var slashes: usize = 0;
-        for (arg) |c| switch (c) {
-            '\\' => slashes += 1,
-            '"' => {
-                try buf.appendNTimes(a, '\\', slashes * 2 + 1);
+            try buf.append(a, ' ');
+            const from = buf.items.len;
+            for (argv[i + 1 ..], 0..) |rest, k| {
+                if (k > 0) try buf.append(a, ' ');
+                try appendArg(a, &buf, rest);
+            }
+            if (std.mem.count(u8, buf.items[from..], "\"") > 2) {
+                try buf.insert(a, from, '"');
                 try buf.append(a, '"');
-                slashes = 0;
-            },
-            else => {
-                try buf.appendNTimes(a, '\\', slashes);
-                try buf.append(a, c);
-                slashes = 0;
-            },
-        };
-        try buf.appendNTimes(a, '\\', slashes * 2);
-        try buf.append(a, '"');
+            }
+            break;
+        }
+        try appendArg(a, &buf, arg);
     }
     return buf.toOwnedSlice(a);
+}
+
+fn appendArg(a: std.mem.Allocator, buf: *std.ArrayList(u8), arg: []const u8) error{OutOfMemory}!void {
+    const quote = arg.len == 0 or for (arg) |c| {
+        if (c <= ' ' or c == '"') break true;
+    } else false;
+    if (!quote) return buf.appendSlice(a, arg);
+    try buf.append(a, '"');
+    var slashes: usize = 0;
+    for (arg) |c| switch (c) {
+        '\\' => slashes += 1,
+        '"' => {
+            try buf.appendNTimes(a, '\\', slashes * 2 + 1);
+            try buf.append(a, '"');
+            slashes = 0;
+        },
+        else => {
+            try buf.appendNTimes(a, '\\', slashes);
+            try buf.append(a, c);
+            slashes = 0;
+        },
+    };
+    try buf.appendNTimes(a, '\\', slashes * 2);
+    try buf.append(a, '"');
 }
 
 /// Most bytes one read takes.
@@ -553,6 +572,19 @@ test "#671: argv as a Windows command line, read back as it was (std's rules); a
         try testing.expectEqualStrings(c.line, got);
     }
     try testing.expectError(error.InvalidArg0, commandLine(testing.allocator, &.{ "a\"b.exe", "x" }));
+    // cmd.exe's /c: more than two quotes after it wrapped in one more
+    // pair, which cmd takes off; one quoted command as it was (#684 review).
+    const cmd_cases = [_]struct { argv: []const []const u8, line: []const u8 }{
+        .{ .argv = &.{ "C:\\Windows\\System32\\cmd.exe", "/c", "C:\\a b\\run.cmd", "an arg" }, .line = "C:\\Windows\\System32\\cmd.exe /c \"\"C:\\a b\\run.cmd\" \"an arg\"\"" },
+        .{ .argv = &.{ "cmd.exe", "/d", "/C", "echo a& exit" }, .line = "cmd.exe /d /C \"echo a& exit\"" },
+        .{ .argv = &.{ "cmd.exe", "/c", "C:\\run.cmd", "x" }, .line = "cmd.exe /c C:\\run.cmd x" },
+        .{ .argv = &.{ "other.exe", "/c", "a b", "c d" }, .line = "other.exe /c \"a b\" \"c d\"" },
+    };
+    for (cmd_cases) |c| {
+        const got = try commandLine(testing.allocator, c.argv);
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(c.line, got);
+    }
 }
 
 test "#671: the terminal's variables over the environment once each; TERM set on Linux only, a given one kept on Windows" {
@@ -741,6 +773,25 @@ test "#671: refused before anything runs: a program not there, a relative one, a
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(testing.allocator);
     try expectOutput(&p, &got, std.fs.path.basename(dir));
+}
+
+test "#684 review: cmd.exe /c runs a script whose path has a space with an argument that has one" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r = try Rig.init();
+    defer r.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "a b");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a b\\run.cmd", .data = "@echo arg=[%~1]\r\n" });
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = db[0..try tmp.dir.realPath(testing.io, &db)];
+    const script = try std.fs.path.join(testing.allocator, &.{ dir, "a b", "run.cmd" });
+    defer testing.allocator.free(script);
+    var p = try r.spawn(&.{ "/d", "/c", script, "an arg" }, .{ .rows = 24, .cols = 80 });
+    defer p.deinit();
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(testing.allocator);
+    try expectOutput(&p, &got, "arg=[an arg]");
 }
 
 /// How many processes run in `p`'s job.

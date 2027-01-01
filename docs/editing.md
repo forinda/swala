@@ -151,7 +151,8 @@ Explorer, Copy Breadcrumbs Path, then the file's own items.
 ### Changed on disk
 
 When another program changes an open file without unsaved edits, swala reads it again as one undo step. Ctrl+Z
-brings back what you saw.
+brings back what you saw. A file over 4 MiB isn't read again by itself: a notice offers Reload and Compare. Past
+64 MiB neither can read it and says so: close the file and open it again.
 
 With unsaved edits, a notice offers Reload (drop your edits) and Compare (yours beside the disk's). Saving won't
 overwrite the newer file. `reload_from_disk` and `compare_with_disk` do the same any time.

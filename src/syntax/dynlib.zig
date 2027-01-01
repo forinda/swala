@@ -9,6 +9,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+/// Why a library wasn't opened: not loaded, or its path too long.
 pub const Error = error{ CannotLoad, NameTooLong };
 
 /// A library open: a grammar stays loaded while swala runs (`close` is
@@ -27,6 +28,7 @@ pub const Lib = if (builtin.os.tag == .windows) struct {
         const search_own_and_system = 0x100 | 0x800;
     };
 
+    /// Loads the library at `path`; `close` it.
     pub fn open(path: []const u8) Error!@This() {
         var wide: [std.fs.max_path_bytes:0]u16 = undefined;
         if (path.len >= wide.len) return error.NameTooLong;
@@ -41,24 +43,29 @@ pub const Lib = if (builtin.os.tag == .windows) struct {
         return .{ .module = win.LoadLibraryExW(&full, null, win.search_own_and_system) orelse return error.CannotLoad };
     }
 
+    /// The symbol `name` as `T`, or null: it lives only until `close`.
     pub fn lookup(lib: *@This(), comptime T: type, name: [:0]const u8) ?T {
         return @ptrCast(win.GetProcAddress(lib.module, name.ptr) orelse return null);
     }
 
+    /// Unloads it: nothing looked up in it may be used after.
     pub fn close(lib: *@This()) void {
         _ = win.FreeLibrary(lib.module);
     }
 } else struct {
     inner: std.DynLib,
 
+    /// Loads the library at `path`; `close` it.
     pub fn open(path: []const u8) (Error || std.DynLib.Error)!@This() {
         return .{ .inner = try std.DynLib.open(path) };
     }
 
+    /// The symbol `name` as `T`, or null: it lives only until `close`.
     pub fn lookup(lib: *@This(), comptime T: type, name: [:0]const u8) ?T {
         return lib.inner.lookup(T, name);
     }
 
+    /// Unloads it: nothing looked up in it may be used after.
     pub fn close(lib: *@This()) void {
         lib.inner.close();
     }

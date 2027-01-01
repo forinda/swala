@@ -2,7 +2,7 @@
 
 ## Images
 
-An image file opens as its picture. swala reads PNG, JPEG, GIF, WebP, BMP, ICO, JPEG 2000 and SVG. It goes by what the file holds, not its name, so a PNG named `.txt` still shows as an image.
+An image file opens as its picture. swala reads PNG, JPEG, GIF, WebP, BMP, ICO, JPEG 2000 and SVG. It goes by what the file holds, not its name, so a PNG named `.txt` still shows as an image. SVG, BMP and ICO are the exceptions: they need their own extension.
 
 It starts fitted to the tab. The status bar shows its size, zoom and format.
 
