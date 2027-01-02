@@ -24,6 +24,7 @@ const linux = std.os.linux;
 const zmtp = @import("zmtp.zig");
 const wire = @import("wire.zig");
 const Kernel = @import("Kernel.zig");
+const tcp = @import("test_tcp.zig");
 
 const testing = std.testing;
 /// `{}`: an empty tuple would be `[]`.
@@ -33,8 +34,8 @@ pub const Channel = Kernel.Channel;
 const n_channels = std.enums.values(Channel).len;
 
 const Peer = struct {
-    listener: i32 = -1,
-    fd: i32 = -1,
+    listener: ?tcp.Listener = null,
+    conn: ?tcp.Conn = null,
     reader: zmtp.Reader = .{},
     out: std.ArrayList(u8) = .empty,
 };
@@ -111,10 +112,11 @@ pub const Fake = struct {
         f.asking = null;
         f.launches += 1;
         if (!f.deaf) for (&f.peers, f.ports) |*p, port| {
-            p.listener = listen(port) catch return error.Failed;
+            p.listener = tcp.Listener.open(port) catch return error.Failed;
         };
         var proc: Kernel.Process = .{};
         if (f.child) |child_argv| {
+            if (comptime @import("builtin").os.tag == .windows) return error.Failed; // Linux's tests only
             const child = std.process.spawn(testing.io, .{ .argv = child_argv, .pgid = 0, .stdin = .ignore, .stdout = .ignore, .stderr = .pipe }) catch return error.Failed;
             proc.pid = child.id.?;
             proc.errors = child.stderr.?.handle;
@@ -124,21 +126,11 @@ pub const Fake = struct {
         return proc;
     }
 
-    fn listen(port: u16) !i32 {
-        const l: i32 = @intCast(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0));
-        const one: i32 = 1;
-        _ = linux.setsockopt(l, linux.SOL.SOCKET, linux.SO.REUSEADDR, @ptrCast(&one), 4);
-        var sa: linux.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-        if (linux.errno(linux.bind(l, @ptrCast(&sa), @sizeOf(linux.sockaddr.in))) != .SUCCESS) return error.Failed;
-        if (linux.errno(linux.listen(l, 4)) != .SUCCESS) return error.Failed;
-        return l;
-    }
-
     /// Every connection and listener closed: as the kernel exiting.
     pub fn closeAll(f: *Fake) void {
         for (&f.peers) |*p| {
-            if (p.fd >= 0) _ = linux.close(p.fd);
-            if (p.listener >= 0) _ = linux.close(p.listener);
+            if (p.conn) |c| c.close();
+            if (p.listener) |l| l.close();
             p.* = .{ .reader = p.reader, .out = p.out };
             p.reader.buf.clearRetainingCapacity();
             p.reader.taken = 0;
@@ -166,15 +158,12 @@ pub const Fake = struct {
         var moved: usize = 0;
         for (&f.peers, 0..) |*p, i| {
             const ch: Channel = @fromBackingInt(@intCast(i));
-            if (p.listener >= 0) {
-                const rc = linux.accept4(p.listener, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
-                if (linux.errno(rc) == .SUCCESS) {
-                    if (p.fd >= 0) _ = linux.close(p.fd);
-                    p.fd = @intCast(rc);
-                    // As libzmq does: small messages go at once, not held
-                    // back for an acknowledgement (Nagle's 40 ms).
-                    const one: i32 = 1;
-                    _ = linux.setsockopt(p.fd, linux.IPPROTO.TCP, linux.TCP.NODELAY, @ptrCast(&one), @sizeOf(i32));
+            if (p.listener) |l| {
+                // As libzmq does: small messages go at once (the shim's
+                // accept sets TCP_NODELAY).
+                if (l.accept()) |c| {
+                    if (p.conn) |old| old.close();
+                    p.conn = c;
                     p.reader.buf.clearRetainingCapacity();
                     p.reader.taken = 0;
                     p.reader.greeted = false;
@@ -183,15 +172,14 @@ pub const Fake = struct {
                     moved += 1;
                 }
             }
-            if (p.fd < 0) continue;
+            if (p.conn == null) continue;
             var buf: [64 << 10]u8 = undefined;
-            while (true) {
-                const rc = linux.read(p.fd, &buf, buf.len);
-                if (linux.errno(rc) != .SUCCESS or rc == 0) break;
-                moved += rc;
-                try p.reader.feed(f.gpa, buf[0..rc]);
+            while (p.conn) |c| {
+                const n = c.read(&buf) orelse break;
+                if (n == 0) break;
+                moved += n;
+                try p.reader.feed(f.gpa, buf[0..n]);
                 while (try p.reader.next()) |item| if (item == .message) try f.handle(ch, item.message);
-                if (p.fd < 0) break; // closed while answering
             }
         }
         for (&f.peers) |*p| moved += flushOut(p);
@@ -200,9 +188,10 @@ pub const Fake = struct {
 
     fn flushOut(p: *Peer) usize {
         var moved: usize = 0;
-        while (p.fd >= 0 and p.out.items.len > 0) {
-            const rc = linux.sendto(p.fd, p.out.items.ptr, p.out.items.len, linux.MSG.NOSIGNAL, null, 0);
-            if (linux.errno(rc) != .SUCCESS) break;
+        while (p.out.items.len > 0) {
+            const c = p.conn orelse break;
+            const rc = c.write(p.out.items);
+            if (rc == 0) break;
             moved += rc;
             const left = p.out.items.len - rc;
             std.mem.copyForwards(u8, p.out.items[0..left], p.out.items[rc..]);

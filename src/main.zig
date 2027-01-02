@@ -3586,6 +3586,9 @@ test {
     if (@import("builtin").os.tag == .linux) {
         _ = @import("lsp/Client.zig");
         _ = @import("lsp/Servers.zig");
+    }
+    // Jupyter's kernels: Linux and Windows (#681).
+    if (@import("builtin").os.tag == .linux or @import("builtin").os.tag == .windows) {
         _ = @import("jupyter/Socket.zig");
         _ = @import("jupyter/Kernel.zig");
     }

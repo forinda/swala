@@ -14,13 +14,21 @@
 //! of the wrong type, a frame past zmtp's limits, an `ERROR` or the
 //! connection closing ends it (`dead`, `why`); messages are queued
 //! only until `max_out` waits unwritten.
+//!
+//! On Windows (#681) a Winsock socket through `lsp/winsock.zig`, its
+//! network events on an event of its own (`event`, one a socket: a read
+//! resets it) that zui's `Sources` watches.
 // ponytail: one connection per socket, to one peer, as Jupyter's
 // channels are; IPv4 loopback only (the connection file's `ip`).
 
 const Socket = @This();
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
 const zmtp = @import("zmtp.zig");
+const winsock = @import("../lsp/winsock.zig");
+
+const windows = builtin.os.tag == .windows;
 
 const log = std.log.scoped(.jupyter);
 
@@ -55,6 +63,10 @@ identity_buf: [max_identity]u8 = undefined,
 identity_len: usize = 0,
 port: u16 = 0,
 fd: i32 = -1,
+/// Windows: the connection, and the event its network events set (made
+/// at the first `open`, closed at `deinit`).
+sock: if (windows) ?winsock.Socket else void = if (windows) null else {},
+event: ?*anyopaque = null,
 state: State = .dead,
 reader: zmtp.Reader = .{},
 /// The greeting and `READY`, written first.
@@ -81,6 +93,7 @@ pub fn init(kind: Kind, identity: []const u8) Socket {
 
 pub fn deinit(s: *Socket, gpa: std.mem.Allocator) void {
     s.close();
+    if (windows) if (s.event) |e| winsock.closeEvent(e);
     s.reader.deinit(gpa);
     s.hello.deinit(gpa);
     s.out.deinit(gpa);
@@ -98,8 +111,21 @@ pub fn open(s: *Socket, port: u16) void {
     s.why_len = 0;
 }
 
+/// What zui watches to hear from it: on Windows its event while a
+/// connection is made or open, else its descriptor; null when neither.
+pub fn handle(s: *const Socket) ?Handle {
+    if (windows) return if (s.sock != null) s.event else null;
+    return if (s.fd >= 0) s.fd else null;
+}
+
+pub const Handle = if (windows) *anyopaque else i32;
+
 /// Closes the connection; nothing more goes or comes.
 pub fn close(s: *Socket) void {
+    if (windows) if (s.sock) |x| {
+        winsock.close(x);
+        s.sock = null;
+    };
     if (s.fd >= 0) _ = linux.close(s.fd);
     s.fd = -1;
     s.state = .dead;
@@ -143,7 +169,16 @@ pub fn pump(s: *Socket, gpa: std.mem.Allocator, now_ms: i64) error{OutOfMemory}!
         try s.connect(gpa);
         if (s.state == .idle) s.retry_at = now_ms + retry_ms;
     }
-    if (s.state == .connecting) {
+    if (comptime windows) {
+        if (s.state == .connecting) switch (winsock.connectResult(s.sock.?)) {
+            .pending => return,
+            .connected => s.state = .greeting,
+            // Nothing listening yet: told about 2 s later on Windows
+            // (its retries of the SYN), so a kernel binding meanwhile is
+            // often reached on this same try.
+            .failed => |code| if (winsock.refused(code)) return s.later(now_ms) else return s.die("couldn't connect to the kernel: {s}", .{winsock.words(code)}),
+        };
+    } else if (s.state == .connecting) {
         var pfd = [_]linux.pollfd{.{ .fd = s.fd, .events = linux.POLL.OUT, .revents = 0 }};
         const n = linux.poll(&pfd, 1, 0);
         if (linux.errno(n) != .SUCCESS or n == 0) return;
@@ -159,13 +194,40 @@ pub fn pump(s: *Socket, gpa: std.mem.Allocator, now_ms: i64) error{OutOfMemory}!
 }
 
 fn later(s: *Socket, now_ms: i64) void {
-    _ = linux.close(s.fd);
+    if (windows) {
+        if (s.sock) |x| winsock.close(x);
+        s.sock = null;
+    } else _ = linux.close(s.fd);
     s.fd = -1;
     s.state = .idle;
     s.retry_at = now_ms + retry_ms;
 }
 
 fn connect(s: *Socket, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+    if (windows) {
+        if (s.event == null) s.event = winsock.makeEvent();
+        const e = s.event orelse return s.die("no event for the kernel's channel", .{});
+        const x = winsock.connect(.{ .ip4 = .loopback(s.port) }, e) catch return s.die("no socket for the kernel", .{});
+        winsock.noDelay(x);
+        s.sock = x;
+        s.state = .connecting;
+    } else {
+        try s.connectPosix();
+        if (s.state == .idle or s.state == .dead) return;
+    }
+    s.reader.buf.clearRetainingCapacity();
+    s.reader.taken = 0;
+    s.reader.greeted = false;
+    s.hello.clearRetainingCapacity();
+    s.hello_written = 0;
+    try s.hello.appendSlice(gpa, &zmtp.greeting());
+    try zmtp.writeReady(gpa, &s.hello, switch (s.kind) {
+        .dealer => "DEALER",
+        .sub => "SUB",
+    }, if (s.kind == .dealer and s.identity_len > 0) s.identity_buf[0..s.identity_len] else null);
+}
+
+fn connectPosix(s: *Socket) error{OutOfMemory}!void {
     const rc = linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC, 0);
     if (linux.errno(rc) != .SUCCESS) return s.die("no socket for the kernel: {t}", .{linux.errno(rc)});
     s.fd = @intCast(rc);
@@ -183,16 +245,6 @@ fn connect(s: *Socket, gpa: std.mem.Allocator) error{OutOfMemory}!void {
         },
         else => |e| return s.die("couldn't connect to the kernel: {t}", .{e}),
     };
-    s.reader.buf.clearRetainingCapacity();
-    s.reader.taken = 0;
-    s.reader.greeted = false;
-    s.hello.clearRetainingCapacity();
-    s.hello_written = 0;
-    try s.hello.appendSlice(gpa, &zmtp.greeting());
-    try zmtp.writeReady(gpa, &s.hello, switch (s.kind) {
-        .dealer => "DEALER",
-        .sub => "SUB",
-    }, if (s.kind == .dealer and s.identity_len > 0) s.identity_buf[0..s.identity_len] else null);
 }
 
 /// Writes what waits, to where it would block.
@@ -204,6 +256,15 @@ fn flush(s: *Socket) void {
             s.out.items[s.written..]
         else
             break;
+        if (windows) {
+            const n = winsock.send(s.sock.?, left) catch |e| switch (e) {
+                error.WouldBlock => break,
+                error.Broken => return s.die("the kernel closed the connection", .{}),
+                error.Failed => return s.die("writing to the kernel failed", .{}),
+            };
+            if (s.hello_written < s.hello.items.len) s.hello_written += n else s.written += n;
+            continue;
+        }
         // A kernel gone: EPIPE, not SIGPIPE ending swala.
         const rc = linux.sendto(s.fd, left.ptr, left.len, linux.MSG.NOSIGNAL, null, 0);
         switch (linux.errno(rc)) {
@@ -253,6 +314,22 @@ pub fn receive(s: *Socket, gpa: std.mem.Allocator) error{OutOfMemory}!?[]const [
         } else {
             if (s.read_left == 0) return null;
             var buf: [64 << 10]u8 = undefined;
+            if (windows) {
+                const n = winsock.recv(s.sock.?, buf[0..@min(buf.len, s.read_left)]) catch |e| switch (e) {
+                    error.WouldBlock => return null,
+                    error.Failed => {
+                        s.die("reading the kernel failed", .{});
+                        return null;
+                    },
+                };
+                if (n == 0) {
+                    s.die("the kernel closed the connection", .{});
+                    return null;
+                }
+                s.read_left -= n;
+                try s.reader.feed(gpa, buf[0..n]);
+                continue;
+            }
             const rc = linux.read(s.fd, &buf, @min(buf.len, s.read_left));
             switch (linux.errno(rc)) {
                 .SUCCESS => {},
@@ -330,37 +407,31 @@ fn die(s: *Socket, comptime fmt: []const u8, args: anytype) void {
 // --- tests
 
 const testing = std.testing;
-const builtin = @import("builtin");
+const tcp = @import("test_tcp.zig");
 
 /// A peer listening on loopback, played by hand.
 const Peer = struct {
-    listener: i32,
+    listener: ?tcp.Listener,
     port: u16,
-    fd: i32 = -1,
+    conn: ?tcp.Conn = null,
     reader: zmtp.Reader = .{},
 
     fn init() !Peer {
-        const l: i32 = @intCast(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0));
-        var sa: linux.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-        try testing.expectEqual(.SUCCESS, linux.errno(linux.bind(l, @ptrCast(&sa), @sizeOf(linux.sockaddr.in))));
-        try testing.expectEqual(.SUCCESS, linux.errno(linux.listen(l, 4)));
-        var len: linux.socklen_t = @sizeOf(linux.sockaddr.in);
-        _ = linux.getsockname(l, @ptrCast(&sa), &len);
-        return .{ .listener = l, .port = std.mem.bigToNative(u16, sa.port) };
+        const l = try tcp.Listener.open(0);
+        return .{ .listener = l, .port = l.port };
     }
 
     fn deinit(p: *Peer) void {
-        if (p.fd >= 0) _ = linux.close(p.fd);
-        if (p.listener >= 0) _ = linux.close(p.listener);
+        if (p.conn) |c| c.close();
+        if (p.listener) |l| l.close();
         p.reader.deinit(testing.allocator);
     }
 
     fn accept(p: *Peer) !void {
         var tries: usize = 0;
         while (tries < 1000) : (tries += 1) {
-            const rc = linux.accept4(p.listener, null, null, linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC);
-            if (linux.errno(rc) == .SUCCESS) {
-                p.fd = @intCast(rc);
+            if (p.listener.?.accept()) |c| {
+                p.conn = c;
                 return;
             }
             try testing.io.sleep(.fromMilliseconds(1), .awake);
@@ -369,7 +440,12 @@ const Peer = struct {
     }
 
     fn write(p: *Peer, bytes: []const u8) void {
-        _ = linux.sendto(p.fd, bytes.ptr, bytes.len, linux.MSG.NOSIGNAL, null, 0);
+        var done: usize = 0;
+        while (done < bytes.len) {
+            const n = p.conn.?.write(bytes[done..]);
+            if (n == 0) break;
+            done += n;
+        }
     }
 
     /// The greeting and READY of a peer of `socket_type`.
@@ -395,11 +471,10 @@ const Peer = struct {
         while (tries < 1000) : (tries += 1) {
             if (try p.reader.next()) |item| return item;
             var buf: [4096]u8 = undefined;
-            const rc = linux.read(p.fd, &buf, buf.len);
-            if (linux.errno(rc) == .SUCCESS and rc > 0) {
-                try p.reader.feed(testing.allocator, buf[0..rc]);
+            if (p.conn.?.read(&buf)) |n| if (n > 0) {
+                try p.reader.feed(testing.allocator, buf[0..n]);
                 continue;
-            }
+            };
             try testing.io.sleep(.fromMilliseconds(1), .awake);
         }
         return null;
@@ -421,7 +496,7 @@ fn settle(s: *Socket, now: i64, arena: std.mem.Allocator, got: *std.ArrayList([]
 }
 
 test "Socket (#321): a DEALER connects, greets, says READY with its identity, then messages both ways" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var got: std.ArrayList([]const []const u8) = .empty;
@@ -461,7 +536,7 @@ test "Socket (#321): a DEALER connects, greets, says READY with its identity, th
 }
 
 test "Socket (#321): a SUB subscribes to everything once ready; a kernel not listening yet is tried again" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var got: std.ArrayList([]const []const u8) = .empty;
@@ -469,25 +544,35 @@ test "Socket (#321): a SUB subscribes to everything once ready; a kernel not lis
     var p = try Peer.init();
     defer p.deinit();
     const port = p.port;
-    _ = linux.close(p.listener);
-    p.listener = -1;
+    p.listener.?.close();
+    p.listener = null;
     var s: Socket = .init(.sub, "");
     defer s.deinit(testing.allocator);
     s.open(port);
     try settle(&s, 0, arena.allocator(), &got);
-    try testing.expectEqual(.idle, s.state);
+    // Linux says no at once; Windows about 2 s later (#681), still
+    // trying meanwhile: never given up.
+    if (windows) try testing.expect(s.state == .connecting or s.state == .idle) else try testing.expectEqual(.idle, s.state);
     // Listening now: tried again after retry_ms, not before.
-    const l: i32 = @intCast(linux.socket(linux.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC | linux.SOCK.NONBLOCK, 0));
-    const one: i32 = 1;
-    _ = linux.setsockopt(l, linux.SOL.SOCKET, linux.SO.REUSEADDR, @ptrCast(&one), 4);
-    var sa: linux.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
-    try testing.expectEqual(.SUCCESS, linux.errno(linux.bind(l, @ptrCast(&sa), @sizeOf(linux.sockaddr.in))));
-    try testing.expectEqual(.SUCCESS, linux.errno(linux.listen(l, 4)));
-    p.listener = l;
-    try settle(&s, retry_ms - 1, arena.allocator(), &got);
-    try testing.expectEqual(.idle, s.state);
-    try settle(&s, 2 * retry_ms, arena.allocator(), &got);
-    try p.accept();
+    p.listener = try tcp.Listener.open(port);
+    if (windows) {
+        // Reached within 5 s: the same try's SYN again, or the next try.
+        var now: i64 = 0;
+        var tries: usize = 0;
+        while (p.conn == null and tries < 5000) : (tries += 1) {
+            now += retry_ms;
+            try s.pump(testing.allocator, now);
+            try testing.expect(s.state != .dead);
+            p.conn = p.listener.?.accept();
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        }
+        try testing.expect(p.conn != null);
+    } else {
+        try settle(&s, retry_ms - 1, arena.allocator(), &got);
+        try testing.expectEqual(.idle, s.state);
+        try settle(&s, 2 * retry_ms, arena.allocator(), &got);
+        try p.accept();
+    }
     _ = try p.take(); // greeting
     const ready = (try p.take()).?.command;
     try testing.expectEqualStrings("SUB", (try zmtp.parseProperties(ready.data)).socket_type.?);
@@ -499,7 +584,7 @@ test "Socket (#321): a SUB subscribes to everything once ready; a kernel not lis
 }
 
 test "Socket (#321 review): a peer flooding PINGs and never reading is given up, its PONGs bounded" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -532,7 +617,7 @@ test "Socket (#321 review): a peer flooding PINGs and never reading is given up,
 }
 
 test "Socket (#321): the wrong peer, an ERROR, a frame too big, a broken greeting or the peer closing end it, said" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     const log_level = testing.log_level;
     defer testing.log_level = log_level;
     testing.log_level = .err;
@@ -563,8 +648,8 @@ test "Socket (#321): the wrong peer, an ERROR, a frame too big, a broken greetin
         if (c.raw_greeting) |g| p.write(g) else try p.hello(c.peer);
         if (c.then.len > 0) p.write(c.then);
         if (c.close) {
-            _ = linux.close(p.fd);
-            p.fd = -1;
+            p.conn.?.close();
+            p.conn = null;
         }
         try settle(&s, 0, arena.allocator(), &got);
         try testing.expectEqual(.dead, s.state);
