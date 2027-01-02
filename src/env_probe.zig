@@ -443,6 +443,11 @@ test "which on Windows (#698 review): a share on PATH is never looked in" {
     var map: Map = .init(testing.allocator);
     defer map.deinit();
     try map.put("PATH", share);
+    // Only a test when the share answers: else nothing would be found
+    // there anyway (#698 review).
+    const there = try std.fmt.allocPrint(testing.allocator, "{s}\\tool.exe", .{share});
+    defer testing.allocator.free(there);
+    _ = std.Io.Dir.cwd().statFile(testing.io, there, .{}) catch return error.SkipZigTest;
     var out: [std.fs.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings("tool", which(&out, testing.io, &map, "tool"));
 }

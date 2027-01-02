@@ -1501,14 +1501,19 @@ test "Kernel (#698 review): on Windows a kernel that closes its stderr and runs 
     const tool = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, @import("build_options").fake_tool, r.a());
     r.spec.argv = try r.a().dupe([]const u8, &.{ tool, "quiet", "{connection_file}" });
     try r.k.start(&r.spec, o);
+    // Until its stderr is seen closed (at most 20 s), then a while more.
     var clock: i64 = 0;
-    for (0..200) |_| {
+    var after: usize = 0;
+    var rounds: usize = 0;
+    while (after < 100 and rounds < 4000) : (rounds += 1) {
         clock += 5;
         _ = sources.tick(clock);
         r.k.exited((try sources.take(r.a())).exits);
         try r.k.poll(r.now, r.a(), &r.heard);
+        if (r.k.err_done) after += 1;
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
+    try testing.expect(r.k.err_done);
     try testing.expectEqual(null, r.gone());
     try testing.expect(r.k.child != null);
 }

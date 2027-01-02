@@ -118,6 +118,8 @@ fn place(files: *Files, arena: std.mem.Allocator, root: []const u8, path: []cons
     // one sends the user's credentials to its host), a device, a stream,
     // `C:x` or `\\x` (#680 review).
     if (!localAbsolute(builtin.os.tag, path)) return .{ .refused = try std.fmt.allocPrint(arena, "{s} isn't an absolute path on this machine: give the whole path, from " ++ (if (builtin.os.tag == .windows) "its drive (C:\\)" else "/"), .{path}) };
+    // Nor a link on the way to a share (#698 review).
+    if (!@import("../dap/Client.zig").localAllTheWay(files.io, path)) return .{ .refused = try std.fmt.allocPrint(arena, "{s} leads through a link to a share or a path not on this machine: swala doesn't follow it", .{path}) };
     var exists = true;
     const real = files.dir.realPathFileAlloc(files.io, path, arena) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -963,4 +965,24 @@ test "acp fs (#680): Windows paths: drive-relative refused, .git reached by `\\`
     try testing.expect(ok != .refused);
     try testing.expectEqualStrings("a.txt", inside("C:\\", "C:\\a.txt").?);
     try testing.expectEqual(null, inside("C:\\w", "C:\\wx\\a.txt"));
+}
+
+test "acp fs (#698 review): on Windows a link in the folder to a share is refused before it's followed; one to a folder inside reads" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const a = r.arena.allocator();
+    try r.tmp.dir.createDirPath(testing.io, "real");
+    try r.put("real/x.txt", "here");
+    // The same folder through this machine's admin share, and directly.
+    const share = try std.fmt.allocPrint(a, "\\\\localhost\\{c}$\\{s}\\real", .{ r.root[0], r.root[3..] });
+    r.tmp.dir.symLink(testing.io, share, "far", .{ .is_directory = true }) catch return error.SkipZigTest;
+    try r.tmp.dir.symLink(testing.io, r.path("real"), "near", .{ .is_directory = true });
+    const far = try read(&r.t, &r.files, a, r.root, r.path("far\\x.txt"), null, null);
+    if (far != .refused or std.mem.indexOf(u8, far.refused, "link to a share") == null) {
+        std.debug.print("{any}\n", .{far});
+        return error.TestUnexpectedResult;
+    }
+    try testing.expectEqualStrings("here", (try read(&r.t, &r.files, a, r.root, r.path("near\\x.txt"), null, null)).ok);
 }
