@@ -504,9 +504,19 @@ pub fn sweepCopies(io: std.Io, map: *const std.process.Environ.Map) void {
     while (it.next(io) catch null) |e| {
         if (e.kind != .file or !std.mem.startsWith(u8, e.name, copy_prefix)) continue;
         const rest = e.name[copy_prefix.len..];
-        const dash = std.mem.indexOfScalar(u8, rest, '-') orelse continue;
-        const pid = std.fmt.parseInt(u32, rest[0..dash], 10) catch continue;
-        if (pid == 0 or @import("../syntax/crash.zig").procAlive(io, pid)) continue;
+        const digits = std.mem.indexOfNone(u8, rest, "0123456789") orelse rest.len;
+        if (digits == 0) continue;
+        if (digits < rest.len and rest[digits] == '-') {
+            const pid = std.fmt.parseInt(u32, rest[0..digits], 10) catch continue;
+            if (pid == 0 or @import("../syntax/crash.zig").procAlive(io, pid)) continue;
+        } else {
+            // v0.11's `untitled-<serial>.<ext>` (#698 review): no pid to
+            // ask, so only one not written for `legacy_s`. A swala of that
+            // version rewrites its copy at each run.
+            const st = dir.statFile(io, e.name, .{ .follow_symlinks = false }) catch continue;
+            const now = std.Io.Clock.real.now(io).toSeconds();
+            if (now - @as(i64, @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s))) < legacy_s) continue;
+        }
         dir.deleteFile(io, e.name) catch {};
         n += 1;
         if (n == max_swept) break;
@@ -514,6 +524,8 @@ pub fn sweepCopies(io: std.Io, map: *const std.process.Environ.Map) void {
 }
 
 const max_swept = 1000;
+/// How long a copy named as v0.11 named them is left before it's swept.
+const legacy_s = 24 * 60 * 60;
 
 /// On Windows, `program` (found on `map`'s PATH) when it's a batch file
 /// (`.cmd`, `.bat`: npm's shims) run through cmd.exe, it and `args` each

@@ -25,6 +25,11 @@ fn settle(h: *Harness) !void {
 /// The fixture's same.txt shown, compared with a HEAD of 30 lines
 /// ("l0" to "l29") set here, its line 16 changed in the text.
 fn setUp(h: *Harness, p: *harness.ProjectFixture, tmp: *std.testing.TmpDir, path_buf: []u8) !void {
+    try setUpWith(h, p, tmp, path_buf, "l15");
+}
+
+/// setUp with HEAD's line 16 `head15` in place of "l15".
+fn setUpWith(h: *Harness, p: *harness.ProjectFixture, tmp: *std.testing.TmpDir, path_buf: []u8, head15: []const u8) !void {
     try p.init(h);
     errdefer p.deinit();
     try p.withFiles(h);
@@ -37,11 +42,12 @@ fn setUp(h: *Harness, p: *harness.ProjectFixture, tmp: *std.testing.TmpDir, path
     try settle(h);
     var base: std.ArrayList(u8) = .empty;
     defer base.deinit(std.testing.allocator);
-    for (0..30) |i| try base.print(std.testing.allocator, "l{d}\n", .{i});
+    for (0..30) |i| if (i == 15) try base.print(std.testing.allocator, "{s}\n", .{head15}) else try base.print(std.testing.allocator, "l{d}\n", .{i});
     const m = &h.view.git_marks;
     std.testing.allocator.free(m.base.?);
     m.base = try std.testing.allocator.dupe(u8, base.items);
-    const text = try std.mem.replaceOwned(u8, std.testing.allocator, base.items, "l15\n", "changed 15\n");
+    var head_line: [256]u8 = undefined;
+    const text = try std.mem.replaceOwned(u8, std.testing.allocator, base.items, try std.fmt.bufPrint(&head_line, "{s}\n", .{head15}), "changed 15\n");
     defer std.testing.allocator.free(text);
     try h.view.run(.{ .select = .{ .tail = 0, .head = h.view.editor.buffer.len() } });
     try h.view.run(.{ .insert = .{ .text = text } });
@@ -1137,4 +1143,66 @@ test "golden (#701): Split scrolled sideways: the numbers and signs stay, the te
     }
     try h.frame();
     try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/diff_scroll_dark.png");
+}
+
+/// As far right as Right goes.
+fn mostRight(h: *Harness) !f64 {
+    for (0..400) |_| {
+        h.key(.right, .{});
+        try h.frame();
+    }
+    return h.view.diff_view.scroll_x;
+}
+
+test "diff view (#698 review): HEAD's tabbed line reaches its end at a wider tab width" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUpWith(&h, &p, &tmp, &path_buf, "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\tx");
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    const was = h.view.options;
+    defer h.view.setOptions(was) catch {};
+    var opts = was;
+    opts.tab_width = 2;
+    try h.view.setOptions(opts);
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    const narrow = try mostRight(&h);
+    opts.tab_width = 8;
+    try h.view.setOptions(opts);
+    try h.frame();
+    const wide = try mostRight(&h);
+    try std.testing.expect(wide > narrow + 200);
+}
+
+test "diff view (#698 review): a long line shown grows the range when the text's width wasn't measured whole" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUpLong(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    const measured = try mostRight(&h);
+    // As a text past `measured` starts: only what was shown counted.
+    h.view.widest = 0;
+    for (0..400) |_| {
+        h.key(.left, .{});
+        try h.frame();
+    }
+    try std.testing.expectEqual(measured, try mostRight(&h));
 }

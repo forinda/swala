@@ -176,8 +176,11 @@ pub const DiffView = struct {
         background: ?*Background = null,
         /// Where each of its lines starts, and the end.
         starts: []u32,
-        /// Columns of its widest line: how far the rows scroll sideways.
+        /// Columns of its widest line: how far the rows scroll sideways,
+        /// at the tab width `widest_tab` (#698 review: measured again when
+        /// it changes).
         widest: usize = 0,
+        widest_tab: usize = 0,
     };
 
     pub fn deinit(d: *DiffView, gpa: std.mem.Allocator) void {
@@ -366,9 +369,22 @@ fn buildCompare(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rec
 
 /// HEAD's text as a buffer, parsed like a document's when the file has a
 /// language (else no colors).
+/// `o.widest` for `base` at the tab width now.
+fn measure(o: *DiffView.Old, base: []const u8) void {
+    o.widest_tab = lines_mod.tabWidth();
+    o.widest = 0;
+    var it = std.mem.splitScalar(u8, base, '\n');
+    while (it.next()) |l| o.widest = @max(o.widest, lines_mod.columns(std.mem.trimEnd(u8, l, "\r")));
+}
+
+const lines_mod = @import("../lines.zig");
+
 fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
     const d = &v.diff_view;
-    if (d.old) |o| if (o.generation == v.git_marks.generation) return o;
+    if (d.old) |o| if (o.generation == v.git_marks.generation) {
+        if (o.widest_tab != lines_mod.tabWidth()) measure(o, base);
+        return o;
+    };
     const gpa = v.editor.gpa;
     d.dropOld(gpa);
     var starts: std.ArrayList(u32) = .empty;
@@ -378,10 +394,8 @@ fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
     if (starts.items[starts.items.len - 1] != base.len) try starts.append(gpa, @intCast(base.len));
     const o = try gpa.create(DiffView.Old);
     errdefer gpa.destroy(o);
-    var widest: usize = 0;
-    var it = std.mem.splitScalar(u8, base, '\n');
-    while (it.next()) |l| widest = @max(widest, @import("../lines.zig").columns(std.mem.trimEnd(u8, l, "\r")));
-    o.* = .{ .generation = v.git_marks.generation, .buffer = try .init(gpa, 0, base), .starts = try starts.toOwnedSlice(gpa), .widest = widest };
+    o.* = .{ .generation = v.git_marks.generation, .buffer = try .init(gpa, 0, base), .starts = try starts.toOwnedSlice(gpa) };
+    measure(o, base);
     d.old = o;
     if (v.syntax) |sy| {
         o.highlights = .init(gpa, sy.highlights.set, sy.highlights.language);
@@ -663,6 +677,15 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 (if (old.highlights) |*h| if (side.line < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[side.line], line.len) else &.{} else &.{})
             else
                 try v.colorsOf(f, v.lines.start(side.line), line.len);
+            // A text too big to measure whole (`View.widest`) counts the
+            // lines shown here too (#698 review): the range grows.
+            if (!side.old) {
+                const cols = lines_mod.columns(line);
+                if (cols > v.widest) {
+                    v.widest = cols;
+                    f.redrawIn(0);
+                }
+            }
             const clip: Rect = .{ .x = text_left, .y = half.y, .w = @max(0, half.x + half.w - text_left), .h = half.h };
             try f.draw(.{ .push_clip = clip });
             try v.drawLine(f, line, 0, x, baseline, metrics.size, digit, text_left, half.x + half.w, colored);
