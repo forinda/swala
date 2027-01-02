@@ -275,6 +275,15 @@ test "run file (#689): an untitled file's copy is deleted when its tab closes; a
     try rt.dir.writeFile(std.testing.io, .{ .sub_path = gone, .data = "x" });
     try rt.dir.writeFile(std.testing.io, .{ .sub_path = live, .data = "x" });
     try rt.dir.writeFile(std.testing.io, .{ .sub_path = "swala/run/notes.txt", .data = "x" });
+    // v0.11's names, with no pid (#698 review): an old one swept, one
+    // written lately kept.
+    try rt.dir.writeFile(std.testing.io, .{ .sub_path = "swala/run/untitled-3.py", .data = "x" });
+    try rt.dir.writeFile(std.testing.io, .{ .sub_path = "swala/run/untitled-5.py", .data = "x" });
+    {
+        var f = try rt.dir.openFile(std.testing.io, "swala/run/untitled-3.py", .{ .mode = .read_write });
+        defer f.close(std.testing.io);
+        try f.setTimestamps(std.testing.io, .{ .modify_timestamp = .{ .new = .{ .nanoseconds = 1_000_000_000 } } });
+    }
     var map: std.process.Environ.Map = .init(std.testing.allocator);
     defer map.deinit();
     try map.put(vars[0].name, rt_path);
@@ -283,6 +292,8 @@ test "run file (#689): an untitled file's copy is deleted when its tab closes; a
     try rt.dir.access(std.testing.io, live, .{});
     try rt.dir.access(std.testing.io, "swala/run/notes.txt", .{});
     try rt.dir.access(std.testing.io, "swala/run/untitled-9-9.d", .{});
+    try std.testing.expectError(error.FileNotFound, rt.dir.access(std.testing.io, "swala/run/untitled-3.py", .{}));
+    try rt.dir.access(std.testing.io, "swala/run/untitled-5.py", .{});
 }
 
 test "run file (#698 review): an untitled file run again as another language leaves one copy, deleted with its tab" {

@@ -972,10 +972,11 @@ pub const Spawner = struct {
             // Found on the environment's PATH first: Windows' own search
             // looks in the folder it runs in (the notebook's) before PATH,
             // where a cloned repository could put a `python.exe`. A drive's
-            // path only, never a share's; there, or `NotFound`.
+            // path only, never a share's, nor a link on the way to one
+            // (#698 review); there, or `NotFound`.
             var buf: [std.fs.max_path_bytes]u8 = undefined;
             const program = @import("../env_probe.zig").which(&buf, sp.io, env, argv[0]);
-            if (!@import("../dap/Client.zig").localAbsolute(.windows, program)) return error.NotFound;
+            if (!@import("../dap/Client.zig").localAllTheWay(sp.io, program)) return error.NotFound;
             std.Io.Dir.cwd().access(sp.io, program, .{}) catch return error.NotFound;
             if (argv.len > kernelspec.max_argv + 1) return error.Failed;
             var args: [kernelspec.max_argv + 1][]const u8 = undefined;
@@ -1538,6 +1539,16 @@ test "Kernel (#681 review): on Windows a kernel's program is PATH's, never one p
     for ([_][]const u8{ "python", "python.exe", ".\\python.exe", "\\\\host\\share\\python.exe" }) |name| {
         try testing.expectError(error.NotFound, l.call(l.ctx, &.{ name, "hang" }, &env, here));
     }
+    // An absolute program that's a link to a share (#698 review): never
+    // followed. The share is this machine's own admin share, when it
+    // answers and links can be made.
+    const share = try std.fmt.allocPrint(a, "\\\\localhost\\{c}$\\{s}\\python.exe", .{ here[0], here[3..] });
+    if (std.Io.Dir.cwd().access(testing.io, share, .{})) |_| {
+        if (tmp.dir.symLink(testing.io, share, "far.exe", .{})) |_| {
+            const far = try std.fmt.allocPrint(a, "{s}\\far.exe", .{here});
+            try testing.expectError(error.NotFound, l.call(l.ctx, &.{ far, "hang" }, &env, here));
+        } else |_| {}
+    } else |_| {}
     try testing.expectEqual(0, sources.procs.items.len);
 }
 
