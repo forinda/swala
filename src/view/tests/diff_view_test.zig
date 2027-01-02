@@ -1016,3 +1016,125 @@ test "diff view (#489 review): a double click on a fold opens it and stays in th
     try h.frame();
     try std.testing.expect(h.view.diff_view.shown);
 }
+
+/// setUp's file with its changed line 16 made long: 300 `x`s, then END.
+fn setUpLong(h: *Harness, p: *harness.ProjectFixture, tmp: *std.testing.TmpDir, path_buf: []u8) !void {
+    try setUp(h, p, tmp, path_buf);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(std.testing.allocator);
+    for (0..30) |i| if (i == 15) {
+        try text.appendSlice(std.testing.allocator, "changed 15 ");
+        try text.appendNTimes(std.testing.allocator, 'x', 300);
+        try text.appendSlice(std.testing.allocator, " END\n");
+    } else try text.print(std.testing.allocator, "l{d}\n", .{i});
+    try h.view.run(.{ .select = .{ .tail = 0, .head = h.view.editor.buffer.len() } });
+    try h.view.run(.{ .insert = .{ .text = text.items } });
+    try settle(h);
+}
+
+test "diff view (#701): a long line scrolls sideways, by the wheel and Left/Right, as far as its end and no further; a short diff doesn't" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUpLong(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    const d = &h.view.diff_view;
+    try std.testing.expectEqual(0, d.scroll_x);
+    // The sideways wheel over the rows.
+    const list = (nodeOf(&h.ui, .list, "Changes since HEAD") orelse return error.TestNoList).bounds;
+    h.w.inject(.{ .pointer_motion = .{ .x = list.x + list.w / 2, .y = list.y + list.h / 2 } });
+    h.w.inject(.{ .scroll = .{ .x = 40, .y = 0 } });
+    try h.frame();
+    try std.testing.expect(d.scroll_x > 0);
+    // Right to the end: the last column shown, and no further.
+    for (0..200) |_| {
+        h.key(.right, .{});
+        try h.frame();
+    }
+    const most = d.scroll_x;
+    try std.testing.expect(most > 0);
+    h.key(.right, .{});
+    try h.frame();
+    try std.testing.expectEqual(most, d.scroll_x);
+    // The numbers stay: the first row's number is where it was.
+    // Left back to the start.
+    for (0..200) |_| {
+        h.key(.left, .{});
+        try h.frame();
+    }
+    try std.testing.expectEqual(0, d.scroll_x);
+    // Split: one offset for both sides.
+    h.clickNode(.tab, "Split");
+    try h.frame();
+    d.focus_list = true; // the switch has the keys
+    try h.frame();
+    h.key(.right, .{});
+    try h.frame();
+    try std.testing.expect(d.scroll_x > 0);
+    // Opened again: from the start.
+    h.key(.escape, .{});
+    try h.frame();
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    try std.testing.expectEqual(0, d.scroll_x);
+}
+
+test "diff view (#701): a short diff doesn't scroll sideways" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUp(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    for (0..5) |_| {
+        h.key(.right, .{});
+        try h.frame();
+    }
+    try std.testing.expectEqual(0, h.view.diff_view.scroll_x);
+}
+
+test "golden (#701): Split scrolled sideways: the numbers and signs stay, the text moves, END in view" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var h: Harness = undefined;
+    try h.init("");
+    defer h.deinit();
+    h.ui.follow_system = false;
+    var p: harness.ProjectFixture = undefined;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try setUpLong(&h, &p, &tmp, &path_buf);
+    defer p.deinit();
+    defer h.view.show(&h.editor, null, null) catch {};
+    try harness.runJsonForTest(&h.view, "{\"open_diff\": {}}");
+    try h.frame();
+    try h.frame();
+    h.clickNode(.tab, "Split");
+    try h.frame();
+    h.view.diff_view.focus_list = true;
+    try h.frame();
+    for (0..200) |_| {
+        h.key(.right, .{});
+        try h.frame();
+    }
+    try h.frame();
+    try zui.testing.golden.expectMatchesFile(h.w.bitmap(), "src/testdata/golden/diff_scroll_dark.png");
+}
