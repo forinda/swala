@@ -95,6 +95,72 @@ pub fn localAbsolute(os: std.Target.Os.Tag, path: []const u8) bool {
     // No other drive or stream named further in (`C:\a:b`).
     return std.mem.indexOfScalarPos(u8, path, 2, ':') == null;
 }
+/// Whether `path` (absolute and local, `localAbsolute`) and every link
+/// on the way to it, a link's target and the links in that too, stay on
+/// this machine: on Windows each folder on the way read as a link
+/// without following it first, so a link to a share is refused before
+/// anything reaches the share (#698 review). Elsewhere always true; a
+/// part not there ends the walk (nothing more to follow). At most
+/// `max_hops` links.
+pub fn localAllTheWay(io: std.Io, path: []const u8) bool {
+    if (builtin.os.tag != .windows) return true;
+    if (!localAbsolute(.windows, path)) return false;
+    var cur_buf: [std.fs.max_path_bytes]u8 = undefined;
+    // `.` and `..` taken out first, as Windows does before it opens a
+    // path: `C:\missing\..\x` is `C:\x` (#702 review).
+    var cur: []const u8 = normal(&cur_buf, path) orelse return false;
+    var hops: usize = 0;
+    // The prefix checked so far ends at `at`: the drive's root first.
+    var at: usize = 3;
+    while (at < cur.len) {
+        while (at < cur.len and (cur[at] == '\\' or cur[at] == '/')) at += 1;
+        const end = std.mem.indexOfAnyPos(u8, cur, at, "\\/") orelse cur.len;
+        if (end == at) break;
+        var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const n = std.Io.Dir.cwd().readLink(io, cur[0..end], &target_buf) catch |e| switch (e) {
+            error.NotLink => {
+                at = end;
+                continue;
+            },
+            error.FileNotFound => return true,
+            else => return false,
+        };
+        hops += 1;
+        if (hops > max_hops) return false;
+        const target = target_buf[0..n];
+        // A share or device (`\\host\share`, `\\?\UNC\…`, `//host`).
+        if (target.len >= 2 and (target[0] == '\\' or target[0] == '/') and (target[1] == '\\' or target[1] == '/')) return false;
+        var next_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const rest = cur[end..];
+        // Where the link leads: absolute (it must be a drive's), rooted on
+        // this drive (`\x`), or relative to the link's folder.
+        const next = if (target.len >= 2 and target[1] == ':')
+            std.fmt.bufPrint(&next_buf, "{s}{s}", .{ target, rest }) catch return false
+        else if (target.len > 0 and (target[0] == '\\' or target[0] == '/'))
+            std.fmt.bufPrint(&next_buf, "{s}{s}{s}", .{ cur[0..2], target, rest }) catch return false
+        else
+            std.fmt.bufPrint(&next_buf, "{s}\\{s}{s}", .{ std.fs.path.dirnameWindows(cur[0..end]) orelse cur[0..3], target, rest }) catch return false;
+        cur = normal(&cur_buf, next) orelse return false;
+        if (!localAbsolute(.windows, cur)) return false;
+        at = 3;
+    }
+    return true;
+}
+
+/// `path` with `.` and `..` resolved as Windows does (lexically), in
+/// `buf`; null past it.
+fn normal(buf: *[std.fs.max_path_bytes]u8, path: []const u8) ?[]const u8 {
+    var scratch: [2 * std.fs.max_path_bytes]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&scratch);
+    const out = std.fs.path.resolveAllocWindows(fba.allocator(), &.{path}) catch return null;
+    if (out.len > buf.len) return null;
+    @memcpy(buf[0..out.len], out);
+    return buf[0..out.len];
+}
+
+/// Most links `localAllTheWay` follows.
+pub const max_hops = 40;
+
 /// Most requests waiting for an answer.
 pub const max_pending = 1024;
 /// Longest command name a request may have.

@@ -1034,6 +1034,14 @@ test "composer (#698 review): on Windows a batch file found on the request's own
     }).object.get("terminalId").?.string;
     try askTerm(&r, 61, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
     try testing.expectEqual(3, (try waitAnswer(&r, 61)).object.get("result").?.object.get("exitCode").?.integer);
+    // One found on no drive isn't handed to cmd.exe to look for (on a
+    // share too): refused (#698 review).
+    try askTerm(&r, 62, "create", try std.fmt.allocPrint(r.a(), "\"command\":\"nope698.cmd\",\"cwd\":{f}", .{std.json.fmt(root, .{})}));
+    const none = try waitAnswer(&r, 62);
+    if (none.object.get("error") == null) {
+        std.debug.print("not refused: {f}\n", .{std.json.fmt(none, .{})});
+        return error.TestUnexpectedResult;
+    }
 }
 
 test "composer (#680): on Windows an agent's terminal runs a program and its exit; a .cmd shim (npm's) through cmd.exe, each argument one word" {
@@ -1043,7 +1051,12 @@ test "composer (#680): on Windows an agent's terminal runs a program and its exi
     defer r.deinit();
     termsOn(&r);
     try r.opened();
-    try askTerm(&r, 60, "create", "\"command\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\",\"args\":[\"/d\",\"/c\",\"echo hello& exit 4\"],\"outputByteLimit\":1000");
+    // cmd.exe where this Windows has it (#698 review).
+    var env = try std.testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var cmd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cmd = @import("../../terminal/profiles.zig").systemCmd(&cmd_buf, testing.io, &env) orelse return error.SkipZigTest;
+    try askTerm(&r, 60, "create", try std.fmt.allocPrint(r.a(), "\"command\":{f},\"args\":[\"/d\",\"/c\",\"echo hello& exit 4\"],\"outputByteLimit\":1000", .{std.json.fmt(cmd, .{})}));
     const made = try waitAnswer(&r, 60);
     const id = made.object.get("result").?.object.get("terminalId").?.string;
     try askTerm(&r, 61, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));

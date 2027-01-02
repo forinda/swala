@@ -320,3 +320,22 @@ test "run file (#698 review): an untitled file run again as another language lea
     try r.h.frame();
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, second, .{}));
 }
+
+test "run file (#698 review): the startup sweep doesn't go through a `swala` that's a link" {
+    if (!here) return error.SkipZigTest;
+    var rt = std.testing.tmpDir(.{});
+    defer rt.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const rt_path = rb[0..try rt.dir.realPathFile(std.testing.io, ".", &rb)];
+    try rt.dir.createDirPath(std.testing.io, "elsewhere/run");
+    const gone = "elsewhere/run/untitled-2147483600-3.py";
+    try rt.dir.writeFile(std.testing.io, .{ .sub_path = gone, .data = "x" });
+    var tb: [std.fs.max_path_bytes]u8 = undefined;
+    const target = try std.fmt.bufPrint(&tb, "{s}" ++ std.fs.path.sep_str ++ "elsewhere", .{rt_path});
+    rt.dir.symLink(std.testing.io, target, "swala", .{ .is_directory = true }) catch return error.SkipZigTest;
+    var map: std.process.Environ.Map = .init(std.testing.allocator);
+    defer map.deinit();
+    try map.put(if (win) "LOCALAPPDATA" else "XDG_RUNTIME_DIR", rt_path);
+    @import("../run_file.zig").sweepCopies(std.testing.io, &map);
+    try rt.dir.access(std.testing.io, gone, .{});
+}

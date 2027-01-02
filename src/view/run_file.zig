@@ -488,6 +488,12 @@ const copy_prefix = "untitled-";
 pub fn sweepCopies(io: std.Io, map: *const std.process.Environ.Map) void {
     const rt = map.get(if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR") orelse return;
     if (!std.fs.path.isAbsolute(rt)) return;
+    // `swala` itself a folder, not a link: `openDir` leaves only the last
+    // part unfollowed (#698 review).
+    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = std.fmt.bufPrint(&home_buf, "{s}{c}swala", .{ rt, std.fs.path.sep }) catch return;
+    const home_st = std.Io.Dir.cwd().statFile(io, home, .{ .follow_symlinks = false }) catch return;
+    if (home_st.kind != .directory) return;
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrint(&buf, "{s}{c}swala{c}run", .{ rt, std.fs.path.sep, std.fs.path.sep }) catch return;
     var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return;
@@ -517,6 +523,10 @@ pub fn viaCmd(a: std.mem.Allocator, io: std.Io, map: *const std.process.Environ.
     if (builtin.os.tag != .windows) return null;
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const found = if (std.fs.path.isAbsolute(program)) program else env_probe.which(&buf, io, map, program);
+    // Not found on a drive: never handed to cmd.exe, which would look for
+    // it on PATH itself, shares too (#698 review). The terminal says it
+    // isn't there.
+    if (!std.fs.path.isAbsolute(program) and found.ptr == program.ptr) return null;
     const ext = std.fs.path.extension(found);
     if (!std.ascii.eqlIgnoreCase(ext, ".cmd") and !std.ascii.eqlIgnoreCase(ext, ".bat")) return null;
     const words = try a.alloc([]const u8, args.len + 1);

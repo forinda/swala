@@ -950,6 +950,10 @@ fn refuseCreate(v: *View, c: *Composer, ask: *Session.TermAsk) error{OutOfMemory
     const local = @import("../dap/Client.zig").localAbsolute;
     if (!local(builtin.os.tag, want)) return "cwd isn't an absolute path on this machine";
     if (std.fs.path.isAbsolute(ask.command) and !local(builtin.os.tag, ask.command)) return "The program isn't a path on this machine: give its whole path from its drive, or its name on PATH";
+    // Nor a link on the way to one (#698 review).
+    const dap = @import("../dap/Client.zig");
+    if (!dap.localAllTheWay(io, want)) return "cwd leads through a link to a share or a path not on this machine";
+    if (std.fs.path.isAbsolute(ask.command) and !dap.localAllTheWay(io, ask.command)) return "The program leads through a link to a share or a path not on this machine";
     const real = std.Io.Dir.cwd().realPathFileAlloc(io, want, ar) catch return "cwd isn't a folder swala can reach";
     if (!std.mem.eql(u8, real, std.mem.trimEnd(u8, root, "/")) and fs.inside(root, real) == null) return "cwd is outside the folder: terminals run only inside it";
     ask.cwd = real;
