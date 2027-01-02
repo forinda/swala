@@ -284,3 +284,39 @@ test "run file (#689): an untitled file's copy is deleted when its tab closes; a
     try rt.dir.access(std.testing.io, "swala/run/notes.txt", .{});
     try rt.dir.access(std.testing.io, "swala/run/untitled-9-9.d", .{});
 }
+
+test "run file (#698 review): an untitled file run again as another language leaves one copy, deleted with its tab" {
+    if (!here) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(if (win) "type ${file}" else "cat ${file}", "");
+    defer r.deinit();
+    const two = [_]config.LanguageRunner{ r.runners[0], .{ .language = "markdown", .run = r.runners[0].run, .repl = "" } };
+    r.p.config.runners = &two;
+    try r.trust();
+    var rt = std.testing.tmpDir(.{ .iterate = true });
+    defer rt.cleanup();
+    var rb: [std.fs.max_path_bytes]u8 = undefined;
+    const rt_path = rb[0..try rt.dir.realPathFile(std.testing.io, ".", &rb)];
+    const vars = [_]@import("../../env_probe.zig").Var{.{ .name = if (win) "LOCALAPPDATA" else "XDG_RUNTIME_DIR", .value = rt_path }};
+    r.p.config.env = &vars;
+    _ = try r.run(Buffer.local, "new_file");
+    try r.h.frame();
+    try r.h.view.runLocal(.{ .insert = .{ .text = "// vim: ft=zig\nconst c = 3;\n" } });
+    _ = try r.run(Buffer.local, "run_file");
+    const first = try std.testing.allocator.dupe(u8, (r.h.view.terminals.want_run orelse return error.TestNotRun).profile.env[0].value.?);
+    defer std.testing.allocator.free(first);
+    try r.h.frame();
+    // Its first line now names another language: another copy's name.
+    try r.h.view.runLocal(.{ .select_all = .{} });
+    try r.h.view.runLocal(.{ .insert = .{ .text = "<!-- vim: ft=markdown -->\n# Hi\n" } });
+    _ = try r.run(Buffer.local, "run_file");
+    const second = try std.testing.allocator.dupe(u8, (r.h.view.terminals.want_run orelse return error.TestNotRun).profile.env[0].value.?);
+    defer std.testing.allocator.free(second);
+    try std.testing.expect(!std.mem.eql(u8, first, second));
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, first, .{}));
+    try std.Io.Dir.cwd().access(std.testing.io, second, .{});
+    const fs = r.h.view.files.?;
+    try r.h.view.closeTabNow(fs.list.items[fs.list.items.len - 1]);
+    try r.h.frame();
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(std.testing.io, second, .{}));
+}

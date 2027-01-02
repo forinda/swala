@@ -118,6 +118,7 @@ pub fn handle(s: *const Socket) ?Handle {
     return if (s.fd >= 0) s.fd else null;
 }
 
+/// What the window watches for a socket: its event on Windows, its fd elsewhere.
 pub const Handle = if (windows) *anyopaque else i32;
 
 /// Closes the connection; nothing more goes or comes.
@@ -567,6 +568,9 @@ test "Socket (#321): a SUB subscribes to everything once ready; a kernel not lis
             try testing.io.sleep(.fromMilliseconds(1), .awake);
         }
         try testing.expect(p.conn != null);
+        // Its greeting written: the connection may have come after the
+        // last pump (#698 review).
+        try settle(&s, now, arena.allocator(), &got);
     } else {
         try settle(&s, retry_ms - 1, arena.allocator(), &got);
         try testing.expectEqual(.idle, s.state);

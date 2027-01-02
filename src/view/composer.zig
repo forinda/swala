@@ -903,6 +903,10 @@ fn pumpTerms(v: *View, c: *Composer, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         if (builtin.os.tag == .windows) if (v.terminals.io) |tio| {
             const run_file = @import("run_file.zig");
             var map = try run_file.mergedEnv(v, ar);
+            // The program looked for as the terminal will: on the request's
+            // PATH when it gives one; nothing else of it chooses cmd.exe
+            // (#698 review).
+            for (ask.env) |x| if (std.ascii.eqlIgnoreCase(x.name, "PATH") or std.ascii.eqlIgnoreCase(x.name, "PATHEXT")) try map.put(x.name, x.value);
             var why: []const u8 = "";
             const got = run_file.viaCmd(ar, tio, &map, ask.command, ask.args, &why) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
