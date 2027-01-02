@@ -87,6 +87,7 @@ The defaults; `keymap.json` changes them ([below](#keymapjson)).
 | `Ctrl+B` | Show or hide the explorer, the project's folders and files (`toggle_explorer`) |
 | `Ctrl+Alt+B` | Show or hide the secondary side bar, right of the editor (`toggle_secondary_side_bar`) |
 | `Ctrl+K O` | In the diff view: the file's text at the selected row's line (`open_file_from_diff`) |
+| `Left`, `Right` | In the diff view: its lines scrolled sideways, the numbers kept in place (the wheel sideways too) |
 | `Alt+F5`, `Shift+Alt+F5` | The next, previous change against HEAD: the gutter's bars (`next_change`, `previous_change`) |
 | `Alt+PageDown`, `Alt+PageUp` | While a file history's revision shows, the older, newer one (`older_revision`, `newer_revision`) |
 | `Ctrl+Backslash` | The shown file in a new editor group right of the active one, with its own tabs (`split_editor`) |
