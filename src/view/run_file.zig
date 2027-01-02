@@ -467,6 +467,14 @@ fn tempCopy(v: *View, a: std.mem.Allocator, o: *Files.Open, lang: *const languag
         v.say(.warning, "Couldn't write a copy to run: {t}", .{e});
         return null;
     };
+    // One copy a tab: one under another name (its language changed since)
+    // deleted as this one takes its place (#698 review).
+    if (o.run_copy) |old| if (!std.mem.eql(u8, old, path)) {
+        const new = try fs.gpa.dupe(u8, path);
+        std.Io.Dir.cwd().deleteFile(fs.io, old) catch {};
+        fs.gpa.free(old);
+        o.run_copy = new;
+    };
     if (o.run_copy == null) o.run_copy = try fs.gpa.dupe(u8, path);
     return path;
 }

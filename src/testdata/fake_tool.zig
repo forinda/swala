@@ -48,6 +48,12 @@ pub fn main(init: std.process.Init) !u8 {
         try err.interface.writeAll("interrupted\n");
         return 0;
     }
+    // A program that closes its stderr and goes on running (#698 review).
+    if (std.mem.eql(u8, mode, "quiet")) {
+        std.Io.File.stderr().close(io);
+        io.sleep(.fromSeconds(30), .awake) catch {};
+        return 0;
+    }
     if (std.mem.eql(u8, mode, "hang")) {
         io.sleep(.fromSeconds(30), .awake) catch {};
         return 0;

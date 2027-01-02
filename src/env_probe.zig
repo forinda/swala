@@ -235,7 +235,8 @@ pub const Var = struct { name: []const u8, value: ?[]const u8 };
 /// it is when it has a slash or isn't found (the spawn then says). On
 /// Windows PATH's entries are split by `;` and a name without an
 /// extension is looked for with each of `PATHEXT`'s (#669), as cmd.exe
-/// does; one with an extension as it is.
+/// does; one with an extension as it is; a drive's folders only, never
+/// a share's (#698 review).
 pub fn which(buf: []u8, io: std.Io, map: *const Map, name: []const u8) []const u8 {
     const windows = builtin.os.tag == .windows;
     if (std.mem.indexOfScalar(u8, name, '/') != null or (windows and std.mem.indexOfScalar(u8, name, '\\') != null)) return name;
@@ -244,6 +245,9 @@ pub fn which(buf: []u8, io: std.Io, map: *const Map, name: []const u8) []const u
     var it = std.mem.splitScalar(u8, path, if (windows) ';' else ':');
     while (it.next()) |dir| {
         if (dir.len == 0 or !std.fs.path.isAbsolute(dir)) continue;
+        // On Windows a drive's folder only: looking in a share sends the
+        // user's credentials to its host (#698 review).
+        if (windows and !@import("dap/Client.zig").localAbsolute(.windows, dir)) continue;
         var ext_it = std.mem.splitScalar(u8, exts, ';');
         while (ext_it.next()) |ext| {
             if (windows and exts.len > 0 and ext.len == 0) continue;
@@ -423,4 +427,22 @@ test "which on Windows (#669): PATH by ';', PATHEXT's extensions, relative entri
     try testing.expectEqualStrings("planted", which(&out, testing.io, &map, "planted"));
     // A path is taken as it is.
     try testing.expectEqualStrings("C:\\x\\fmt", which(&out, testing.io, &map, "C:\\x\\fmt"));
+}
+
+test "which on Windows (#698 review): a share on PATH is never looked in" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "tool.exe", .data = "" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPathFile(testing.io, ".", &buf)];
+    // The same folder through this machine's own admin share: reaching a
+    // share sends the user's credentials to its host.
+    const share = try std.fmt.allocPrint(testing.allocator, "\\\\localhost\\{c}$\\{s}", .{ root[0], root[3..] });
+    defer testing.allocator.free(share);
+    var map: Map = .init(testing.allocator);
+    defer map.deinit();
+    try map.put("PATH", share);
+    var out: [std.fs.max_path_bytes]u8 = undefined;
+    try testing.expectEqualStrings("tool", which(&out, testing.io, &map, "tool"));
 }

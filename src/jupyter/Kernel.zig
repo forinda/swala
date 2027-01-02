@@ -26,16 +26,17 @@
 //! On Windows (#681) the sockets are Winsock's (`Socket.zig`), the
 //! kernel a child of zui's `Sources` (its job ended with it, its stderr
 //! read through zui), and the connection file's folder private to the
-//! user as `--remote`'s socket folder is (#673).
-// ponytail: Linux and Windows. On Windows no exit code (zui tells it
-// only in `Frame.exits`): the kernel's stderr reaching its end is its
-// exit, said without one; `Sources.status` is the upgrade. No comm messages (widgets), `complete`, `inspect`
+//! user as `--remote`'s socket folder is (#673). Its exit is heard
+//! only in `Frame.exits`, so the caller hands them to `exited` each
+//! frame (#698 review).
+// ponytail: Linux and Windows. No comm messages (widgets), `complete`, `inspect`
 // or `history` yet; the notebook view (#320) asks for them when it
 // needs them.
 
 const Kernel = @This();
 const std = @import("std");
 const builtin = @import("builtin");
+const zui = @import("zui");
 const linux = std.os.linux;
 const Socket = @import("Socket.zig");
 const winsock = @import("../lsp/winsock.zig");
@@ -76,6 +77,7 @@ pub const Channel = enum { shell, iopub, stdin, control, hb };
 /// (its stderr read through them), null for a test's fake.
 pub const Process = struct { pid: ?Pid = null, errors: i32 = -1, child: ?pipes.Pipes.Proc = null };
 
+/// A process id: Windows' own, or Linux's.
 pub const Pid = if (windows) u32 else linux.pid_t;
 
 pub const LaunchError = error{ OutOfMemory, NotFound, Failed };
@@ -176,10 +178,12 @@ session: [32]u8 = undefined,
 interrupt_mode: kernelspec.Interrupt = .signal,
 pid: ?Pid = null,
 errors: i32 = -1,
-/// Windows: the kernel's process in zui's `Sources`; its stderr at its
-/// end (`err_done`) is its exit.
+/// Windows: the kernel's process in zui's `Sources`; `err_done` once
+/// its stderr is at its end.
 child: ?pipes.Pipes.Proc = null,
 err_done: bool = false,
+/// Windows: how the kernel's process ended, once `exited` heard it.
+exit_status: ?zui.Sources.Status = null,
 /// Windows: a signal-mode kernel's interrupt event (`JPY_INTERRUPT_EVENT`).
 interrupt_event: ?*anyopaque = null,
 err_buf: [max_errors]u8 = undefined,
@@ -294,6 +298,7 @@ pub fn start(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) StartError
     k.errors = p.errors;
     k.child = p.child;
     k.err_done = false;
+    k.exit_status = null;
     k.err_len = 0;
     k.interrupt_mode = kept.spec.interrupt;
     // The stdin channel is the shell's peer under the same identity:
@@ -789,19 +794,42 @@ fn lastWords(k: *const Kernel) []const u8 {
     return line[0..@min(line.len, 160)];
 }
 
+/// Windows: the frame's `exits` (`Frame.exits`), each heard once: the
+/// kernel's among them is how it ended. Elsewhere nothing.
+pub fn exited(k: *Kernel, exits: []const zui.Sources.Exit) void {
+    if (comptime !windows) return;
+    const c = k.child orelse return;
+    for (exits) |x| if (x.process == c.process) {
+        k.exit_status = x.status;
+    };
+}
+
 /// Whether the kernel's process ended (it's then over); said unless
 /// it was asked to.
 fn reap(k: *Kernel, arena: std.mem.Allocator, out: *std.ArrayList(Event)) error{OutOfMemory}!bool {
     if (comptime windows) {
-        // Its stderr at its end: it's gone (D4: no exit code here).
-        if (k.child == null or !k.err_done) return false;
+        // Its exit as `exited` heard it; its stderr at its end alone isn't
+        // (#698 review).
+        if (k.child == null) return false;
+        const status = k.exit_status orelse return false;
+        k.readErrors();
         if (k.state == .stopping) {
             try k.finish(arena, out, null);
             return true;
         }
         var wbuf: [max_why]u8 = undefined;
         const w = k.lastWords();
-        try k.finish(arena, out, if (w.len > 0) (std.fmt.bufPrint(&wbuf, "the kernel exited: {s}", .{w}) catch "the kernel exited") else "the kernel exited");
+        const text = switch (status) {
+            .exited => |code| if (w.len > 0)
+                std.fmt.bufPrint(&wbuf, "the kernel exited (code {d}): {s}", .{ code, w })
+            else
+                std.fmt.bufPrint(&wbuf, "the kernel exited (code {d})", .{code}),
+            .signal => |code| if (w.len > 0)
+                std.fmt.bufPrint(&wbuf, "the kernel ended with status 0x{X:0>8}: {s}", .{ code, w })
+            else
+                std.fmt.bufPrint(&wbuf, "the kernel ended with status 0x{X:0>8}", .{code}),
+        };
+        try k.finish(arena, out, text catch "the kernel exited");
         return true;
     }
     const pid = k.pid orelse return false;
@@ -1450,14 +1478,39 @@ test "Kernel (#681): a signal-mode kernel on Windows is interrupted by the event
     while (r.gone() == null and rounds < 4000) : (rounds += 1) {
         clock += 5;
         _ = sources.tick(clock);
-        _ = try sources.take(r.a());
+        r.k.exited((try sources.take(r.a())).exits);
         try r.k.poll(r.now, r.a(), &r.heard);
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
-    try testing.expectEqualStrings("the kernel exited: interrupted", r.gone().?);
+    try testing.expectEqualStrings("the kernel exited (code 0): interrupted", r.gone().?);
     // Closed with it; no message sent for it.
     try testing.expectEqual(null, r.k.interrupt_event);
     try testing.expectEqual(0, r.f.sent("interrupt_request"));
+}
+
+test "Kernel (#698 review): on Windows a kernel that closes its stderr and runs on isn't taken for gone" {
+    if (!windows) return error.SkipZigTest;
+    var sources: @import("zui").Sources = .init(testing.allocator);
+    defer sources.deinit();
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var sp: Spawner = .{ .io = testing.io, .sources = &sources };
+    var o = r.opts();
+    o.launch = sp.launch();
+    const tool = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, @import("build_options").fake_tool, r.a());
+    r.spec.argv = try r.a().dupe([]const u8, &.{ tool, "quiet", "{connection_file}" });
+    try r.k.start(&r.spec, o);
+    var clock: i64 = 0;
+    for (0..200) |_| {
+        clock += 5;
+        _ = sources.tick(clock);
+        r.k.exited((try sources.take(r.a())).exits);
+        try r.k.poll(r.now, r.a(), &r.heard);
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqual(null, r.gone());
+    try testing.expect(r.k.child != null);
 }
 
 test "Kernel (#681 review): on Windows a kernel's program is PATH's, never one planted in the folder it runs in" {

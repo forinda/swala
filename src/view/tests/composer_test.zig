@@ -1015,6 +1015,27 @@ test "composer (#606 review): in the panel mid-turn, Escape in its box stops the
     try testing.expect(r.h.view.dock.open and r.h.view.composer_shown);
 }
 
+test "composer (#698 review): on Windows a batch file found on the request's own PATH runs through cmd.exe" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    termsOn(&r);
+    try r.opened();
+    const root = r.h.view.project.root;
+    const bin = try std.fs.path.join(r.a(), &.{ root, "bin698" });
+    try std.Io.Dir.cwd().createDirPath(testing.io, bin);
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fs.path.join(r.a(), &.{ bin, "t698.cmd" }), .data = "@exit /b 3\r\n" });
+    try askTerm(&r, 60, "create", try std.fmt.allocPrint(r.a(), "\"command\":\"t698\",\"env\":[{{\"name\":\"PATH\",\"value\":{f}}}],\"cwd\":{f}", .{ std.json.fmt(bin, .{}), std.json.fmt(root, .{}) }));
+    const made = try waitAnswer(&r, 60);
+    const id = (made.object.get("result") orelse {
+        std.debug.print("refused: {f}\n", .{std.json.fmt(made, .{})});
+        return error.TestUnexpectedResult;
+    }).object.get("terminalId").?.string;
+    try askTerm(&r, 61, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    try testing.expectEqual(3, (try waitAnswer(&r, 61)).object.get("result").?.object.get("exitCode").?.integer);
+}
+
 test "composer (#680): on Windows an agent's terminal runs a program and its exit; a .cmd shim (npm's) through cmd.exe, each argument one word" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     var r: Rig = undefined;

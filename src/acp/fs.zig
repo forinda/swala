@@ -924,7 +924,7 @@ test "acp fs (#518): a mention embeds a small text file, links a big or binary o
     try testing.expectEqualStrings("howdy\n", (try mention(&r.t, &r.files, a, r.root, r.path("small.txt"), true, 1 << 20)).embed.text);
 }
 
-test "acp fs (#680): Windows paths: drive-relative refused, .git reached by `\\` and in any case refused, another drive outside" {
+test "acp fs (#680): Windows paths: drive-relative refused, .git reached by `\\` and in any case refused, a missing path outside refused" {
     if (builtin.os.tag != .windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
@@ -940,7 +940,9 @@ test "acp fs (#680): Windows paths: drive-relative refused, .git reached by `\\`
         .{ try std.fmt.allocPrint(a, "{s}\\.git\\config", .{r.root}), ".git" },
         .{ try std.fmt.allocPrint(a, "{s}\\.GIT\\config", .{r.root}), ".git" },
         .{ try std.fmt.allocPrint(a, "{s}/.Git/config", .{r.root}), ".git" },
-        .{ "Z:\\elsewhere\\x.txt", "isn't there" },
+        // Outside the folder and not there, whatever this machine's
+        // drives hold (#698 review).
+        .{ try std.fmt.allocPrint(a, "{s}swala-nowhere-698\\x.txt", .{r.root[0..3]}), "isn't there" },
         // A share is never touched: reaching one sends the user's Windows
         // credentials to its host (#680 review).
         .{ "\\\\host\\share\\x.txt", "absolute" },

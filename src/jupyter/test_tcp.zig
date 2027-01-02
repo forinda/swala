@@ -22,6 +22,7 @@ fn theEvent() ?*anyopaque {
     return event;
 }
 
+/// A loopback TCP listener.
 pub const Listener = struct {
     inner: if (windows) winsock.Listener else i32,
     port: u16,
@@ -60,11 +61,13 @@ pub const Listener = struct {
         return .{ .inner = fd };
     }
 
+    /// Stops listening.
     pub fn close(l: Listener) void {
         if (windows) l.inner.close() else _ = linux.close(l.inner);
     }
 };
 
+/// One accepted connection, nonblocking.
 pub const Conn = struct {
     inner: if (windows) winsock.Socket else i32,
 
@@ -89,6 +92,7 @@ pub const Conn = struct {
         return if (linux.errno(rc) == .SUCCESS) rc else 0;
     }
 
+    /// Closes the connection.
     pub fn close(c: Conn) void {
         if (windows) winsock.close(c.inner) else _ = linux.close(c.inner);
     }
