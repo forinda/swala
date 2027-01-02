@@ -73,11 +73,12 @@ swala.exe isn't signed: SmartScreen warns about it the first time ("Windows prot
 anyway. Your settings are in `%APPDATA%\swala` (`config.json`, keymaps, themes, plugins), its state (sessions, recent
 folders, unsaved text) and caches in `%LOCALAPPDATA%\swala`.
 
-Not on Windows yet: agents, screen readers (zui has no UI Automation yet), an installer. Each says so
+Not on Windows yet: screen readers (zui has no UI Automation yet), an installer. Each says so
 when you reach for it. The terminal runs (Windows 10 version 1809 or later), and so do the debugger, Run File, tasks,
-tests and Run lenses ([Running and debugging](running.md) says what's different there). Language servers run, though a big file reaches one in a few seconds
+tests and Run lenses ([Running and debugging](running.md) says what's different there), and the composer's agents. Language servers run, though a big file reaches one in a few seconds
 for now (about 3 s a megabyte). Grammar plugins load (a `.dll` each, tried first in a child
-as on Linux). Formatters and linters from plugins run, found on `PATH` with `PATHEXT` as cmd.exe finds them, and
+as on Linux). Formatters and linters from plugins run, found on `PATH` with `PATHEXT` as cmd.exe finds them (a `PATH` folder on a share,
+`\\host\share`, is passed over: reaching one sends your Windows credentials to its host; a mapped drive letter works), and
 `--remote` and `--wait` work (Windows 10 1803 or later): git for Windows takes `git config --global core.editor "'C:/path/to/swala.exe' --wait"`.
 
 swala comes with JSON, Markdown and Zig colors and no language servers or composers: those are plugins from the

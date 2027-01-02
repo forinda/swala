@@ -150,6 +150,12 @@ pub const DiffView = struct {
     /// `comparing`.
     compare: ?*Compare = null,
     comparing: bool = false,
+    /// How far the rows' text is scrolled sideways, in pixels (#701):
+    /// the list's own, read back each frame.
+    scroll_x: f64 = 0,
+    /// The list's sideways scroll put back to the start at the next
+    /// frame: a diff opened afresh.
+    reset_x: bool = false,
 
     /// What Compare shows: two texts, their lines, the diff between.
     pub const Compare = struct {
@@ -170,6 +176,11 @@ pub const DiffView = struct {
         background: ?*Background = null,
         /// Where each of its lines starts, and the end.
         starts: []u32,
+        /// Columns of its widest line: how far the rows scroll sideways,
+        /// at the tab width `widest_tab` (#698 review: measured again when
+        /// it changes).
+        widest: usize = 0,
+        widest_tab: usize = 0,
     };
 
     pub fn deinit(d: *DiffView, gpa: std.mem.Allocator) void {
@@ -237,6 +248,7 @@ pub const DiffView = struct {
         d.shown = true;
         d.focus_list = true;
         d.reveal = line;
+        d.reset_x = true;
     }
 };
 
@@ -357,9 +369,22 @@ fn buildCompare(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rec
 
 /// HEAD's text as a buffer, parsed like a document's when the file has a
 /// language (else no colors).
+/// `o.widest` for `base` at the tab width now.
+fn measure(o: *DiffView.Old, base: []const u8) void {
+    o.widest_tab = lines_mod.tabWidth();
+    o.widest = 0;
+    var it = std.mem.splitScalar(u8, base, '\n');
+    while (it.next()) |l| o.widest = @max(o.widest, lines_mod.columns(std.mem.trimEnd(u8, l, "\r")));
+}
+
+const lines_mod = @import("../lines.zig");
+
 fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
     const d = &v.diff_view;
-    if (d.old) |o| if (o.generation == v.git_marks.generation) return o;
+    if (d.old) |o| if (o.generation == v.git_marks.generation) {
+        if (o.widest_tab != lines_mod.tabWidth()) measure(o, base);
+        return o;
+    };
     const gpa = v.editor.gpa;
     d.dropOld(gpa);
     var starts: std.ArrayList(u32) = .empty;
@@ -370,6 +395,7 @@ fn oldOf(v: *View, base: []const u8) !*DiffView.Old {
     const o = try gpa.create(DiffView.Old);
     errdefer gpa.destroy(o);
     o.* = .{ .generation = v.git_marks.generation, .buffer = try .init(gpa, 0, base), .starts = try starts.toOwnedSlice(gpa) };
+    measure(o, base);
     d.old = o;
     if (v.syntax) |sy| {
         o.highlights = .init(gpa, sy.highlights.set, sy.highlights.language);
@@ -506,7 +532,38 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     const revert_keys = v.keymap.shortcut(&keys_buf, "revert_change");
     // Lines picked by a Shift range in one change (#417): its card acts on them.
     const lines = try picked(f.arena, rows, marks.hunks, d.anchor, sel);
-    var l = try zui.widgets.beginList(f, @src(), list_rect, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale, .anchor = &d.anchor });
+    const digit = metrics.digit;
+    const digits: f32 = @floatFromInt(std.fmt.count("{d}", .{@max(a_count, b_count)}));
+    const num_w = @round((digits + 1) * digit);
+    const sign_w = @round(2 * digit);
+    // Rows as wide as the widest line needs (#701): the text scrolls
+    // sideways under numbers and signs that stay. The room a line has is
+    // the narrowest side's, less a scrollbar's width.
+    const text_room = switch (d.mode) {
+        .@"inline" => list_rect.w - 2 * num_w - sign_w,
+        .side_by_side, .guided => @round((list_rect.w - (if (d.mode == .guided) strip_w * f.scale else 0)) / 2) - num_w - sign_w,
+    } - 16 * f.scale;
+    const text_need = @as(f32, @floatFromInt(@max(v.widest, old.widest) + 1)) * digit;
+    const extra = @max(0, text_need - text_room);
+    var l = try zui.widgets.beginList(f, @src(), list_rect, rows.len, &sel, .{ .label = "Changes since HEAD", .row_h = metrics.line_h / f.scale, .anchor = &d.anchor, .content_w = (list_rect.w + extra) / f.scale });
+    // Left and Right scroll sideways, four columns a press: the list uses
+    // them only in trees.
+    {
+        if (d.reset_x) {
+            d.reset_x = false;
+            l.scroll.x = 0;
+        }
+        for (f.events, 0..) |e, n| if (e == .key and e.key.pressed and n < f.targets.len and f.targets[n] == l.id and !e.key.mods.ctrl and !e.key.mods.alt and !e.key.mods.super) {
+            const step: f64 = 4 * digit;
+            switch (e.key.sym) {
+                .right => l.scroll.x += step,
+                .left => l.scroll.x -= step,
+                else => {},
+            }
+        };
+        l.scroll.x = std.math.clamp(l.scroll.x, 0, @as(f64, extra));
+    }
+    const sx: f32 = @floatCast(l.scroll.x);
     d.list_id = l.id;
     if (d.focus_list) {
         f.focus(l.id);
@@ -517,10 +574,6 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         l.scroll.y = @max(0, @as(f64, @floatFromInt(i)) * metrics.line_h - body.h / 3);
         f.redrawIn(0);
     }
-    const digit = metrics.digit;
-    const digits: f32 = @floatFromInt(std.fmt.count("{d}", .{@max(a_count, b_count)}));
-    const num_w = @round((digits + 1) * digit);
-    const sign_w = @round(2 * digit);
     // Green and red, or the theme's own (#414).
     const dc = @import("../diff_colors.zig").resolve(v.diff_colors, f.theme);
     const added_bg = dc.added_line;
@@ -537,7 +590,11 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
     while (try l.next()) |r| {
         const row = rows[r.index];
         const node = &f.semantics.nodes.items[r.node];
-        const area = r.inner();
+        // The row as the list shows it, not as it scrolls: only the text
+        // moves sideways (below).
+        var area = r.inner();
+        area.x += sx;
+        area.w = @max(0, area.w - sx);
         const baseline = area.y + @round((area.h - (metrics.m.ascent + metrics.m.descent)) / 2) + metrics.m.ascent;
         if (row.head > 0) {
             const k = row.head - 1;
@@ -596,6 +653,9 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
             }
             if (row.changed) try zui.text.run.draw(&f.list, f.arena, try f.textRun(v.faces, if (side.old) "-" else "+", metrics.size, .ltr), x + digit / 2, baseline, c.text);
             x += sign_w;
+            // The text from here, scrolled; cut at the sign's edge.
+            const text_left = x;
+            x -= sx;
             // The words that changed, under the text.
             const other: ?u32 = if (!row.changed) null else switch (d.mode) {
                 .@"inline" => row.pair,
@@ -605,10 +665,10 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 const other_text = std.mem.trimEnd(u8, if (side.old) try lineOf(v, f.arena, o) else oldLine(base, old, o), "\r\n");
                 var w = if (side.old) try diff.words(f.arena, line, other_text) else try diff.words(f.arena, other_text, line);
                 for (if (side.old) w.a else w.b) |span| {
-                    const sx = x + @as(f32, @floatFromInt(@import("../lines.zig").columns(line[0..span.start]))) * digit;
+                    const word_x = x + @as(f32, @floatFromInt(@import("../lines.zig").columns(line[0..span.start]))) * digit;
                     const sw = @as(f32, @floatFromInt(@import("../lines.zig").columns(line[span.start..][0..span.len]))) * digit;
-                    const left = @max(sx, half.x);
-                    const right = @min(sx + sw, half.x + half.w);
+                    const left = @max(word_x, text_left);
+                    const right = @min(word_x + sw, half.x + half.w);
                     if (right > left) try f.draw(.{ .rect = .{ .bounds = .{ .x = left, .y = half.y, .w = right - left, .h = half.h }, .color = if (side.old) removed_word else added_word } });
                 }
                 _ = &w;
@@ -617,8 +677,18 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
                 (if (old.highlights) |*h| if (side.line < old.starts.len) try colorsFrom(v, f, h, &old.buffer, old.starts[side.line], line.len) else &.{} else &.{})
             else
                 try v.colorsOf(f, v.lines.start(side.line), line.len);
-            try f.draw(.{ .push_clip = half });
-            try v.drawLine(f, line, 0, x, baseline, metrics.size, digit, x, half.x + half.w, colored);
+            // A text too big to measure whole (`View.widest`) counts the
+            // lines shown here too (#698 review): the range grows.
+            if (!side.old) {
+                const cols = lines_mod.columns(line);
+                if (cols > v.widest) {
+                    v.widest = cols;
+                    f.redrawIn(0);
+                }
+            }
+            const clip: Rect = .{ .x = text_left, .y = half.y, .w = @max(0, half.x + half.w - text_left), .h = half.h };
+            try f.draw(.{ .push_clip = clip });
+            try v.drawLine(f, line, 0, x, baseline, metrics.size, digit, text_left, half.x + half.w, colored);
             try f.draw(.pop_clip);
             if (spoken.items.len > 0) try spoken.appendSlice(f.arena, "; ");
             const what = if (!row.changed) "" else if (side.old) " removed" else " added";
@@ -633,6 +703,7 @@ pub fn build(v: *View, f: *zui.Ui.Frame, metrics: view_mod.Metrics, rect: Rect) 
         };
     }
     d.listed = true;
+    d.scroll_x = l.scroll.x;
     const res = try l.end();
     if (bands.items.len > 0) {
         try f.draw(.{ .push_clip = list_rect });

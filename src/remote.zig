@@ -116,7 +116,7 @@ fn inodeOf(io: Io, path: []const u8) ?Io.File.INode {
 /// user's alone. std's sockets there are AFD's, not Winsock's, so the
 /// peer's process can't be asked for (SIO_AF_UNIX_GETPEERPID): who may
 /// connect is the file's DACL, connecting needing write access to it.
-const win = struct {
+pub const win = struct {
     const w = std.os.windows;
     const HANDLE = w.HANDLE;
     const AclSize = extern struct { count: u32, used: u32, free: u32 };
@@ -184,7 +184,7 @@ const win = struct {
     }
 
     /// The socket's DACL replaced by one entry: the user, all access.
-    fn makePrivate(path: []const u8) bool {
+    pub fn makePrivate(path: []const u8) bool {
         var sid_buf: [256]u8 align(8) = undefined;
         const sid = user(&sid_buf) orelse return false;
         var acl: [256]u8 align(8) = undefined;
@@ -214,7 +214,7 @@ const win = struct {
     /// DACL is set (std listens as it binds), so no one else can connect
     /// meanwhile. An entry only for what's made inside it (inherit-only)
     /// or one denying access doesn't count.
-    fn holdPrivate(dir: []const u8) ?HANDLE {
+    pub fn holdPrivate(dir: []const u8) ?HANDLE {
         var sid_buf: [256]u8 align(8) = undefined;
         const me = user(&sid_buf) orelse return null;
         var system: [68]u8 align(8) = undefined;
@@ -321,7 +321,7 @@ const win = struct {
     }
 
     /// Whether the DACL is one entry allowing the user alone (tests).
-    fn onlyUser(path: []const u8) !bool {
+    pub fn onlyUser(path: []const u8) !bool {
         var sid_buf: [256]u8 align(8) = undefined;
         const sid = user(&sid_buf) orelse return error.NoUser;
         const h = open(path, read_control) orelse return error.CantOpen;

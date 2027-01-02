@@ -17,6 +17,10 @@
 //!   every request with success (`initialize` followed by the
 //!   `initialized` event), and exits 0 once `disconnect` is answered, 3
 //!   at its stdin's end.
+//! - `interrupt` (#681, Windows): a kernel waiting to be interrupted as
+//!   ipykernel is there: the event `JPY_INTERRUPT_EVENT` names (a handle
+//!   it inherited) waited on, then `interrupted` on stderr (exit 0);
+//!   `no event` (exit 2) without one, `timed out` (exit 1) after 20 s.
 
 const std = @import("std");
 
@@ -26,6 +30,30 @@ pub fn main(init: std.process.Init) !u8 {
     const mode = if (args.len > 1) args[1] else "";
     var out = std.Io.File.stdout().writerStreaming(io, &.{});
     var err = std.Io.File.stderr().writerStreaming(io, &.{});
+    if (std.mem.eql(u8, mode, "interrupt")) {
+        if (@import("builtin").os.tag != .windows) return 2;
+        const text = init.environ_map.get("JPY_INTERRUPT_EVENT") orelse {
+            try err.interface.writeAll("no event\n");
+            return 2;
+        };
+        const value = std.fmt.parseInt(usize, text, 10) catch {
+            try err.interface.writeAll("no event\n");
+            return 2;
+        };
+        const h: std.os.windows.HANDLE = @ptrFromInt(value);
+        if (WaitForSingleObject(h, 20_000) != 0) {
+            try err.interface.writeAll("timed out\n");
+            return 1;
+        }
+        try err.interface.writeAll("interrupted\n");
+        return 0;
+    }
+    // A program that closes its stderr and goes on running (#698 review).
+    if (std.mem.eql(u8, mode, "quiet")) {
+        std.Io.File.stderr().close(io);
+        io.sleep(.fromSeconds(30), .awake) catch {};
+        return 0;
+    }
     if (std.mem.eql(u8, mode, "hang")) {
         io.sleep(.fromSeconds(30), .awake) catch {};
         return 0;
@@ -125,3 +153,5 @@ fn dap(a: std.mem.Allocator, in: *std.Io.Reader, out: *std.Io.Writer, err: *std.
         if (std.mem.eql(u8, command, "disconnect")) return 0;
     }
 }
+
+extern "kernel32" fn WaitForSingleObject(h: std.os.windows.HANDLE, ms: u32) callconv(.winapi) u32;

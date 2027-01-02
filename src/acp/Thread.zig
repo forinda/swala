@@ -22,6 +22,7 @@
 
 const Thread = @This();
 const std = @import("std");
+const builtin = @import("builtin");
 const utf8 = @import("zui").text.utf8;
 const clean = @import("../decorations.zig").clean;
 
@@ -356,7 +357,12 @@ fn toolLocations(t: *Thread, a: std.mem.Allocator, v: std.json.Value) error{OutO
 /// An absolute path of at most `max_path` bytes of UTF-8, nothing in it
 /// but printable characters: no controls, no bidi ones to spoof its name.
 fn goodPath(path: []const u8) bool {
-    if (path.len == 0 or path.len > max_path or path[0] != '/') return false;
+    // `/…` or a Windows drive's `C:\\…` (#680). Shown only: swala opens
+    // a path an agent names only through `fs.zig`'s checks.
+    // On Windows never a share's or a device's (`//host`, `/\\host`).
+    const drive = path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and (path[2] == '\\' or path[2] == '/');
+    const rooted = path.len >= 1 and path[0] == '/' and !(builtin.os.tag == .windows and path.len >= 2 and (path[1] == '/' or path[1] == '\\'));
+    if (path.len == 0 or path.len > max_path or !(rooted or drive)) return false;
     const view = std.unicode.Utf8View.init(path) catch return false;
     var it = view.iterator();
     while (it.nextCodepoint()) |cp| if (cp < 0x20 or (cp >= 0x7f and cp < 0xa0) or bidi(cp)) return false;
@@ -760,4 +766,14 @@ test "thread (#512): every prefix and byte flip of recorded updates applied with
             try t.apply(v);
         };
     }
+}
+
+test "thread (#680 review): a path shown is `/…` or a drive's, never a share's on Windows" {
+    try testing.expect(goodPath("/p/a.zig"));
+    try testing.expect(goodPath("C:\\p\\a.zig"));
+    try testing.expect(goodPath("C:/p/a.zig"));
+    try testing.expect(!goodPath("p/a.zig"));
+    try testing.expect(!goodPath("\\\\host\\share\\a"));
+    try testing.expectEqual(builtin.os.tag != .windows, goodPath("//host/share/a"));
+    try testing.expectEqual(builtin.os.tag != .windows, goodPath("/\\host\\share\\a"));
 }

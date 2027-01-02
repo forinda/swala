@@ -374,9 +374,13 @@ pub fn shellArgv(a: std.mem.Allocator, io: std.Io, map: *const std.process.Envir
     // A bare program looked for on PATH only, never in the working
     // folder first (as `env_probe.which`): a `python.bat` in the project
     // isn't run for `python`.
-    const env = try a.alloc(env_probe.Var, filled.env.len + 1);
+    // cmd.exe runs no batch file without `SystemRoot` (exit 1, nothing
+    // said, #680): the one it was found by, whatever the run's own lacks.
+    const root = map.get("SystemRoot");
+    const env = try a.alloc(env_probe.Var, filled.env.len + 1 + @intFromBool(root != null));
     @memcpy(env[0..filled.env.len], filled.env);
     env[filled.env.len] = .{ .name = "NoDefaultCurrentDirectoryInExePath", .value = "1" };
+    if (root) |r| env[filled.env.len + 1] = .{ .name = "SystemRoot", .value = r };
     return .{ .path = try a.dupe(u8, cmd), .args = try a.dupe([]const u8, &.{ "/d", "/v:off", "/s", "/c", filled.text }), .env = env };
 }
 
@@ -436,14 +440,13 @@ fn noRunner(v: *View, o: *const Files.Open, what: []const u8) void {
         v.say(.info, "No REPL for {s}: set runners.{s}.repl in config.json.", .{ lang, lang });
 }
 
-// ponytail: on Windows the copy stays under %LOCALAPPDATA% (no runtime
-// folder emptied at logout), overwritten by the next run of that serial;
-// swept nowhere yet: delete the run folder's copies at startup if it
-// matters.
 /// An untitled file's text in a copy named for its language, under the
 /// runtime folder (`%LOCALAPPDATA%` on Windows, #686, the user's own as
-/// `--remote`'s socket's); null when there's none (said).
-fn tempCopy(v: *View, a: std.mem.Allocator, o: *const Files.Open, lang: *const languages.Language) !?[]const u8 {
+/// `--remote`'s socket's); null when there's none (said). Named for this
+/// swala's pid and the tab's serial, kept in `o.run_copy` and deleted when
+/// the tab closes (`Files.close`); a gone swala's swept at startup
+/// (`sweepCopies`, #689).
+fn tempCopy(v: *View, a: std.mem.Allocator, o: *Files.Open, lang: *const languages.Language) !?[]const u8 {
     const fs = v.files.?;
     const map = try mergedEnv(v, a);
     const rt = map.get(if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR") orelse "";
@@ -454,7 +457,7 @@ fn tempCopy(v: *View, a: std.mem.Allocator, o: *const Files.Open, lang: *const l
     }
     const dir = try std.fs.path.join(a, &.{ rt, "swala", "run" });
     const ext = if (lang.extensions.len > 0) lang.extensions[0] else "";
-    const base = try std.fmt.allocPrint(a, "untitled-{d}{s}", .{ o.serial, ext });
+    const base = try std.fmt.allocPrint(a, copy_prefix ++ "{d}-{d}{s}", .{ @import("../syntax/crash.zig").ownPid(), o.serial, ext });
     const path = try std.fs.path.join(a, &.{ dir, base });
     std.Io.Dir.cwd().createDirPath(fs.io, dir) catch |e| {
         v.say(.warning, "Couldn't make {s}: {t}", .{ dir, e });
@@ -464,10 +467,92 @@ fn tempCopy(v: *View, a: std.mem.Allocator, o: *const Files.Open, lang: *const l
         v.say(.warning, "Couldn't write a copy to run: {t}", .{e});
         return null;
     };
+    // One copy a tab: one under another name (its language changed since)
+    // deleted as this one takes its place (#698 review).
+    if (o.run_copy) |old| if (!std.mem.eql(u8, old, path)) {
+        const new = try fs.gpa.dupe(u8, path);
+        std.Io.Dir.cwd().deleteFile(fs.io, old) catch {};
+        fs.gpa.free(old);
+        o.run_copy = new;
+    };
+    if (o.run_copy == null) o.run_copy = try fs.gpa.dupe(u8, path);
     return path;
 }
 
-fn mergedEnv(v: *View, a: std.mem.Allocator) !std.process.Environ.Map {
+/// A run copy's name starts so: `untitled-<pid>-<serial><ext>`.
+const copy_prefix = "untitled-";
+
+/// At startup: the copies in the run folder (`untitled-<pid>-…`) of a
+/// swala that's gone deleted (#689); a live one's, and anything not named
+/// as a copy or not a file, left alone.
+pub fn sweepCopies(io: std.Io, map: *const std.process.Environ.Map) void {
+    const rt = map.get(if (builtin.os.tag == .windows) "LOCALAPPDATA" else "XDG_RUNTIME_DIR") orelse return;
+    if (!std.fs.path.isAbsolute(rt)) return;
+    // `swala` itself a folder, not a link: `openDir` leaves only the last
+    // part unfollowed (#698 review).
+    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = std.fmt.bufPrint(&home_buf, "{s}{c}swala", .{ rt, std.fs.path.sep }) catch return;
+    const home_st = std.Io.Dir.cwd().statFile(io, home, .{ .follow_symlinks = false }) catch return;
+    if (home_st.kind != .directory) return;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buf, "{s}{c}swala{c}run", .{ rt, std.fs.path.sep, std.fs.path.sep }) catch return;
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true, .follow_symlinks = false }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    // ponytail: at most `max_swept` a start; the rest at the next.
+    var n: usize = 0;
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .file or !std.mem.startsWith(u8, e.name, copy_prefix)) continue;
+        const rest = e.name[copy_prefix.len..];
+        const digits = std.mem.indexOfNone(u8, rest, "0123456789") orelse rest.len;
+        if (digits == 0) continue;
+        if (digits < rest.len and rest[digits] == '-') {
+            const pid = std.fmt.parseInt(u32, rest[0..digits], 10) catch continue;
+            if (pid == 0 or @import("../syntax/crash.zig").procAlive(io, pid)) continue;
+        } else {
+            // v0.11's `untitled-<serial>.<ext>` (#698 review): no pid to
+            // ask, so only one not written for `legacy_s`. A swala of that
+            // version rewrites its copy at each run.
+            const st = dir.statFile(io, e.name, .{ .follow_symlinks = false }) catch continue;
+            const now = std.Io.Clock.real.now(io).toSeconds();
+            if (now - @as(i64, @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s))) < legacy_s) continue;
+        }
+        dir.deleteFile(io, e.name) catch {};
+        n += 1;
+        if (n == max_swept) break;
+    }
+}
+
+const max_swept = 1000;
+/// How long a copy named as v0.11 named them is left before it's swept.
+const legacy_s = 24 * 60 * 60;
+
+/// On Windows, `program` (found on `map`'s PATH) when it's a batch file
+/// (`.cmd`, `.bat`: npm's shims) run through cmd.exe, it and `args` each
+/// one word (`appendWordsCmd`, #680): a pseudo-console can't start one
+/// itself. Null for any other program, and everywhere else.
+pub fn viaCmd(a: std.mem.Allocator, io: std.Io, map: *const std.process.Environ.Map, program: []const u8, args: []const []const u8, why: *[]const u8) (error{ OutOfMemory, Unsupported })!?Shell {
+    if (builtin.os.tag != .windows) return null;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const found = if (std.fs.path.isAbsolute(program)) program else env_probe.which(&buf, io, map, program);
+    // Not found on a drive: never handed to cmd.exe, which would look for
+    // it on PATH itself, shares too (#698 review). The terminal says it
+    // isn't there.
+    if (!std.fs.path.isAbsolute(program) and found.ptr == program.ptr) return null;
+    const ext = std.fs.path.extension(found);
+    if (!std.ascii.eqlIgnoreCase(ext, ".cmd") and !std.ascii.eqlIgnoreCase(ext, ".bat")) return null;
+    const words = try a.alloc([]const u8, args.len + 1);
+    words[0] = try a.dupe(u8, found);
+    @memcpy(words[1..], args);
+    const filled = try appendWordsCmd(a, .{ .text = "", .env = &.{} }, words, why);
+    return (try shellArgv(a, io, map, filled)) orelse {
+        why.* = "cmd.exe isn't in the system folder";
+        return error.Unsupported;
+    };
+}
+
+/// The environment programs start in (the folder's merged one).
+pub fn mergedEnv(v: *View, a: std.mem.Allocator) !std.process.Environ.Map {
     const fetching = @import("fetching.zig");
     const fs = v.files orelse return fetching.fallbackEnv(a);
     if (fs.env) |e| return e.merged(a, v.project.root, fs.config.env);

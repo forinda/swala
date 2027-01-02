@@ -14,6 +14,14 @@
 //! virtual or conda environment's `share/jupyter`, then
 //! `/usr/local/share/jupyter` and `/usr/share/jupyter`.
 //!
+//! On Windows (#681) as jupyter_core there: `%JUPYTER_PATH%` split by
+//! `;`, the user's `%APPDATA%\jupyter`, the environment's
+//! `share\jupyter`, each Python on `PATH`'s (a folder holding
+//! `python.exe`: where `pip install ipykernel` puts its kernel), then
+//! `%PROGRAMDATA%\jupyter` only with `JUPYTER_USE_PROGRAMDATA=1` (any
+//! user can write there: CVE-2025-30167); only paths from a drive (`C:\`), never a
+//! share's (reading one sends the user's credentials to its server).
+//!
 //! The files are untrusted: read at most `max_spec` bytes, regular
 //! files only, at most `max_kernels` kernels, `max_argv` arguments and
 //! `max_env` variables; a spec that doesn't read is left out, said in
@@ -56,36 +64,75 @@ pub const Spec = struct {
 };
 
 /// Jupyter's data folders, from the environment `env`, in `arena`.
-pub fn dataDirs(arena: std.mem.Allocator, env: *const std.process.Environ.Map) error{OutOfMemory}![]const []const u8 {
+pub fn dataDirs(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map) error{OutOfMemory}![]const []const u8 {
+    return dataDirsOn(arena, io, env, builtin.os.tag);
+}
+
+fn dataDirsOn(arena: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, os: std.Target.Os.Tag) error{OutOfMemory}![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
+    const win = os == .windows;
+    const sep = if (win) "\\" else "/";
     if (env.get("JUPYTER_PATH")) |list| {
-        var it = std.mem.splitScalar(u8, list, ':');
-        while (it.next()) |d| try add(arena, &out, d);
+        var it = std.mem.splitScalar(u8, list, if (win) ';' else ':');
+        while (it.next()) |d| try add(arena, &out, d, os);
     }
-    if (try userDir(arena, env)) |d| try add(arena, &out, d);
+    if (try userDir(arena, env, os)) |d| try add(arena, &out, d, os);
     for ([_][]const u8{ "VIRTUAL_ENV", "CONDA_PREFIX" }) |name| if (env.get(name)) |prefix| {
-        if (std.fs.path.isAbsolute(prefix)) try add(arena, &out, try std.fmt.allocPrint(arena, "{s}/share/jupyter", .{prefix}));
+        if (localAbsolute(os, prefix)) try add(arena, &out, try std.fmt.allocPrint(arena, "{s}{s}share{s}jupyter", .{ trimSep(prefix, os), sep, sep }), os);
     };
-    try add(arena, &out, "/usr/local/share/jupyter");
-    try add(arena, &out, "/usr/share/jupyter");
+    if (win) {
+        if (env.get("PATH")) |list| {
+            var it = std.mem.splitScalar(u8, list, ';');
+            var n: usize = 0;
+            while (it.next()) |d| : (n += 1) {
+                if (n >= max_path_dirs) break;
+                if (!localAbsolute(os, d)) continue;
+                const exe = try std.fmt.allocPrint(arena, "{s}\\python.exe", .{trimSep(d, os)});
+                Io.Dir.cwd().access(io, exe, .{}) catch continue;
+                try add(arena, &out, try std.fmt.allocPrint(arena, "{s}\\share\\jupyter", .{trimSep(d, os)}), os);
+            }
+        }
+        // Any user can write there: only when asked (CVE-2025-30167, as
+        // jupyter_core 5.8).
+        const use_programdata = if (env.get("JUPYTER_USE_PROGRAMDATA")) |v| std.mem.eql(u8, v, "1") else false;
+        if (use_programdata) if (env.get("PROGRAMDATA")) |d| if (localAbsolute(os, d)) try add(arena, &out, try std.fmt.allocPrint(arena, "{s}\\jupyter", .{trimSep(d, os)}), os);
+        return out.items;
+    }
+    try add(arena, &out, "/usr/local/share/jupyter", os);
+    try add(arena, &out, "/usr/share/jupyter", os);
     return out.items;
 }
 
+/// Most `PATH` folders looked in for a Python (Windows).
+pub const max_path_dirs = 64;
+
+fn trimSep(dir: []const u8, os: std.Target.Os.Tag) []const u8 {
+    const t = std.mem.trimEnd(u8, dir, if (os == .windows) "\\/" else "/");
+    return if (t.len == 0 or (os == .windows and t.len == 2)) dir else t;
+}
+
 /// The user's data folder, or null without one.
-fn userDir(arena: std.mem.Allocator, env: *const std.process.Environ.Map) error{OutOfMemory}!?[]const u8 {
+fn userDir(arena: std.mem.Allocator, env: *const std.process.Environ.Map, os: std.Target.Os.Tag) error{OutOfMemory}!?[]const u8 {
     if (env.get("JUPYTER_DATA_DIR")) |d| return d;
+    if (os == .windows) {
+        const app = env.get("APPDATA") orelse return null;
+        return if (localAbsolute(os, app)) try std.fmt.allocPrint(arena, "{s}\\jupyter", .{trimSep(app, os)}) else null;
+    }
     const home = env.get("HOME");
-    if (builtin.os.tag == .macos) return if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Jupyter", .{h}) else null;
-    if (env.get("XDG_DATA_HOME")) |x| if (std.fs.path.isAbsolute(x)) return try std.fmt.allocPrint(arena, "{s}/jupyter", .{x});
+    if (os == .macos) return if (home) |h| try std.fmt.allocPrint(arena, "{s}/Library/Jupyter", .{h}) else null;
+    if (env.get("XDG_DATA_HOME")) |x| if (std.fs.path.isAbsolutePosix(x)) return try std.fmt.allocPrint(arena, "{s}/jupyter", .{x});
     return if (home) |h| try std.fmt.allocPrint(arena, "{s}/.local/share/jupyter", .{h}) else null;
 }
 
-/// `dir` added when absolute and not there already.
-fn add(arena: std.mem.Allocator, out: *std.ArrayList([]const u8), dir: []const u8) error{OutOfMemory}!void {
-    if (!std.fs.path.isAbsolute(dir)) return;
+/// `dir` added when absolute (on Windows from a drive, never a share)
+/// and not there already.
+fn add(arena: std.mem.Allocator, out: *std.ArrayList([]const u8), dir: []const u8, os: std.Target.Os.Tag) error{OutOfMemory}!void {
+    if (!localAbsolute(os, dir)) return;
     for (out.items) |d| if (std.mem.eql(u8, d, dir)) return;
     try out.append(arena, dir);
 }
+
+const localAbsolute = @import("../dap/Client.zig").localAbsolute;
 
 /// `text` (a kernel.json) as a spec named `name` in `dir`, in `arena`;
 /// null when it isn't one (said in the log).
@@ -236,11 +283,12 @@ test "kernelspec (#321): the data folders in Jupyter's order, relative and empty
     try env.put("XDG_DATA_HOME", "/home/u/.data");
     try env.put("VIRTUAL_ENV", "/home/u/venv");
     try env.put("CONDA_PREFIX", "/opt/j1/..");
-    const dirs = try dataDirs(a, &env);
+    const dirs = try dataDirsOn(a, testing.io, &env, .linux);
+    try testing.expectEqualStrings("/home/u/Library/Jupyter", (try dataDirsOn(a, testing.io, &env, .macos))[2]);
     const want = [_][]const u8{
         "/opt/j1",
         "/opt/j3",
-        if (builtin.os.tag == .macos) "/home/u/Library/Jupyter" else "/home/u/.data/jupyter",
+        "/home/u/.data/jupyter",
         "/home/u/venv/share/jupyter",
         "/opt/j1/../share/jupyter",
         "/usr/local/share/jupyter",
@@ -252,11 +300,47 @@ test "kernelspec (#321): the data folders in Jupyter's order, relative and empty
     var only: std.process.Environ.Map = .init(a);
     try only.put("JUPYTER_DATA_DIR", "/data/jupyter");
     try only.put("JUPYTER_PATH", "/usr/share/jupyter");
-    const d2 = try dataDirs(a, &only);
+    const d2 = try dataDirsOn(a, testing.io, &only, .linux);
     try testing.expectEqual(3, d2.len);
     try testing.expectEqualStrings("/usr/share/jupyter", d2[0]);
     try testing.expectEqualStrings("/data/jupyter", d2[1]);
     try testing.expectEqualStrings("/usr/local/share/jupyter", d2[2]);
+}
+
+test "kernelspec (#681): Windows' data folders: `;`, APPDATA, a Python on PATH, PROGRAMDATA when asked; never a share" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // A Python on PATH: a folder holding python.exe (as a file name only:
+    // looked for, never run).
+    try tmp.dir.createDirPath(testing.io, "py");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "py/python.exe", .data = "" });
+    const py = try tmp.dir.realPathFileAlloc(testing.io, "py", a);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("JUPYTER_PATH", "C:\\j1;;rel\\j2;\\\\host\\share;C:\\j3");
+    try env.put("APPDATA", "C:\\Users\\u\\AppData\\Roaming\\");
+    try env.put("VIRTUAL_ENV", "C:\\venv");
+    try env.put("CONDA_PREFIX", "//host/conda");
+    try env.put("PROGRAMDATA", "C:\\ProgramData");
+    try env.put("PATH", try std.fmt.allocPrint(a, "C:\\nothing;{s};\\\\host\\py", .{py}));
+    const dirs = try dataDirsOn(a, testing.io, &env, .windows);
+    const here = builtin.os.tag == .windows; // py's real path is a drive's only there
+    var want: std.ArrayList([]const u8) = .empty;
+    try want.appendSlice(a, &.{ "C:\\j1", "C:\\j3", "C:\\Users\\u\\AppData\\Roaming\\jupyter", "C:\\venv\\share\\jupyter" });
+    if (here) try want.append(a, try std.fmt.allocPrint(a, "{s}\\share\\jupyter", .{py}));
+    try testing.expectEqual(want.items.len, dirs.len);
+    for (want.items, dirs) |w, d| try testing.expectEqualStrings(w, d);
+    // PROGRAMDATA's only when asked (any user can write there).
+    try env.put("JUPYTER_USE_PROGRAMDATA", "1");
+    const asked = try dataDirsOn(a, testing.io, &env, .windows);
+    try testing.expectEqual(want.items.len + 1, asked.len);
+    try testing.expectEqualStrings("C:\\ProgramData\\jupyter", asked[asked.len - 1]);
+    _ = env.swapRemove("JUPYTER_USE_PROGRAMDATA");
+    // A share's APPDATA: none of the user's.
+    try env.put("APPDATA", "\\\\host\\roaming");
+    for (try dataDirsOn(a, testing.io, &env, .windows)) |d| try testing.expect(!std.mem.startsWith(u8, d, "\\\\"));
 }
 
 test "kernelspec (#321): kernel.json read: argv, names, language, interrupt mode, env; broken ones refused" {

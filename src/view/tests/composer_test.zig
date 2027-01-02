@@ -8,6 +8,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+/// The systems agents run on (#680).
+const here = builtin.os.tag == .linux or builtin.os.tag == .windows;
 const harness = @import("../test_harness.zig");
 const Harness = harness.Harness;
 const ProjectFixture = harness.ProjectFixture;
@@ -123,7 +125,7 @@ const Rig = struct {
 };
 
 test "composer (#514): nothing offered with no composer on: no button, the command says why, the session says none" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(false);
     defer r.deinit();
@@ -139,7 +141,7 @@ test "composer (#514): nothing offered with no composer on: no button, the comma
 }
 
 test "composer (#514): on: the activity bar's button shows it; an untrusted folder trusted first; started, a session at the folder" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -162,7 +164,7 @@ test "composer (#514): on: the activity bar's button shows it; an untrusted fold
 }
 
 test "composer: what to install named with its program, whole, wrapped in a narrow side bar" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -178,7 +180,7 @@ test "composer: what to install named with its program, whole, wrapped in a narr
 }
 
 test "composer (#514): Enter sends, its chunks and a tool card drawn; a permission answered by its button, one cancelled by Stop" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -229,7 +231,7 @@ test "composer (#514): Enter sends, its chunks and a tool card drawn; a permissi
 }
 
 test "composer (#514): the agent's death said, Start Again; sign-in methods as buttons" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -266,7 +268,7 @@ test "composer (#514): the agent's death said, Start Again; sign-in methods as b
 }
 
 test "composer (#514 review): trust taken back, the folder switched or the backend turned off stops the agent; nothing more is sent" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -298,7 +300,7 @@ test "composer (#514 review): trust taken back, the folder switched or the backe
 }
 
 test "composer (#514 review): a long permission question is shown whole, and a diff's path whole" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -322,7 +324,7 @@ test "composer (#514 review): a long permission question is shown whole, and a d
 }
 
 test "golden (#514): the composer, dark and light: a message, the agent's answer, a tool card, a plan, a question" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const Theme = @import("../../theme.zig").Theme;
     for ([_]struct { *const Theme, []const u8 }{
         .{ &Theme.vscode_dark, "src/testdata/golden/composer_dark.png" },
@@ -351,7 +353,7 @@ test "golden (#514): the composer, dark and light: a message, the agent's answer
 }
 
 test "composer (#514 review): the palette offers its commands only while a composer is on" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     for ([_]bool{ false, true }) |on| {
         var r: Rig = undefined;
         try r.init(on);
@@ -365,7 +367,7 @@ test "composer (#514 review): the palette offers its commands only while a compo
 }
 
 test "composer (#514 review): Escape in the box stops the turn; a mode switched once the agent answers, one at a time, the person's alone" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -392,7 +394,7 @@ test "composer (#514 review): Escape in the box stops the turn; a mode switched 
 }
 
 test "composer (#514 review): an agent's toggle and new session leave the keys where they are; the person's give them to the box" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -411,7 +413,7 @@ test "composer (#514 review): an agent's toggle and new session leave the keys w
 }
 
 test "composer (#514 review): two backends: the header picks one, a running one stopped and said" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -430,7 +432,7 @@ test "composer (#514 review): two backends: the header picks one, a running one 
 }
 
 test "composer (#514 review): a diff shows what hides or reorders text as escapes; past its lines, Show All counts the rest" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     try testing.expectEqualStrings("a<U+202E>b<U+200B>c\t<U+0007><FF>\u{e9}", try composer.visible(arena.allocator(), "a\u{202e}b\u{200b}c\t\x07\xff\u{e9}"));
@@ -450,7 +452,7 @@ test "composer (#514 review): a diff shows what hides or reorders text as escape
 }
 
 test "composer (#514 review): two long diffs in one tool call open on their own" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -472,7 +474,7 @@ test "composer (#514 review): two long diffs in one tool call open on their own"
 }
 
 test "composer (#514 review): F6 reaches its message box, and the text after it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -495,7 +497,7 @@ fn answerTo(r: *Rig, id: i64) !?std.json.Value {
 }
 
 test "composer (#515): the agent reads through swala (unsaved text too), writes saved when clean, Review and Undo on its card" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -507,17 +509,17 @@ test "composer (#515): the agent reads through swala (unsaved text too), writes 
     };
     try testing.expect(offered);
     const a = try std.fs.path.join(r.a(), &.{ r.h.view.project.root, "a.txt" });
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s}}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     try testing.expectEqualStrings("one\ntwo cat\n", (try answerTo(&r, 50)).?.object.get("result").?.object.get("content").?.string);
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\",\"content\":\"one\\ntwo dog\\n\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s},\"content\":\"one\\ntwo dog\\n\"}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     try testing.expect((try answerTo(&r, 51)).?.object.get("result") != null);
     const disk = try r.p.read("a.txt");
     defer testing.allocator.free(disk);
     try testing.expectEqualStrings("one\ntwo dog\n", disk);
     // Its card: Review shows what swala applied; Undo takes it back.
-    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit a.txt\",\"kind\":\"edit\",\"status\":\"completed\",\"content\":[{{\"type\":\"diff\",\"path\":\"{s}\",\"oldText\":\"cat\",\"newText\":\"dog\"}}]}}", .{a}));
+    try r.update(try std.fmt.allocPrint(r.a(), "{{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Edit a.txt\",\"kind\":\"edit\",\"status\":\"completed\",\"content\":[{{\"type\":\"diff\",\"path\":{s},\"oldText\":\"cat\",\"newText\":\"dog\"}}]}}", .{try jsonStr(&r, a)}));
     try r.press(.button, "Review");
     try testing.expect(r.h.view.diff_view.comparing);
     try r.press(.button, "Undo");
@@ -528,17 +530,17 @@ test "composer (#515): the agent reads through swala (unsaved text too), writes 
 }
 
 test "composer (#515): the race in the view: the agent reads, the person types, the agent's write refused, the person's text kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
     try r.opened();
     const a = try std.fs.path.join(r.a(), &.{ r.h.view.project.root, "a.txt" });
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":50,\"method\":\"fs/read_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s}}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     const o = try r.h.view.files.?.open(a);
     try o.doc.editor.run(Buffer.local, .{ .insert = .{ .text = "mine " } });
-    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":\"{s}\",\"content\":\"agent\\n\"}}}}", .{a}));
+    try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":51,\"method\":\"fs/write_text_file\",\"params\":{{\"sessionId\":\"s1\",\"path\":{s},\"content\":\"agent\\n\"}}}}", .{try jsonStr(&r, a)}));
     try r.frames(3);
     const err = (try answerTo(&r, 51)).?.object.get("error").?;
     try testing.expect(std.mem.indexOf(u8, err.object.get("message").?.string, "read it again") != null);
@@ -546,7 +548,7 @@ test "composer (#515): the race in the view: the agent reads, the person types, 
     defer testing.allocator.free(t);
     try testing.expectEqualStrings("mine one\ntwo cat\n", t);
     // Agents may undo only in a trusted folder; nothing to undo here.
-    const got = (try r.run(agent, "undo_composer_edit", try std.fmt.allocPrint(r.a(), "{{\"path\":\"{s}\"}}", .{a}))).?;
+    const got = (try r.run(agent, "undo_composer_edit", try std.fmt.allocPrint(r.a(), "{{\"path\":{s}}}", .{try jsonStr(&r, a)}))).?;
     try testing.expect(std.mem.indexOf(u8, got, "\"done\":false") != null);
 }
 
@@ -565,13 +567,18 @@ fn askTerm(r: *Rig, id: i64, method: []const u8, params: []const u8) !void {
     try r.fake.send(try std.fmt.allocPrint(r.a(), "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"terminal/{s}\",\"params\":{{\"sessionId\":\"s1\",{s}}}}}", .{ id, method, params }));
 }
 
+/// `s` as a JSON string (a Windows path's `\\` escaped).
+fn jsonStr(r: *Rig, s: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(r.a(), "{f}", .{std.json.fmt(s, .{})});
+}
+
 fn termsOn(r: *Rig) void {
     r.h.view.terminals.gpa = testing.allocator;
     r.h.view.terminals.io = testing.io;
 }
 
 test "composer (#516): the agent's terminal: made in the panel, its output and exit, a wait answered when it ends, its card's last lines and Show Terminal, released then unknown" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // /bin/sh programs; Windows: the (#680) test
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -609,7 +616,7 @@ test "composer (#516): the agent's terminal: made in the panel, its output and e
 }
 
 test "composer (#516): past its limit the last bytes kept, said truncated; killed: SIGKILL; the session's end releases its terminals" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // /bin/sh programs; Windows: the (#680) test
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -636,7 +643,7 @@ test "composer (#516): past its limit the last bytes kept, said truncated; kille
 }
 
 test "composer (#516): refused in words: a folder outside the project or not absolute, past 8 at once, a bad request" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // /bin/sh programs; Windows: the (#680) test
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -658,7 +665,7 @@ test "composer (#516): refused in words: a folder outside the project or not abs
 }
 
 test "composer (#516 review): trust taken back: the running terminal killed and released, a create queued in the same frame never started" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux) return error.SkipZigTest; // /bin/sh programs; Windows: the (#680) test
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -681,7 +688,7 @@ test "composer (#516 review): trust taken back: the running terminal killed and 
 }
 
 test "composer (#517): sessions kept per folder, listed after a restart newest first, one reopened through the agent's replay; one whose agent can't isn't; a hostile file is none" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -741,7 +748,7 @@ test "composer (#517): sessions kept per folder, listed after a restart newest f
 }
 
 test "composer (#517 review): a reopen refused (the folder untrusted) isn't left for the next start" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -757,7 +764,7 @@ test "composer (#517 review): a reopen refused (the folder untrusted) isn't left
 }
 
 test "composer (#517 review): a folder's sessions written to its own file, never another folder's after a switch" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -781,7 +788,7 @@ test "composer (#517 review): a folder's sessions written to its own file, never
 }
 
 test "composer (#518): `@sr` lists the folder's src files, Enter inserts it; sent as a link, or embedded when the agent takes embedded context; outside the folder plain text; a 1 GB file a link" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -838,7 +845,7 @@ test "composer (#518): `@sr` lists the folder's src files, Enter inserts it; sen
 }
 
 test "composer (#518): `/` as the first word lists the agent's commands; Tab inserts one; Escape closes the list until the text changes" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -872,7 +879,7 @@ test "composer (#518): `/` as the first word lists the agent's commands; Tab ins
 }
 
 test "composer (zui 0.14): a mention typed mid-message at the caret, inserted there; a picked mention a chip one Backspace removes whole" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -902,7 +909,7 @@ test "composer (zui 0.14): a mention typed mid-message at the caret, inserted th
 }
 
 test "composer (#518 review): @selection and @problems only from files inside the folder, not in .git: an outside file's text never sent" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -928,7 +935,7 @@ test "composer (#518 review): @selection and @problems only from files inside th
 }
 
 test "composer (#556 review): Mention in Composer after a word puts a space first; a path with a space is the file it names" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init(true);
     defer r.deinit();
@@ -948,7 +955,7 @@ test "composer (#556 review): Mention in Composer after a word puts a space firs
 }
 
 test "composer (#497): moved to the panel mid-turn, then to the secondary side bar: the same session, the agent's reply landing after each move" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -985,7 +992,7 @@ test "composer (#497): moved to the panel mid-turn, then to the secondary side b
 }
 
 test "composer (#606 review): in the panel mid-turn, Escape in its box stops the turn; the panel stays" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (!here) return error.SkipZigTest;
     const log_level = testing.log_level;
     testing.log_level = .err;
     defer testing.log_level = log_level;
@@ -1006,4 +1013,99 @@ test "composer (#606 review): in the panel mid-turn, Escape in its box stops the
     r.h.key(.escape, .{});
     try r.frames(2);
     try testing.expect(r.h.view.dock.open and r.h.view.composer_shown);
+}
+
+test "composer (#698 review): on Windows a batch file found on the request's own PATH runs through cmd.exe" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    termsOn(&r);
+    try r.opened();
+    const root = r.h.view.project.root;
+    const bin = try std.fs.path.join(r.a(), &.{ root, "bin698" });
+    try std.Io.Dir.cwd().createDirPath(testing.io, bin);
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fs.path.join(r.a(), &.{ bin, "t698.cmd" }), .data = "@exit /b 3\r\n" });
+    try askTerm(&r, 60, "create", try std.fmt.allocPrint(r.a(), "\"command\":\"t698\",\"env\":[{{\"name\":\"PATH\",\"value\":{f}}}],\"cwd\":{f}", .{ std.json.fmt(bin, .{}), std.json.fmt(root, .{}) }));
+    const made = try waitAnswer(&r, 60);
+    const id = (made.object.get("result") orelse {
+        std.debug.print("refused: {f}\n", .{std.json.fmt(made, .{})});
+        return error.TestUnexpectedResult;
+    }).object.get("terminalId").?.string;
+    try askTerm(&r, 61, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    try testing.expectEqual(3, (try waitAnswer(&r, 61)).object.get("result").?.object.get("exitCode").?.integer);
+    // One found on no drive isn't handed to cmd.exe to look for (on a
+    // share too): refused (#698 review).
+    try askTerm(&r, 62, "create", try std.fmt.allocPrint(r.a(), "\"command\":\"nope698.cmd\",\"cwd\":{f}", .{std.json.fmt(root, .{})}));
+    const none = try waitAnswer(&r, 62);
+    if (none.object.get("error") == null) {
+        std.debug.print("not refused: {f}\n", .{std.json.fmt(none, .{})});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "composer (#680): on Windows an agent's terminal runs a program and its exit; a .cmd shim (npm's) through cmd.exe, each argument one word" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init(true);
+    defer r.deinit();
+    termsOn(&r);
+    try r.opened();
+    // cmd.exe where this Windows has it (#698 review).
+    var env = try std.testing.environ.createMap(testing.allocator);
+    defer env.deinit();
+    var cmd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cmd = @import("../../terminal/profiles.zig").systemCmd(&cmd_buf, testing.io, &env) orelse return error.SkipZigTest;
+    try askTerm(&r, 60, "create", try std.fmt.allocPrint(r.a(), "\"command\":{f},\"args\":[\"/d\",\"/c\",\"echo hello& exit 4\"],\"outputByteLimit\":1000", .{std.json.fmt(cmd, .{})}));
+    const made = try waitAnswer(&r, 60);
+    const id = made.object.get("result").?.object.get("terminalId").?.string;
+    try askTerm(&r, 61, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    try testing.expectEqual(4, (try waitAnswer(&r, 61)).object.get("result").?.object.get("exitCode").?.integer);
+    try askTerm(&r, 62, "output", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    const out = (try waitAnswer(&r, 62)).object.get("result").?.object;
+    try testing.expect(std.mem.indexOf(u8, out.get("output").?.string, "hello") != null);
+    try askTerm(&r, 63, "release", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id}));
+    _ = try waitAnswer(&r, 63);
+
+    // A batch file named as npm's shims are: run through cmd.exe, its
+    // argument (with `&`) one word, nothing else run.
+    const root = r.h.view.project.root;
+    const shim = try std.fs.path.join(r.a(), &.{ root, "tool.cmd" });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = shim, .data = "@echo [%1]\r\n@exit /b 3\r\n" });
+    // `%1` keeps the quotes cmd.exe was given (`%~1` would read it again:
+    // docs/running.md's caveat).
+    try askTerm(&r, 64, "create", try std.fmt.allocPrint(r.a(), "\"command\":{f},\"args\":[\"a b&mkdir pw680\"],\"cwd\":{f}", .{ std.json.fmt(shim, .{}), std.json.fmt(root, .{}) }));
+    const made2 = try waitAnswer(&r, 64);
+    const id2 = (made2.object.get("result") orelse {
+        std.debug.print("refused: {f}\n", .{std.json.fmt(made2, .{})});
+        return error.TestUnexpectedResult;
+    }).object.get("terminalId").?.string;
+    try askTerm(&r, 65, "wait_for_exit", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id2}));
+    const code = (try waitAnswer(&r, 65)).object.get("result").?.object.get("exitCode").?.integer;
+    try askTerm(&r, 66, "output", try std.fmt.allocPrint(r.a(), "\"terminalId\":\"{s}\"", .{id2}));
+    const out2 = (try waitAnswer(&r, 66)).object.get("result").?.object;
+    if (code != 3) std.debug.print("exit {d}: {s}\n", .{ code, out2.get("output").?.string });
+    try testing.expectEqual(3, code);
+    try testing.expect(std.mem.indexOf(u8, out2.get("output").?.string, "a b&mkdir pw680") != null);
+    const pw = try std.fs.path.join(r.a(), &.{ root, "pw680" });
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, pw, .{}));
+
+    // A share never touched, as a program or a folder: reaching one sends
+    // the user's Windows credentials to its host (#680 review).
+    const shares = [_][]const u8{
+        "\"command\":\"\\\\\\\\host\\\\share\\\\x.exe\"",
+        "\"command\":\"//host/share/x.exe\"",
+        "\"command\":\"cmd.exe\",\"cwd\":\"\\\\\\\\host\\\\share\"",
+        "\"command\":\"cmd.exe\",\"cwd\":\"\\\\\\\\?\\\\UNC\\\\host\\\\share\"",
+    };
+    for (shares, 0..) |params, k| {
+        const id_k: i64 = 70 + @as(i64, @intCast(k));
+        try askTerm(&r, id_k, "create", params);
+        const got = try waitAnswer(&r, id_k);
+        const err = got.object.get("error") orelse {
+            std.debug.print("{s}: not refused\n", .{params});
+            return error.TestUnexpectedResult;
+        };
+        try testing.expect(std.mem.indexOf(u8, err.object.get("message").?.string, "this machine") != null);
+    }
 }

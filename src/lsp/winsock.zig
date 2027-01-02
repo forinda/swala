@@ -127,6 +127,18 @@ pub fn close(s: Socket) void {
     _ = win.ResetEvent(s.event);
 }
 
+/// Small writes (a status, a ping) sent at once, not held back for an
+/// acknowledgement (Nagle's algorithm: up to 200 ms on Windows).
+pub fn noDelay(s: Socket) void {
+    const one: i32 = 1;
+    _ = win.setsockopt(s.handle, win.IPPROTO_TCP, win.TCP_NODELAY, &one, @sizeOf(i32));
+}
+
+/// Whether a connection's failure is nothing listening there (yet).
+pub fn refused(code: i32) bool {
+    return code == win.WSAECONNREFUSED;
+}
+
 /// A connection's failure in words.
 pub fn words(code: i32) []const u8 {
     return switch (code) {
@@ -137,17 +149,24 @@ pub fn words(code: i32) []const u8 {
     };
 }
 
-/// Tests: a listener on 127.0.0.1 at a port of its own.
+/// A listener on 127.0.0.1 at a port of its own (tests, and a free port
+/// found for a Jupyter kernel).
 pub const Listener = struct {
     handle: usize,
     port: u16,
 
     pub fn open() Error!Listener {
+        return openAt(0);
+    }
+
+    /// At `port` (0: any free one). No `SO_REUSEADDR`: on Windows it lets
+    /// another socket take the port.
+    pub fn openAt(port: u16) Error!Listener {
         if (!startup()) return error.Failed;
         const s = win.WSASocketW(win.AF_INET, win.SOCK_STREAM, win.IPPROTO_TCP, null, 0, win.WSA_FLAG_OVERLAPPED | win.WSA_FLAG_NO_HANDLE_INHERIT);
         if (s == win.INVALID_SOCKET) return error.Failed;
         errdefer _ = win.closesocket(s);
-        var sa: win.SockaddrIn = .{ .port = 0, .addr = .{ 127, 0, 0, 1 } };
+        var sa: win.SockaddrIn = .{ .port = std.mem.nativeToBig(u16, port), .addr = .{ 127, 0, 0, 1 } };
         if (win.bind(s, &sa, @sizeOf(win.SockaddrIn)) != 0) return error.Failed;
         if (win.listen(s, 4) != 0) return error.Failed;
         var len: i32 = @sizeOf(win.SockaddrIn);
@@ -164,6 +183,23 @@ pub const Listener = struct {
             return error.Failed;
         }
         return .{ .handle = s, .event = event };
+    }
+
+    /// A connection waiting, without waiting for one: null when none is
+    /// (the listener selected for FD_ACCEPT on `event`, so nonblocking).
+    /// The connection's events on `event`, written at once (`noDelay`).
+    pub fn acceptNow(l: Listener, event: *anyopaque) ?Socket {
+        if (win.WSAEventSelect(l.handle, event, win.FD_ACCEPT) != 0) return null;
+        const s = win.accept(l.handle, null, null);
+        if (s == win.INVALID_SOCKET) return null;
+        // It takes the listener's selection: made the connection's.
+        if (win.WSAEventSelect(s, event, win.FD_READ | win.FD_WRITE | win.FD_CLOSE) != 0) {
+            _ = win.closesocket(s);
+            return null;
+        }
+        const out: Socket = .{ .handle = s, .event = event };
+        noDelay(out);
+        return out;
     }
 
     pub fn close(l: Listener) void {
@@ -185,6 +221,8 @@ const win = if (builtin.os.tag == .windows) struct {
     const FD_CONNECT = 0x10;
     const FD_CONNECT_BIT = 4;
     const FD_CLOSE = 0x20;
+    const FD_ACCEPT = 0x08;
+    const TCP_NODELAY = 1;
     const WSAEWOULDBLOCK = 10035;
     const WSAECONNREFUSED = 10061;
     const WSAECONNRESET = 10054;
@@ -210,6 +248,7 @@ const win = if (builtin.os.tag == .windows) struct {
     extern "ws2_32" fn recv(s: usize, buf: [*]u8, len: i32, flags: i32) callconv(.winapi) i32;
     extern "ws2_32" fn send(s: usize, buf: [*]const u8, len: i32, flags: i32) callconv(.winapi) i32;
     extern "ws2_32" fn closesocket(s: usize) callconv(.winapi) i32;
+    extern "ws2_32" fn setsockopt(s: usize, level: i32, name: i32, value: *const anyopaque, len: i32) callconv(.winapi) i32;
     extern "kernel32" fn CreateEventW(attrs: ?*anyopaque, manual: c_int, initial: c_int, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
     extern "kernel32" fn SetEvent(h: HANDLE) callconv(.winapi) c_int;
     extern "kernel32" fn ResetEvent(h: HANDLE) callconv(.winapi) c_int;

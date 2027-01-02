@@ -22,15 +22,35 @@
 //!
 //! Running a kernel runs code: `Options.trusted` has no default, and
 //! false refuses (`error.Untrusted`), as language servers are gated.
-// ponytail: Linux only (sockets and processes by syscall), as the
-// language servers. No comm messages (widgets), `complete`, `inspect`
+//!
+//! On Windows (#681) the sockets are Winsock's (`Socket.zig`), the
+//! kernel a child of zui's `Sources` (its job ended with it, its stderr
+//! read through zui), and the connection file's folder private to the
+//! user as `--remote`'s socket folder is (#673). Its exit is heard
+//! only in `Frame.exits`, so the caller hands them to `exited` each
+//! frame (#698 review).
+// ponytail: Linux and Windows. No comm messages (widgets), `complete`, `inspect`
 // or `history` yet; the notebook view (#320) asks for them when it
 // needs them.
 
 const Kernel = @This();
 const std = @import("std");
+const builtin = @import("builtin");
+const zui = @import("zui");
 const linux = std.os.linux;
 const Socket = @import("Socket.zig");
+const winsock = @import("../lsp/winsock.zig");
+const pipes = @import("../lsp/pipes.zig");
+
+const windows = builtin.os.tag == .windows;
+
+const win = struct {
+    const HANDLE = *anyopaque;
+    const handle_flag_inherit = 1;
+    extern "kernel32" fn CreateEventW(sa: ?*anyopaque, manual: c_int, initial: c_int, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn SetEvent(h: HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) callconv(.winapi) c_int;
+};
 const wire = @import("wire.zig");
 const kernelspec = @import("kernelspec.zig");
 
@@ -53,8 +73,12 @@ pub const State = enum {
 pub const Channel = enum { shell, iopub, stdin, control, hb };
 
 /// A kernel's process: its pid (null for a test's fake) and its stderr
-/// (-1 for none), nonblocking.
-pub const Process = struct { pid: ?linux.pid_t = null, errors: i32 = -1 };
+/// (-1 for none), nonblocking; on Windows a child of zui's `Sources`
+/// (its stderr read through them), null for a test's fake.
+pub const Process = struct { pid: ?Pid = null, errors: i32 = -1, child: ?pipes.Pipes.Proc = null };
+
+/// A process id: Windows' own, or Linux's.
+pub const Pid = if (windows) u32 else linux.pid_t;
 
 pub const LaunchError = error{ OutOfMemory, NotFound, Failed };
 
@@ -152,8 +176,16 @@ sockets: [5]Socket = .{ .init(.dealer, ""), .init(.sub, ""), .init(.dealer, ""),
 key: [64]u8 = undefined,
 session: [32]u8 = undefined,
 interrupt_mode: kernelspec.Interrupt = .signal,
-pid: ?linux.pid_t = null,
+pid: ?Pid = null,
 errors: i32 = -1,
+/// Windows: the kernel's process in zui's `Sources`; `err_done` once
+/// its stderr is at its end.
+child: ?pipes.Pipes.Proc = null,
+err_done: bool = false,
+/// Windows: how the kernel's process ended, once `exited` heard it.
+exit_status: ?zui.Sources.Status = null,
+/// Windows: a signal-mode kernel's interrupt event (`JPY_INTERRUPT_EVENT`).
+interrupt_event: ?*anyopaque = null,
 err_buf: [max_errors]u8 = undefined,
 err_len: usize = 0,
 file_buf: [std.fs.max_path_bytes]u8 = undefined,
@@ -217,7 +249,7 @@ pub fn start(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) StartError
     var arena: std.heap.ArenaAllocator = .init(k.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const path = std.fmt.bufPrint(&k.file_buf, "{s}/kernel-{s}.json", .{ kept.opts.runtime_dir, k.session[0..12] }) catch return error.Unwritable;
+    const path = std.fmt.bufPrint(&k.file_buf, "{s}" ++ std.fs.path.sep_str ++ "kernel-{s}.json", .{ kept.opts.runtime_dir, k.session[0..12] }) catch return error.Unwritable;
     const text = try std.json.Stringify.valueAlloc(a, .{
         .shell_port = ports[0],
         .iopub_port = ports[1],
@@ -230,21 +262,43 @@ pub fn start(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) StartError
         .signature_scheme = "hmac-sha256",
         .kernel_name = kept.spec.name,
     }, .{});
-    const cwd = std.Io.Dir.cwd();
-    cwd.createDirPath(k.io, kept.opts.runtime_dir) catch return error.Unwritable;
-    // The key is in it: the user's alone, a name never used before.
-    cwd.writeFile(k.io, .{ .sub_path = path, .data = text, .flags = .{ .exclusive = true, .permissions = .fromMode(0o600) } }) catch return error.Unwritable;
+    try writeConnection(k.io, kept.opts.runtime_dir, path, text);
     k.file_len = path.len;
     errdefer k.removeFile();
     var env = try kept.opts.env.clone(a);
     for (kept.spec.env) |v| try env.put(v.name, v.value);
     const argv = try kernelspec.argv(a, &kept.spec, path);
-    const p = kept.opts.launch.call(kept.opts.launch.ctx, argv, &env, kept.opts.cwd) catch |e| {
+    // Windows (#681): a signal-mode kernel is interrupted as ipykernel
+    // is there, by an event it inherits, named in its environment.
+    var event: ?*anyopaque = null;
+    errdefer if (comptime windows) if (event) |e| std.os.windows.CloseHandle(e);
+    if (comptime windows) if (kept.spec.interrupt == .signal) {
+        event = win.CreateEventW(null, 0, 0, null) orelse return error.Failed;
+        var num: [24]u8 = undefined;
+        const num_text = std.fmt.bufPrint(&num, "{d}", .{@intFromPtr(event.?)}) catch unreachable;
+        try env.put("JPY_INTERRUPT_EVENT", num_text);
+        try env.put("IPY_INTERRUPT_EVENT", num_text); // ipykernel before 5
+        // ponytail: inheritable only while it's launched, but any child
+        // another thread starts meanwhile inherits it too (a handle to
+        // an event, nothing more); a handle list for the spawn is the
+        // upgrade (std's spawn has none).
+        _ = win.SetHandleInformation(event.?, win.handle_flag_inherit, win.handle_flag_inherit);
+    };
+    const launched = kept.opts.launch.call(kept.opts.launch.ctx, argv, &env, kept.opts.cwd);
+    if (comptime windows) if (event) |e| {
+        _ = win.SetHandleInformation(e, win.handle_flag_inherit, 0);
+    };
+    const p = launched catch |e| {
         log.info("{s}: not started: {t}", .{ argv[0], e });
         return e;
     };
+    k.interrupt_event = event;
+    event = null;
     k.pid = p.pid;
     k.errors = p.errors;
+    k.child = p.child;
+    k.err_done = false;
+    k.exit_status = null;
     k.err_len = 0;
     k.interrupt_mode = kept.spec.interrupt;
     // The stdin channel is the shell's peer under the same identity:
@@ -277,6 +331,33 @@ pub fn start(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) StartError
     };
 }
 
+/// The connection file (the key is in it): a name never used before,
+/// the user's alone (0600; on Windows its folder let into only by the
+/// user, SYSTEM and Administrators, held so while it's written, and the
+/// file's own DACL the user's alone, as `--remote`'s socket, #673).
+fn writeConnection(io: std.Io, dir: []const u8, path: []const u8, text: []const u8) error{Unwritable}!void {
+    const cwd = std.Io.Dir.cwd();
+    cwd.createDirPath(io, dir) catch return error.Unwritable;
+    if (comptime windows) {
+        const remote = @import("../remote.zig");
+        // The folder is swala's own: made private when it isn't (a new
+        // one inherits its parent's entries), never through a link.
+        const held = remote.win.holdPrivate(dir) orelse held: {
+            if (remote.win.makePrivate(dir)) if (remote.win.holdPrivate(dir)) |h| break :held h;
+            log.warn("{s}: others can reach into it; no kernel started", .{dir});
+            return error.Unwritable;
+        };
+        defer std.os.windows.CloseHandle(held);
+        cwd.writeFile(io, .{ .sub_path = path, .data = text, .flags = .{ .exclusive = true } }) catch return error.Unwritable;
+        if (!remote.win.makePrivate(path)) {
+            cwd.deleteFile(io, path) catch {};
+            return error.Unwritable;
+        }
+        return;
+    }
+    cwd.writeFile(io, .{ .sub_path = path, .data = text, .flags = .{ .exclusive = true, .permissions = .fromMode(0o600) } }) catch return error.Unwritable;
+}
+
 fn save(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) error{OutOfMemory}!void {
     var arena: std.heap.ArenaAllocator = .init(k.gpa);
     errdefer arena.deinit();
@@ -304,6 +385,16 @@ fn save(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) error{OutOfMemo
 /// Five loopback ports free now, as jupyter_client picks them: bound
 /// to port 0, read, let go. (Another program may take one between.)
 fn freePorts(ports: *[5]u16) error{NoPorts}!void {
+    if (comptime windows) {
+        var ls: [5]?winsock.Listener = @splat(null);
+        defer for (ls) |l| if (l) |x| x.close();
+        for (&ls, ports) |*l, *port| {
+            const x = winsock.Listener.open() catch return error.NoPorts;
+            l.* = x;
+            port.* = x.port;
+        }
+        return;
+    }
     var socks: [5]i32 = @splat(-1);
     defer for (socks) |fd| if (fd >= 0) {
         _ = linux.close(fd);
@@ -393,7 +484,11 @@ pub fn interrupt(k: *Kernel) error{OutOfMemory}!void {
         .starting, .idle, .busy => {},
         .dead, .stopping => return,
     }
-    if (k.interrupt_mode == .signal) if (k.pid) |pid| {
+    if (comptime windows) if (k.interrupt_mode == .signal) if (k.interrupt_event) |e| {
+        _ = win.SetEvent(e);
+        return;
+    };
+    if (!windows and k.interrupt_mode == .signal) if (k.pid) |pid| {
         // Its own group (pgid 0 at spawn): what it started too.
         _ = linux.kill(-pid, .INT);
         return;
@@ -448,7 +543,7 @@ pub fn poll(k: *Kernel, now_ms: i64, arena: std.mem.Allocator, out: *std.ArrayLi
     for (&k.sockets, 0..) |*s, i| if (s.state == .dead) {
         if (k.state == .stopping) {
             // Gone as asked; a process of its own is waited for.
-            if (k.pid == null) {
+            if (k.pid == null and k.child == null) {
                 try k.finish(arena, out, null);
                 return k.next(now_ms, arena, out);
             }
@@ -660,12 +755,26 @@ fn send(k: *Kernel, ch: Channel, msg_type: []const u8, content: anytype, parent:
 
 /// Reads what the kernel wrote on stderr, keeping the last `max_errors`.
 fn readErrors(k: *Kernel) void {
-    if (k.errors < 0) return;
     var buf: [4096]u8 = undefined;
     var total: usize = 0;
     while (total < 64 << 10) {
-        const rc = linux.read(k.errors, &buf, buf.len);
-        if (linux.errno(rc) != .SUCCESS or rc == 0) return;
+        const rc: usize = if (comptime windows) blk: {
+            const c = k.child orelse return;
+            if (k.err_done) return;
+            break :blk c.sources.read(c.process, .stderr, &buf) catch |e| switch (e) {
+                error.WouldBlock => return,
+                else => 0,
+            };
+        } else blk: {
+            if (k.errors < 0) return;
+            const rc = linux.read(k.errors, &buf, buf.len);
+            if (linux.errno(rc) != .SUCCESS) return;
+            break :blk rc;
+        };
+        if (rc == 0) {
+            k.err_done = true;
+            return;
+        }
         total += rc;
         const got = buf[0..rc];
         const keep = @min(k.err_len, max_errors - got.len);
@@ -685,9 +794,44 @@ fn lastWords(k: *const Kernel) []const u8 {
     return line[0..@min(line.len, 160)];
 }
 
+/// Windows: the frame's `exits` (`Frame.exits`), each heard once: the
+/// kernel's among them is how it ended. Elsewhere nothing.
+pub fn exited(k: *Kernel, exits: []const zui.Sources.Exit) void {
+    if (comptime !windows) return;
+    const c = k.child orelse return;
+    for (exits) |x| if (x.process == c.process) {
+        k.exit_status = x.status;
+    };
+}
+
 /// Whether the kernel's process ended (it's then over); said unless
 /// it was asked to.
 fn reap(k: *Kernel, arena: std.mem.Allocator, out: *std.ArrayList(Event)) error{OutOfMemory}!bool {
+    if (comptime windows) {
+        // Its exit as `exited` heard it; its stderr at its end alone isn't
+        // (#698 review).
+        if (k.child == null) return false;
+        const status = k.exit_status orelse return false;
+        k.readErrors();
+        if (k.state == .stopping) {
+            try k.finish(arena, out, null);
+            return true;
+        }
+        var wbuf: [max_why]u8 = undefined;
+        const w = k.lastWords();
+        const text = switch (status) {
+            .exited => |code| if (w.len > 0)
+                std.fmt.bufPrint(&wbuf, "the kernel exited (code {d}): {s}", .{ code, w })
+            else
+                std.fmt.bufPrint(&wbuf, "the kernel exited (code {d})", .{code}),
+            .signal => |code| if (w.len > 0)
+                std.fmt.bufPrint(&wbuf, "the kernel ended with status 0x{X:0>8}: {s}", .{ code, w })
+            else
+                std.fmt.bufPrint(&wbuf, "the kernel ended with status 0x{X:0>8}", .{code}),
+        };
+        try k.finish(arena, out, text catch "the kernel exited");
+        return true;
+    }
     const pid = k.pid orelse return false;
     var raw: i32 = 0;
     const rc = linux.wait4(pid, &raw, linux.W.NOHANG, null);
@@ -737,14 +881,19 @@ fn say(k: *Kernel, arena: std.mem.Allocator, out: *std.ArrayList(Event), text: [
 /// Closes everything without a word.
 fn end(k: *Kernel) void {
     for (&k.sockets) |*s| s.close();
-    if (k.pid) |pid| {
+    // Windows: its job ended, everything it started too; reaped by zui.
+    if (k.child) |c| c.sources.kill(c.process);
+    k.child = null;
+    if (comptime windows) if (k.interrupt_event) |e| std.os.windows.CloseHandle(e);
+    k.interrupt_event = null;
+    if (!windows) if (k.pid) |pid| {
         _ = linux.kill(-pid, .KILL);
         _ = linux.kill(pid, .KILL);
         var status: i32 = 0;
         while (linux.errno(linux.wait4(pid, &status, 0, null)) == .INTR) {}
-    }
+    };
     k.pid = null;
-    if (k.errors >= 0) _ = linux.close(k.errors);
+    if (!windows and k.errors >= 0) _ = linux.close(k.errors);
     k.errors = -1;
     k.removeFile();
     if (k.input_parent) |p| k.gpa.free(p);
@@ -764,19 +913,20 @@ fn tellState(k: *Kernel, arena: std.mem.Allocator, out: *std.ArrayList(Event)) e
     k.told = k.state;
 }
 
-/// A descriptor to watch: readable, and writable when `write`.
-pub const Watch = struct { fd: i32, write: bool };
+/// What to watch: readable, and writable when `write` (on Windows a
+/// socket's event, which both set; a child's stderr zui watches itself).
+pub const Watch = struct { handle: Socket.Handle, write: bool };
 
-/// The descriptors to watch for the next `poll`.
+/// What to watch for the next `poll`.
 pub fn fds(k: *const Kernel, buf: *[6]Watch) []const Watch {
     if (k.state == .dead) return buf[0..0];
     var n: usize = 0;
-    for (&k.sockets) |*s| if (s.fd >= 0) {
-        buf[n] = .{ .fd = s.fd, .write = s.wantsWrite() };
+    for (&k.sockets) |*s| if (s.handle()) |h| {
+        buf[n] = .{ .handle = h, .write = s.wantsWrite() };
         n += 1;
     };
-    if (k.errors >= 0) {
-        buf[n] = .{ .fd = k.errors, .write = false };
+    if (!windows and k.errors >= 0) {
+        buf[n] = .{ .handle = k.errors, .write = false };
         n += 1;
     }
     return buf[0..n];
@@ -788,10 +938,20 @@ pub fn why(k: *const Kernel) []const u8 {
 }
 
 /// Where connection files go: `$XDG_RUNTIME_DIR/swala/kernels` (the
-/// user's alone); null without it.
-pub fn runtimeDir(buf: []u8, xdg_runtime_dir: ?[]const u8) ?[]const u8 {
-    const dir = xdg_runtime_dir orelse return null;
-    if (!std.fs.path.isAbsolute(dir)) return null;
+/// user's alone), on Windows `%LOCALAPPDATA%\swala\kernels` (made
+/// private when a kernel starts); null without it or when relative.
+pub fn runtimeDir(buf: []u8, env: *const std.process.Environ.Map) ?[]const u8 {
+    return runtimeDirOn(buf, env, builtin.os.tag == .windows);
+}
+
+fn runtimeDirOn(buf: []u8, env: *const std.process.Environ.Map, on_windows: bool) ?[]const u8 {
+    if (on_windows) {
+        const dir = env.get("LOCALAPPDATA") orelse return null;
+        if (!std.fs.path.isAbsoluteWindows(dir) or dir.len < 3 or dir[1] != ':') return null;
+        return std.fmt.bufPrint(buf, "{s}\\swala\\kernels", .{std.mem.trimEnd(u8, dir, "\\")}) catch null;
+    }
+    const dir = env.get("XDG_RUNTIME_DIR") orelse return null;
+    if (!std.fs.path.isAbsolutePosix(dir)) return null;
     return std.fmt.bufPrint(buf, "{s}/swala/kernels", .{dir}) catch null;
 }
 
@@ -799,6 +959,8 @@ pub fn runtimeDir(buf: []u8, xdg_runtime_dir: ?[]const u8) ?[]const u8 {
 /// stdout to /dev/null, stderr piped (nonblocking) for why they died.
 pub const Spawner = struct {
     io: std.Io,
+    /// Windows: the window's `Sources`, the kernel a child of them.
+    sources: if (windows) *@import("zui").Sources else void = if (windows) undefined else {},
 
     pub fn launch(sp: *Spawner) Launch {
         return .{ .ctx = sp, .call = call };
@@ -806,6 +968,32 @@ pub const Spawner = struct {
 
     fn call(ctx: *anyopaque, argv: []const []const u8, env: *const std.process.Environ.Map, cwd: ?[]const u8) LaunchError!Process {
         const sp: *Spawner = @ptrCast(@alignCast(ctx));
+        if (comptime windows) {
+            // Found on the environment's PATH first: Windows' own search
+            // looks in the folder it runs in (the notebook's) before PATH,
+            // where a cloned repository could put a `python.exe`. A drive's
+            // path only, never a share's, nor a link on the way to one
+            // (#698 review); there, or `NotFound`.
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const program = @import("../env_probe.zig").which(&buf, sp.io, env, argv[0]);
+            if (!@import("../dap/Client.zig").localAllTheWay(sp.io, program)) return error.NotFound;
+            std.Io.Dir.cwd().access(sp.io, program, .{}) catch return error.NotFound;
+            if (argv.len > kernelspec.max_argv + 1) return error.Failed;
+            var args: [kernelspec.max_argv + 1][]const u8 = undefined;
+            @memcpy(args[0..argv.len], argv);
+            args[0] = program;
+            const process = sp.sources.spawn(sp.io, args[0..argv.len], .{
+                .stdin = .ignore,
+                .stdout = .ignore,
+                .stderr = .pipe,
+                .environ = env,
+                .cwd = if (cwd) |c| .{ .path = c } else .inherit,
+            }) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.Failed,
+            };
+            return .{ .child = .{ .sources = sp.sources, .process = process } };
+        }
         const child = std.process.spawn(sp.io, .{
             .argv = argv,
             .environ_map = env,
@@ -829,7 +1017,6 @@ pub const Spawner = struct {
 // --- tests
 
 const testing = std.testing;
-const builtin = @import("builtin");
 const Fake = @import("fake_kernel.zig").Fake;
 
 /// A kernel and the fake it talks to, in a temporary runtime folder.
@@ -929,7 +1116,7 @@ fn quietLogs() std.log.Level {
 }
 
 test "Kernel (#321): started with a connection file of its own (0600, loopback, a key), argv filled, idle once it answers" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -938,8 +1125,13 @@ test "Kernel (#321): started with a connection file of its own (0600, loopback, 
     const file = r.f.connection_file;
     try testing.expectEqualStrings(file, r.f.argv.items[2]);
     try testing.expect(std.mem.startsWith(u8, file, r.dir));
-    const st = try std.Io.Dir.cwd().statFile(testing.io, file, .{});
-    try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+    if (windows) {
+        // #681: its DACL the user's alone, as `--remote`'s socket.
+        try testing.expect(try @import("../remote.zig").win.onlyUser(file));
+    } else {
+        const st = try std.Io.Dir.cwd().statFile(testing.io, file, .{});
+        try testing.expectEqual(0o600, st.permissions.toMode() & 0o777);
+    }
     const text = try std.Io.Dir.cwd().readFileAlloc(testing.io, file, r.a(), .limited(4096));
     const v = try std.json.parseFromSliceLeaky(std.json.Value, r.a(), text, .{});
     try testing.expectEqualStrings("127.0.0.1", v.object.get("ip").?.string);
@@ -961,7 +1153,7 @@ test "Kernel (#321): started with a connection file of its own (0600, loopback, 
 }
 
 test "Kernel (#321): a run's outputs as they come, matched to it; done once replied and idle; the state busy then idle" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -993,7 +1185,7 @@ test "Kernel (#321): a run's outputs as they come, matched to it; done once repl
 }
 
 test "Kernel (#479 review): a run asked while starting is sent once it's ready, its output kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -1010,7 +1202,7 @@ test "Kernel (#479 review): a run asked while starting is sent once it's ready, 
 }
 
 test "Kernel (#321): an error's name, value and traceback; output after the reply still the run's, done only at idle" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -1036,7 +1228,7 @@ test "Kernel (#321): an error's name, value and traceback; output after the repl
 }
 
 test "Kernel (#321): input asked for and answered; an interrupt by message ends a run that hangs" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -1068,7 +1260,7 @@ test "Kernel (#321): input asked for and answered; an interrupt by message ends 
 }
 
 test "Kernel (#321): shutdown ends it as asked, the connection file gone; restart starts it afresh, runs aborted" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -1141,7 +1333,7 @@ test "Kernel (#321): a kernel that never answers never holds a frame; gone after
 }
 
 test "Kernel (#321): dying mid-message, a frame too big, frames that aren't ZMTP: gone, said, runs aborted" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     const l = quietLogs();
     defer testing.log_level = l;
     var big: [9]u8 = undefined;
@@ -1170,7 +1362,7 @@ test "Kernel (#321): dying mid-message, a frame too big, frames that aren't ZMTP
 }
 
 test "Kernel (#321): messages with a wrong signature dropped and counted, never read; the kernel kept" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     const l = quietLogs();
     defer testing.log_level = l;
     var r: Rig = undefined;
@@ -1191,7 +1383,7 @@ test "Kernel (#321): messages with a wrong signature dropped and counted, never 
 }
 
 test "Kernel (#321): an untrusted folder refused before anything runs; a launch that fails leaves no connection file" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -1266,8 +1458,102 @@ test "Kernel (#321): an interrupt by signal is SIGINT to the kernel's process gr
     try testing.expectEqual(0, r.f.interrupts);
 }
 
+test "Kernel (#681): a signal-mode kernel on Windows is interrupted by the event it inherited (JPY_INTERRUPT_EVENT), as ipykernel" {
+    if (!windows) return error.SkipZigTest;
+    var sources: @import("zui").Sources = .init(testing.allocator);
+    defer sources.deinit();
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var sp: Spawner = .{ .io = testing.io, .sources = &sources };
+    var o = r.opts();
+    o.launch = sp.launch();
+    const tool = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, @import("build_options").fake_tool, r.a());
+    r.spec.argv = try r.a().dupe([]const u8, &.{ tool, "interrupt", "{connection_file}" });
+    r.spec.interrupt = .signal;
+    try r.k.start(&r.spec, o);
+    try testing.expect(r.k.interrupt_event != null);
+    try r.k.interrupt();
+    var clock: i64 = 0;
+    var rounds: usize = 0;
+    while (r.gone() == null and rounds < 4000) : (rounds += 1) {
+        clock += 5;
+        _ = sources.tick(clock);
+        r.k.exited((try sources.take(r.a())).exits);
+        try r.k.poll(r.now, r.a(), &r.heard);
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqualStrings("the kernel exited (code 0): interrupted", r.gone().?);
+    // Closed with it; no message sent for it.
+    try testing.expectEqual(null, r.k.interrupt_event);
+    try testing.expectEqual(0, r.f.sent("interrupt_request"));
+}
+
+test "Kernel (#698 review): on Windows a kernel that closes its stderr and runs on isn't taken for gone" {
+    if (!windows) return error.SkipZigTest;
+    var sources: @import("zui").Sources = .init(testing.allocator);
+    defer sources.deinit();
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var sp: Spawner = .{ .io = testing.io, .sources = &sources };
+    var o = r.opts();
+    o.launch = sp.launch();
+    const tool = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, @import("build_options").fake_tool, r.a());
+    r.spec.argv = try r.a().dupe([]const u8, &.{ tool, "quiet", "{connection_file}" });
+    try r.k.start(&r.spec, o);
+    // Until its stderr is seen closed (at most 20 s), then a while more.
+    var clock: i64 = 0;
+    var after: usize = 0;
+    var rounds: usize = 0;
+    while (after < 100 and rounds < 4000) : (rounds += 1) {
+        clock += 5;
+        _ = sources.tick(clock);
+        r.k.exited((try sources.take(r.a())).exits);
+        try r.k.poll(r.now, r.a(), &r.heard);
+        if (r.k.err_done) after += 1;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expect(r.k.err_done);
+    try testing.expectEqual(null, r.gone());
+    try testing.expect(r.k.child != null);
+}
+
+test "Kernel (#681 review): on Windows a kernel's program is PATH's, never one planted in the folder it runs in" {
+    if (!windows) return error.SkipZigTest;
+    var sources: @import("zui").Sources = .init(testing.allocator);
+    defer sources.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fake = try std.Io.Dir.cwd().readFileAlloc(testing.io, @import("build_options").fake_tool, a, .unlimited);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "python.exe", .data = fake });
+    const here = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "C:\\nowhere");
+    try env.put("SystemRoot", "C:\\Windows");
+    var sp: Spawner = .{ .io = testing.io, .sources = &sources };
+    const l = sp.launch();
+    for ([_][]const u8{ "python", "python.exe", ".\\python.exe", "\\\\host\\share\\python.exe" }) |name| {
+        try testing.expectError(error.NotFound, l.call(l.ctx, &.{ name, "hang" }, &env, here));
+    }
+    // An absolute program that's a link to a share (#698 review): never
+    // followed. The share is this machine's own admin share, when it
+    // answers and links can be made.
+    const share = try std.fmt.allocPrint(a, "\\\\localhost\\{c}$\\{s}\\python.exe", .{ here[0], here[3..] });
+    if (std.Io.Dir.cwd().access(testing.io, share, .{})) |_| {
+        if (tmp.dir.symLink(testing.io, share, "far.exe", .{})) |_| {
+            const far = try std.fmt.allocPrint(a, "{s}\\far.exe", .{here});
+            try testing.expectError(error.NotFound, l.call(l.ctx, &.{ far, "hang" }, &env, here));
+        } else |_| {}
+    } else |_| {}
+    try testing.expectEqual(0, sources.procs.items.len);
+}
+
 test "Kernel (#321): the descriptors to watch; the runtime folder" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.os.tag != .linux and !windows) return error.SkipZigTest;
     var r: Rig = undefined;
     try r.init();
     defer r.deinit();
@@ -1275,10 +1561,27 @@ test "Kernel (#321): the descriptors to watch; the runtime folder" {
     try testing.expectEqual(0, r.k.fds(&buf).len);
     try r.started();
     try testing.expectEqual(5, r.k.fds(&buf).len);
+}
+
+test "Kernel (#681): the runtime folder, on Linux and on Windows" {
     var pbuf: [std.fs.max_path_bytes]u8 = undefined;
-    try testing.expectEqualStrings("/run/user/1000/swala/kernels", runtimeDir(&pbuf, "/run/user/1000").?);
-    try testing.expectEqual(null, runtimeDir(&pbuf, null));
-    try testing.expectEqual(null, runtimeDir(&pbuf, "relative"));
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    try testing.expectEqual(null, runtimeDirOn(&pbuf, &env, false));
+    try testing.expectEqual(null, runtimeDirOn(&pbuf, &env, true));
+    try env.put("XDG_RUNTIME_DIR", "relative");
+    try env.put("LOCALAPPDATA", "relative");
+    try testing.expectEqual(null, runtimeDirOn(&pbuf, &env, false));
+    try testing.expectEqual(null, runtimeDirOn(&pbuf, &env, true));
+    try env.put("XDG_RUNTIME_DIR", "/run/user/1000");
+    try testing.expectEqualStrings("/run/user/1000/swala/kernels", runtimeDirOn(&pbuf, &env, false).?);
+    try env.put("LOCALAPPDATA", "C:\\Users\\dev\\AppData\\Local\\");
+    try testing.expectEqualStrings("C:\\Users\\dev\\AppData\\Local\\swala\\kernels", runtimeDirOn(&pbuf, &env, true).?);
+    // Never a share (its server would be sent the user's credentials).
+    for ([_][]const u8{ "\\\\host\\share", "//host/share", "\\\\?\\UNC\\host\\s", "\\Users" }) |bad| {
+        try env.put("LOCALAPPDATA", bad);
+        try testing.expectEqual(null, runtimeDirOn(&pbuf, &env, true));
+    }
 }
 
 test "Kernel (#321): Spawner runs the kernel in its environment and folder, its own process group, stderr piped" {
