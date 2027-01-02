@@ -374,9 +374,13 @@ pub fn shellArgv(a: std.mem.Allocator, io: std.Io, map: *const std.process.Envir
     // A bare program looked for on PATH only, never in the working
     // folder first (as `env_probe.which`): a `python.bat` in the project
     // isn't run for `python`.
-    const env = try a.alloc(env_probe.Var, filled.env.len + 1);
+    // cmd.exe runs no batch file without `SystemRoot` (exit 1, nothing
+    // said, #680): the one it was found by, whatever the run's own lacks.
+    const root = map.get("SystemRoot");
+    const env = try a.alloc(env_probe.Var, filled.env.len + 1 + @intFromBool(root != null));
     @memcpy(env[0..filled.env.len], filled.env);
     env[filled.env.len] = .{ .name = "NoDefaultCurrentDirectoryInExePath", .value = "1" };
+    if (root) |r| env[filled.env.len + 1] = .{ .name = "SystemRoot", .value = r };
     return .{ .path = try a.dupe(u8, cmd), .args = try a.dupe([]const u8, &.{ "/d", "/v:off", "/s", "/c", filled.text }), .env = env };
 }
 
@@ -497,7 +501,28 @@ pub fn sweepCopies(io: std.Io, map: *const std.process.Environ.Map) void {
 
 const max_swept = 1000;
 
-fn mergedEnv(v: *View, a: std.mem.Allocator) !std.process.Environ.Map {
+/// On Windows, `program` (found on `map`'s PATH) when it's a batch file
+/// (`.cmd`, `.bat`: npm's shims) run through cmd.exe, it and `args` each
+/// one word (`appendWordsCmd`, #680): a pseudo-console can't start one
+/// itself. Null for any other program, and everywhere else.
+pub fn viaCmd(a: std.mem.Allocator, io: std.Io, map: *const std.process.Environ.Map, program: []const u8, args: []const []const u8, why: *[]const u8) (error{ OutOfMemory, Unsupported })!?Shell {
+    if (builtin.os.tag != .windows) return null;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const found = if (std.fs.path.isAbsolute(program)) program else env_probe.which(&buf, io, map, program);
+    const ext = std.fs.path.extension(found);
+    if (!std.ascii.eqlIgnoreCase(ext, ".cmd") and !std.ascii.eqlIgnoreCase(ext, ".bat")) return null;
+    const words = try a.alloc([]const u8, args.len + 1);
+    words[0] = try a.dupe(u8, found);
+    @memcpy(words[1..], args);
+    const filled = try appendWordsCmd(a, .{ .text = "", .env = &.{} }, words, why);
+    return (try shellArgv(a, io, map, filled)) orelse {
+        why.* = "cmd.exe isn't in the system folder";
+        return error.Unsupported;
+    };
+}
+
+/// The environment programs start in (the folder's merged one).
+pub fn mergedEnv(v: *View, a: std.mem.Allocator) !std.process.Environ.Map {
     const fetching = @import("fetching.zig");
     const fs = v.files orelse return fetching.fallbackEnv(a);
     if (fs.env) |e| return e.merged(a, v.project.root, fs.config.env);

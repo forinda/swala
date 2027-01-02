@@ -277,13 +277,8 @@ fn percentDecoded(a: std.mem.Allocator, t: []const u8) ![]const u8 {
 
 /// `file://` and `path` with what a URI can't hold percent-encoded.
 fn fileUri(a: std.mem.Allocator, path: []const u8) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, "file://");
-    for (path) |ch| switch (ch) {
-        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '/' => try out.append(a, ch),
-        else => try out.print(a, "%{X:0>2}", .{ch}),
-    };
-    return out.items;
+    // On Windows `file:///C:/a%20b/x` (#680), as the language servers'.
+    return @import("../lsp/Servers.zig").fileUri(a, "", path);
 }
 
 /// The blocks a message's mentions send (#518): `@<path>` inside the
@@ -455,6 +450,9 @@ pub const Composer = struct {
     watched_from: i32 = -1,
     watched_to: i32 = -1,
     watched_err: i32 = -1,
+    /// Windows (#680): the agent's stdin while output waits for it (zui
+    /// reads its stdout and stderr and wakes the window itself).
+    watched_in: ?*anyopaque = null,
 
     fn deinit(c: *Composer, gpa: std.mem.Allocator) void {
         if (c.pick.files) |*a| a.deinit();
@@ -587,8 +585,8 @@ fn trusted(v: *View) bool {
 /// Starts the chosen backend in the folder; why not, in words (in
 /// `arena`), else null.
 pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 {
-    // #615: agents are started through Linux's pipes only, so far.
-    if (builtin.os.tag != .linux) return "Agents aren't " ++ @import("../lsp/Servers.zig").not_here ++ " yet";
+    // Linux and Windows (#680), the language servers' pipes.
+    if (builtin.os.tag != .linux and builtin.os.tag != .windows) return "Agents aren't " ++ @import("../lsp/Servers.zig").not_here ++ " yet";
     const c = try of(v);
     const b = chosen(v, c) orelse return "No composer is on";
     if (!v.hasProject()) return "Open a folder first: an agent works in one";
@@ -626,7 +624,7 @@ pub fn start(v: *View, arena: std.mem.Allocator) error{OutOfMemory}!?[]const u8 
     c.writes.clearRetainingCapacity();
     c.writes_gen +%= 1;
     c.session.fs = v.files != null;
-    c.session.terminals = builtin.os.tag == .linux and v.terminals.gpa != null;
+    c.session.terminals = v.terminals.gpa != null;
     c.session.start(launcher, argv, v.project.root, titleOf(b)) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => null,
@@ -898,7 +896,25 @@ fn pumpTerms(v: *View, c: *Composer, f: *zui.Ui.Frame) error{OutOfMemory}!void {
         const env = try ar.alloc(@import("../env_probe.zig").Var, ask.env.len);
         for (ask.env, env) |x, *o| o.* = .{ .name = x.name, .value = x.value };
         const title = try std.fmt.allocPrint(ar, "Agent: {s}", .{std.fs.path.basename(ask.command)});
-        try v.terminals.openRunFor(.agent, ask.token, .{ .name = title, .path = ask.command, .args = ask.args, .env = env, .cwd = ask.cwd }, @intCast(@min(ask.output_limit orelse terminal_panel.max_capture, terminal_panel.max_capture)));
+        var path = ask.command;
+        var args = ask.args;
+        var vars = env;
+        // Windows: a batch file (npm's shims) through cmd.exe (#680).
+        if (builtin.os.tag == .windows) if (v.terminals.io) |tio| {
+            const run_file = @import("run_file.zig");
+            var map = try run_file.mergedEnv(v, ar);
+            var why: []const u8 = "";
+            const got = run_file.viaCmd(ar, tio, &map, ask.command, ask.args, &why) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unsupported => return s.refuseTerm(ask.token, why),
+            };
+            if (got) |sh| {
+                path = sh.path;
+                args = sh.args;
+                vars = try std.mem.concat(ar, @import("../env_probe.zig").Var, &.{ env, sh.env });
+            }
+        };
+        try v.terminals.openRunFor(.agent, ask.token, .{ .name = title, .path = path, .args = args, .env = vars, .cwd = ask.cwd }, @intCast(@min(ask.output_limit orelse terminal_panel.max_capture, terminal_panel.max_capture)));
         c.creating = ask.token;
     }
     if (c.creating != null or c.creates.items.len > 0) f.redrawIn(16);
@@ -924,7 +940,12 @@ fn refuseCreate(v: *View, c: *Composer, ask: *Session.TermAsk) error{OutOfMemory
     const io = v.terminals.io orelse return "Terminals aren't open here";
     const root = std.Io.Dir.cwd().realPathFileAlloc(io, v.project.root, ar) catch return "The folder can't be reached";
     const want = ask.cwd orelse root;
-    if (!std.fs.path.isAbsolute(want)) return "cwd isn't an absolute path";
+    // Neither the folder nor the program a share, before anything touches
+    // it: on Windows reaching one sends the user's credentials to its host
+    // (#680 review).
+    const local = @import("../dap/Client.zig").localAbsolute;
+    if (!local(builtin.os.tag, want)) return "cwd isn't an absolute path on this machine";
+    if (std.fs.path.isAbsolute(ask.command) and !local(builtin.os.tag, ask.command)) return "The program isn't a path on this machine: give its whole path from its drive, or its name on PATH";
     const real = std.Io.Dir.cwd().realPathFileAlloc(io, want, ar) catch return "cwd isn't a folder swala can reach";
     if (!std.mem.eql(u8, real, std.mem.trimEnd(u8, root, "/")) and fs.inside(root, real) == null) return "cwd is outside the folder: terminals run only inside it";
     ask.cwd = real;
@@ -1102,14 +1123,35 @@ pub fn flush(v: *View, f: *zui.Ui.Frame) void {
     const sources = f.sources orelse return;
     const cl = &c.session.client;
     const live = cl.state != .dead;
+    if (comptime builtin.os.tag == .windows) return watchWindows(c, sources, live);
     watch(sources, &c.watched_from, if (live) cl.from.fdOf() else -1, .{ .readable = true });
     watch(sources, &c.watched_err, if (live) cl.err.fdOf() else -1, .{ .readable = true });
     watch(sources, &c.watched_to, if (live and cl.wantsWrite() and cl.to.fdOf() != cl.from.fdOf()) cl.to.fdOf() else -1, .{ .writable = true });
 }
 
+/// Windows (#680), as the debugger's (`debug/Session.watchWindows`): the
+/// stdin watch goes with its child (`Sources.kill`), so another child's
+/// isn't taken for it.
+fn watchWindows(c: *Composer, sources: *zui.Sources, live: bool) void {
+    const cl = &c.session.client;
+    const child = cl.child orelse {
+        c.watched_in = null;
+        return;
+    };
+    const stdin = (sources.pipes(child.process) orelse return).stdin orelse return;
+    if (c.watched_in != null and c.watched_in != stdin) c.watched_in = null;
+    const wants = live and cl.wantsWrite();
+    if (wants and c.watched_in == null) {
+        if (sources.watchFd(stdin, .{ .writable = true })) |_| {
+            c.watched_in = stdin;
+        } else |e| log.warn("the agent's input isn't watched: {t}", .{e});
+    } else if (!wants and c.watched_in != null) {
+        sources.unwatchFd(stdin);
+        c.watched_in = null;
+    }
+}
+
 fn watch(sources: *zui.Sources, at: *i32, fd: i32, how: zui.Sources.Ready) void {
-    // zui watches handles on Windows (z-ui#1064); agents run on Linux only.
-    if (comptime builtin.os.tag == .windows) return;
     if (at.* == fd) return;
     if (at.* >= 0) sources.unwatchFd(at.*);
     at.* = -1;
