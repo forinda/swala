@@ -772,6 +772,9 @@ pub fn main(init: std.process.Init) !u8 {
     defer watch_plugins.stop(gpa);
     app.watch_plugins = watch_plugins;
 
+    // Run File's copies of untitled files a swala that's gone left (#689).
+    @import("view/run_file.zig").sweepCopies(io, env);
+
     // Commands from other programs (`swala --remote`, remote.zig): run on
     // the server's thread while no frame is being built.
     var remote_buf: [std.fs.max_path_bytes]u8 = undefined;

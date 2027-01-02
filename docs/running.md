@@ -24,7 +24,9 @@ The commands come from config.json's `runners` (see [configuring](configuring.md
 
 Good to know:
 - The file is saved first. `run.save_first` controls this.
-- An untitled file runs through a copy. Its language comes from its `#!` line or modeline.
+- An untitled file runs through a copy. Its language comes from its `#!` line or modeline. The copy is in
+  `$XDG_RUNTIME_DIR/swala/run` (`%LOCALAPPDATA%\swala\run` on Windows), deleted when its tab closes; a copy a swala
+  that quit without closing it left is deleted when swala next starts.
 - Each language gets one REPL terminal, started the first time you send to it.
 - If the program isn't installed, swala says so.
 - On Windows, a file name holding `&`, `%` or `^` stays a name when cmd.exe reads the command. A value holding `"`
