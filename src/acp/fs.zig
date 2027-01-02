@@ -227,6 +227,9 @@ const Guard = struct { inode: std.Io.File.INode, name: []const u8 };
 fn guardsIn(files: *Files, arena: std.mem.Allocator, folder: []const u8, seen: *std.ArrayList(Guard)) error{OutOfMemory}!enum { ok, refused } {
     for ([_][]const u8{ ".git", ".swala" }) |name| {
         const p = try std.fmt.allocPrint(arena, "{s}/{s}", .{ folder, name });
+        // A `.git` or `.swala` that's a link to a share refused before
+        // it's followed (#702 review).
+        if (!@import("../dap/Client.zig").localAllTheWay(files.io, p)) return .refused;
         const st = files.dir.statFile(files.io, p, .{}) catch |e| switch (e) {
             error.FileNotFound, error.NotDir => continue,
             else => return .refused,
@@ -985,4 +988,12 @@ test "acp fs (#698 review): on Windows a link in the folder to a share is refuse
         return error.TestUnexpectedResult;
     }
     try testing.expectEqualStrings("here", (try read(&r.t, &r.files, a, r.root, r.path("near\\x.txt"), null, null)).ok);
+    // Through a `..` after a part that isn't there (#702 review).
+    const around = try std.fmt.allocPrint(a, "{s}missing702\\..\\{s}\\far\\x.txt", .{ r.root[0..3], r.root[3..] });
+    try testing.expect((try read(&r.t, &r.files, a, r.root, around, null, null)) == .refused);
+    // A `.git` that's a link to a share, in a folder on the way.
+    try r.tmp.dir.createDirPath(testing.io, "sub");
+    try r.put("sub/y.txt", "y");
+    try r.tmp.dir.symLink(testing.io, share, "sub/.git", .{ .is_directory = true });
+    try testing.expect((try read(&r.t, &r.files, a, r.root, r.path("sub\\y.txt"), null, null)) == .refused);
 }

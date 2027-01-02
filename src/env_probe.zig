@@ -247,11 +247,13 @@ pub fn which(buf: []u8, io: std.Io, map: *const Map, name: []const u8) []const u
         if (dir.len == 0 or !std.fs.path.isAbsolute(dir)) continue;
         // On Windows a drive's folder only: looking in a share sends the
         // user's credentials to its host (#698 review).
-        if (windows and !@import("dap/Client.zig").localAbsolute(.windows, dir)) continue;
+        if (windows and !@import("dap/Client.zig").localAllTheWay(io, dir)) continue;
         var ext_it = std.mem.splitScalar(u8, exts, ';');
         while (ext_it.next()) |ext| {
             if (windows and exts.len > 0 and ext.len == 0) continue;
             const full = std.fmt.bufPrint(buf, "{s}{c}{s}{s}", .{ dir, std.fs.path.sep, name, ext }) catch continue;
+            // Nor the program a link to one (#702 review).
+            if (windows and !@import("dap/Client.zig").localAllTheWay(io, full)) continue;
             const st = std.Io.Dir.cwd().statFile(io, full, .{}) catch continue;
             if (st.kind != .file) continue;
             if (comptime !std.Io.File.Permissions.has_executable_bit) return full;
@@ -450,4 +452,17 @@ test "which on Windows (#698 review): a share on PATH is never looked in" {
     _ = std.Io.Dir.cwd().statFile(testing.io, there, .{}) catch return error.SkipZigTest;
     var out: [std.fs.max_path_bytes]u8 = undefined;
     try testing.expectEqualStrings("tool", which(&out, testing.io, &map, "tool"));
+    // A local folder that's a link to it, or a program that is (#702
+    // review): passed over too; a local one found.
+    try tmp.dir.createDirPath(testing.io, "bin");
+    tmp.dir.symLink(testing.io, share, "far", .{ .is_directory = true }) catch return error.SkipZigTest;
+    const there_file = try std.fmt.allocPrint(testing.allocator, "{s}\\tool.exe", .{share});
+    defer testing.allocator.free(there_file);
+    try tmp.dir.symLink(testing.io, there_file, "bin/tool.exe", .{});
+    const far = try std.fmt.allocPrint(testing.allocator, "{s}\\far;{s}\\bin", .{ root, root });
+    defer testing.allocator.free(far);
+    try map.put("PATH", far);
+    try testing.expectEqualStrings("tool", which(&out, testing.io, &map, "tool"));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "bin/ok.exe", .data = "" });
+    try testing.expect(std.ascii.endsWithIgnoreCase(which(&out, testing.io, &map, "ok"), "\\bin\\ok.exe"));
 }

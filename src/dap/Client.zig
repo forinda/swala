@@ -106,8 +106,9 @@ pub fn localAllTheWay(io: std.Io, path: []const u8) bool {
     if (builtin.os.tag != .windows) return true;
     if (!localAbsolute(.windows, path)) return false;
     var cur_buf: [std.fs.max_path_bytes]u8 = undefined;
-    @memcpy(cur_buf[0..path.len], path);
-    var cur: []const u8 = cur_buf[0..path.len];
+    // `.` and `..` taken out first, as Windows does before it opens a
+    // path: `C:\missing\..\x` is `C:\x` (#702 review).
+    var cur: []const u8 = normal(&cur_buf, path) orelse return false;
     var hops: usize = 0;
     // The prefix checked so far ends at `at`: the drive's root first.
     var at: usize = 3;
@@ -139,12 +140,22 @@ pub fn localAllTheWay(io: std.Io, path: []const u8) bool {
             std.fmt.bufPrint(&next_buf, "{s}{s}{s}", .{ cur[0..2], target, rest }) catch return false
         else
             std.fmt.bufPrint(&next_buf, "{s}\\{s}{s}", .{ std.fs.path.dirnameWindows(cur[0..end]) orelse cur[0..3], target, rest }) catch return false;
-        if (!localAbsolute(.windows, next)) return false;
-        @memcpy(cur_buf[0..next.len], next);
-        cur = cur_buf[0..next.len];
+        cur = normal(&cur_buf, next) orelse return false;
+        if (!localAbsolute(.windows, cur)) return false;
         at = 3;
     }
     return true;
+}
+
+/// `path` with `.` and `..` resolved as Windows does (lexically), in
+/// `buf`; null past it.
+fn normal(buf: *[std.fs.max_path_bytes]u8, path: []const u8) ?[]const u8 {
+    var scratch: [2 * std.fs.max_path_bytes]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&scratch);
+    const out = std.fs.path.resolveAllocWindows(fba.allocator(), &.{path}) catch return null;
+    if (out.len > buf.len) return null;
+    @memcpy(buf[0..out.len], out);
+    return buf[0..out.len];
 }
 
 /// Most links `localAllTheWay` follows.
