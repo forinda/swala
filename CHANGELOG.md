@@ -10,6 +10,38 @@ at the top of the next one.
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
+### Added
+
+- agents and Jupyter kernels on Windows (v0.14 batch) ([#698](https://github.com/forinda/swala/pull/698))
+- **diff:** long lines scroll sideways in the diff view ([#703](https://github.com/forinda/swala/pull/703))
+- **jupyter:** kernels on Windows ([#696](https://github.com/forinda/swala/pull/696))
+- **composer:** agents on Windows ([#695](https://github.com/forinda/swala/pull/695))
+- **debug:** the debugger on Windows: stdio and debugServer adapters, runInTerminal in a terminal tab ([#687](https://github.com/forinda/swala/pull/687))
+- **run:** Run File, Run Selection, entry points, test runs and tasks on Windows ([#688](https://github.com/forinda/swala/pull/688))
+- **terminal:** the terminal runs on Windows through a pseudo-console ([#682](https://github.com/forinda/swala/pull/682))
+- **lsp:** language servers on Windows ([#678](https://github.com/forinda/swala/pull/678))
+- **syntax:** grammar plugins on Windows ([#677](https://github.com/forinda/swala/pull/677))
+- **remote:** --remote and --wait on Windows ([#675](https://github.com/forinda/swala/pull/675))
+- **format:** formatters and linters on Windows ([#674](https://github.com/forinda/swala/pull/674))
+
+### Fixed
+
+- CodeRabbit's third review of the v0.14 batch ([#704](https://github.com/forinda/swala/pull/704))
+- CodeRabbit's second review of the v0.14 batch ([#702](https://github.com/forinda/swala/pull/702))
+- CodeRabbit's review of the v0.14 batch ([#700](https://github.com/forinda/swala/pull/700))
+- **run:** an untitled file's run copy is deleted when its tab closes ([#694](https://github.com/forinda/swala/pull/694))
+- a drive's root trusted, and relative paths under it ([#692](https://github.com/forinda/swala/pull/692))
+- CodeRabbit's second review of the v0.13 batch ([#691](https://github.com/forinda/swala/pull/691))
+- CodeRabbit's findings on the v0.13 batch: Windows formatters jobbed before they run, a slow server's output let go as written, the socket's folders checked for junctions ([#685](https://github.com/forinda/swala/pull/685))
+- **breakpoints:** lines counted once through the text after a big edit ([#665](https://github.com/forinda/swala/pull/665))
+
+### Other
+
+- v0.13 batch: formatters, --remote, grammars, language servers and the terminal on Windows ([#684](https://github.com/forinda/swala/pull/684))
+- v0.13 batch: docs catch-up, breakpoints follow big edits in one pass ([#667](https://github.com/forinda/swala/pull/667))
+
 ## [0.11.0] - 2026-12-31
 
 ### Added
@@ -534,7 +566,8 @@ at the top of the next one.
 - **build:** read-only agents held to commands that read ([#42](https://github.com/forinda/swala/pull/42))
 - **build:** stacked pull requests each get a changelog line ([#40](https://github.com/forinda/swala/pull/40))
 
-[Unreleased]: https://github.com/forinda/swala/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/forinda/swala/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/forinda/swala/releases/tag/v0.12.0
 [0.11.0]: https://github.com/forinda/swala/releases/tag/v0.11.0
 [0.10.1]: https://github.com/forinda/swala/releases/tag/v0.10.1
 [0.10.0]: https://github.com/forinda/swala/releases/tag/v0.10.0
