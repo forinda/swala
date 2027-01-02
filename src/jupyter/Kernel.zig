@@ -42,6 +42,14 @@ const winsock = @import("../lsp/winsock.zig");
 const pipes = @import("../lsp/pipes.zig");
 
 const windows = builtin.os.tag == .windows;
+
+const win = struct {
+    const HANDLE = *anyopaque;
+    const handle_flag_inherit = 1;
+    extern "kernel32" fn CreateEventW(sa: ?*anyopaque, manual: c_int, initial: c_int, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn SetEvent(h: HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) callconv(.winapi) c_int;
+};
 const wire = @import("wire.zig");
 const kernelspec = @import("kernelspec.zig");
 
@@ -172,6 +180,8 @@ errors: i32 = -1,
 /// end (`err_done`) is its exit.
 child: ?pipes.Pipes.Proc = null,
 err_done: bool = false,
+/// Windows: a signal-mode kernel's interrupt event (`JPY_INTERRUPT_EVENT`).
+interrupt_event: ?*anyopaque = null,
 err_buf: [max_errors]u8 = undefined,
 err_len: usize = 0,
 file_buf: [std.fs.max_path_bytes]u8 = undefined,
@@ -254,10 +264,32 @@ pub fn start(k: *Kernel, spec: *const kernelspec.Spec, opts: Options) StartError
     var env = try kept.opts.env.clone(a);
     for (kept.spec.env) |v| try env.put(v.name, v.value);
     const argv = try kernelspec.argv(a, &kept.spec, path);
-    const p = kept.opts.launch.call(kept.opts.launch.ctx, argv, &env, kept.opts.cwd) catch |e| {
+    // Windows (#681): a signal-mode kernel is interrupted as ipykernel
+    // is there, by an event it inherits, named in its environment.
+    var event: ?*anyopaque = null;
+    errdefer if (comptime windows) if (event) |e| std.os.windows.CloseHandle(e);
+    if (comptime windows) if (kept.spec.interrupt == .signal) {
+        event = win.CreateEventW(null, 0, 0, null) orelse return error.Failed;
+        var num: [24]u8 = undefined;
+        const num_text = std.fmt.bufPrint(&num, "{d}", .{@intFromPtr(event.?)}) catch unreachable;
+        try env.put("JPY_INTERRUPT_EVENT", num_text);
+        try env.put("IPY_INTERRUPT_EVENT", num_text); // ipykernel before 5
+        // ponytail: inheritable only while it's launched, but any child
+        // another thread starts meanwhile inherits it too (a handle to
+        // an event, nothing more); a handle list for the spawn is the
+        // upgrade (std's spawn has none).
+        _ = win.SetHandleInformation(event.?, win.handle_flag_inherit, win.handle_flag_inherit);
+    };
+    const launched = kept.opts.launch.call(kept.opts.launch.ctx, argv, &env, kept.opts.cwd);
+    if (comptime windows) if (event) |e| {
+        _ = win.SetHandleInformation(e, win.handle_flag_inherit, 0);
+    };
+    const p = launched catch |e| {
         log.info("{s}: not started: {t}", .{ argv[0], e });
         return e;
     };
+    k.interrupt_event = event;
+    event = null;
     k.pid = p.pid;
     k.errors = p.errors;
     k.child = p.child;
@@ -447,8 +479,10 @@ pub fn interrupt(k: *Kernel) error{OutOfMemory}!void {
         .starting, .idle, .busy => {},
         .dead, .stopping => return,
     }
-    // ponytail: on Windows (#681) a message whatever the mode: no SIGINT
-    // there (ipykernel's own interrupt event is the upgrade).
+    if (comptime windows) if (k.interrupt_mode == .signal) if (k.interrupt_event) |e| {
+        _ = win.SetEvent(e);
+        return;
+    };
     if (!windows and k.interrupt_mode == .signal) if (k.pid) |pid| {
         // Its own group (pgid 0 at spawn): what it started too.
         _ = linux.kill(-pid, .INT);
@@ -822,6 +856,8 @@ fn end(k: *Kernel) void {
     // Windows: its job ended, everything it started too; reaped by zui.
     if (k.child) |c| c.sources.kill(c.process);
     k.child = null;
+    if (comptime windows) if (k.interrupt_event) |e| std.os.windows.CloseHandle(e);
+    k.interrupt_event = null;
     if (!windows) if (k.pid) |pid| {
         _ = linux.kill(-pid, .KILL);
         _ = linux.kill(pid, .KILL);
@@ -905,9 +941,19 @@ pub const Spawner = struct {
     fn call(ctx: *anyopaque, argv: []const []const u8, env: *const std.process.Environ.Map, cwd: ?[]const u8) LaunchError!Process {
         const sp: *Spawner = @ptrCast(@alignCast(ctx));
         if (comptime windows) {
-            // The program must be there: zui says only that it failed.
-            if (std.fs.path.isAbsolute(argv[0])) std.Io.Dir.cwd().access(sp.io, argv[0], .{}) catch return error.NotFound;
-            const process = sp.sources.spawn(sp.io, argv, .{
+            // Found on the environment's PATH first: Windows' own search
+            // looks in the folder it runs in (the notebook's) before PATH,
+            // where a cloned repository could put a `python.exe`. A drive's
+            // path only, never a share's; there, or `NotFound`.
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const program = @import("../env_probe.zig").which(&buf, sp.io, env, argv[0]);
+            if (!@import("../dap/Client.zig").localAbsolute(.windows, program)) return error.NotFound;
+            std.Io.Dir.cwd().access(sp.io, program, .{}) catch return error.NotFound;
+            if (argv.len > kernelspec.max_argv + 1) return error.Failed;
+            var args: [kernelspec.max_argv + 1][]const u8 = undefined;
+            @memcpy(args[0..argv.len], argv);
+            args[0] = program;
+            const process = sp.sources.spawn(sp.io, args[0..argv.len], .{
                 .stdin = .ignore,
                 .stdout = .ignore,
                 .stderr = .pipe,
@@ -1381,6 +1427,60 @@ test "Kernel (#321): an interrupt by signal is SIGINT to the kernel's process gr
     // sleep dies of it (a kernel catches it and stops what runs).
     try testing.expectEqualStrings("the kernel was stopped by signal INT", r.gone().?);
     try testing.expectEqual(0, r.f.interrupts);
+}
+
+test "Kernel (#681): a signal-mode kernel on Windows is interrupted by the event it inherited (JPY_INTERRUPT_EVENT), as ipykernel" {
+    if (!windows) return error.SkipZigTest;
+    var sources: @import("zui").Sources = .init(testing.allocator);
+    defer sources.deinit();
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    var sp: Spawner = .{ .io = testing.io, .sources = &sources };
+    var o = r.opts();
+    o.launch = sp.launch();
+    const tool = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, @import("build_options").fake_tool, r.a());
+    r.spec.argv = try r.a().dupe([]const u8, &.{ tool, "interrupt", "{connection_file}" });
+    r.spec.interrupt = .signal;
+    try r.k.start(&r.spec, o);
+    try testing.expect(r.k.interrupt_event != null);
+    try r.k.interrupt();
+    var clock: i64 = 0;
+    var rounds: usize = 0;
+    while (r.gone() == null and rounds < 4000) : (rounds += 1) {
+        clock += 5;
+        _ = sources.tick(clock);
+        _ = try sources.take(r.a());
+        try r.k.poll(r.now, r.a(), &r.heard);
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try testing.expectEqualStrings("the kernel exited: interrupted", r.gone().?);
+    // Closed with it; no message sent for it.
+    try testing.expectEqual(null, r.k.interrupt_event);
+    try testing.expectEqual(0, r.f.sent("interrupt_request"));
+}
+
+test "Kernel (#681 review): on Windows a kernel's program is PATH's, never one planted in the folder it runs in" {
+    if (!windows) return error.SkipZigTest;
+    var sources: @import("zui").Sources = .init(testing.allocator);
+    defer sources.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fake = try std.Io.Dir.cwd().readFileAlloc(testing.io, @import("build_options").fake_tool, a, .unlimited);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "python.exe", .data = fake });
+    const here = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("PATH", "C:\\nowhere");
+    try env.put("SystemRoot", "C:\\Windows");
+    var sp: Spawner = .{ .io = testing.io, .sources = &sources };
+    const l = sp.launch();
+    for ([_][]const u8{ "python", "python.exe", ".\\python.exe", "\\\\host\\share\\python.exe" }) |name| {
+        try testing.expectError(error.NotFound, l.call(l.ctx, &.{ name, "hang" }, &env, here));
+    }
+    try testing.expectEqual(0, sources.procs.items.len);
 }
 
 test "Kernel (#321): the descriptors to watch; the runtime folder" {
